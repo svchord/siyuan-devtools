@@ -11,7 +11,7 @@ import { lastValue, parseArgs, positiveInt } from '../args.ts';
 import { UserError } from '../errors.ts';
 import { output } from '../format.ts';
 import { evalScript, runCliAction } from '../playwright.ts';
-import { ATTR_FN, CLASS_FN, MENU_FN, RESET_FN, dockFn, evalExpr, styleOfFn } from '../script/recipe.ts';
+import { ATTR_FN, CLASS_FN, MENU_FN, RESET_FN, SETTING_FN, dockFn, evalExpr, styleOfFn } from '../script/recipe.ts';
 import { ACTION_SETTLE_MS, POINTER_PARK_MS } from '../timing.ts';
 import { isRecord, sleep } from '../util.ts';
 import { requireSession } from './session.ts';
@@ -26,6 +26,8 @@ const NATIVE_ACTIONS = new Set([
   'keydown',
   'keyup',
   'mousemove',
+  'mousedown',
+  'mouseup',
   'drag',
   'select',
 ]);
@@ -48,6 +50,21 @@ async function runPageAction(fn: string, arg?: unknown): Promise<Record<string, 
   }
   await sleep(ACTION_SETTLE_MS);
   return result;
+}
+
+/**
+ * 解析 `do setting` 的值。
+ *
+ * 只认 JSON 能表达的那几种：true/false、数字、带引号的字符串、以及 {..}/[..]。
+ * 不裸认普通字符串——`appearance.lang=zh_CN` 里的 zh_CN 不是合法 JSON，
+ * 直接当字符串处理又会让 `true` 这类拼写错误静默变成字符串 "true"。
+ */
+function parseSettingValue(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return raw;
+  }
 }
 
 /** 某个选项只允许用于特定动作。 */
@@ -97,6 +114,11 @@ export async function doAction(argv: string[], json: boolean): Promise<void> {
     if (action === 'mousemove') {
       const [x, y] = positional;
       if (x === undefined || y === undefined) throw new UserError('do mousemove 需要 x y');
+    } else if (action === 'mousedown' || action === 'mouseup') {
+      // 位置参数是按钮（left/right/middle），可省略。
+      if (positional[0] !== undefined && !BUTTON_VALUES.has(positional[0])) {
+        throw new UserError(`do ${action} 的按钮只能是 ${[...BUTTON_VALUES].join(' / ')}：${positional[0]}`);
+      }
     } else if (action === 'press' || action === 'keydown' || action === 'keyup') {
       // 第一个参数是按键名（Enter、Shift…），不是选择器。
       requireArg(positional[0], action, '需要按键名，如 Enter（按键名以 - 开头时用 -- 分隔）');
@@ -109,14 +131,25 @@ export async function doAction(argv: string[], json: boolean): Promise<void> {
         throw new UserError('do fill 需要文本（要输入以 -- 开头的字面量时用 -- 分隔）');
       }
     }
-  } else if (action === 'menu' || action === 'dock' || action === 'attr' || action === 'class') {
+  } else if (
+    action === 'menu' ||
+    action === 'dock' ||
+    action === 'attr' ||
+    action === 'class' ||
+    action === 'setting'
+  ) {
     const hints: Record<string, string> = {
       menu: '需要菜单 id',
       dock: '需要停靠项类型',
       attr: '需要 name=value',
       class: '需要 class 名（加 --off 表示移除）',
+      setting: '需要配置路径与值，如 appearance.hideToolbar=false',
     };
     requireArg(positional[0], action, hints[action]!);
+    // 路径和值用 = 连在一起写：值本身可能含 . 或 -，拆成两个位置参数会歧义。
+    if (action === 'setting' && !positional[0]!.includes('=')) {
+      throw new UserError('do setting 需要 path=value 形式，如 appearance.hideToolbar=false');
+    }
   } else if (action !== 'reset') {
     throw new UserError(`未知动作：${action}`);
   }
@@ -153,6 +186,13 @@ export async function doAction(argv: string[], json: boolean): Promise<void> {
     }
     if (action === 'press' || action === 'keydown' || action === 'keyup') {
       runCliAction(action, [selector]);
+      output({ ok: true }, json);
+      return;
+    }
+    /* mousedown / mouseup 单独发：按住不放是读 :active 态的唯一办法，
+     * click 是一次完整的 down+up，中途没有任何可读的时机。 */
+    if (action === 'mousedown' || action === 'mouseup') {
+      runCliAction(action, positional[0] === undefined ? [] : [positional[0]]);
       output({ ok: true }, json);
       return;
     }
@@ -200,6 +240,15 @@ export async function doAction(argv: string[], json: boolean): Promise<void> {
   }
   if (action === 'class') {
     output(await runPageAction(CLASS_FN, [positional[0]!, off ? false : true]), json);
+    return;
+  }
+  if (action === 'setting') {
+    const raw = positional[0]!;
+    const at = raw.indexOf('=');
+    output(
+      await runPageAction(SETTING_FN, [raw.slice(0, at), parseSettingValue(raw.slice(at + 1))]),
+      json
+    );
     return;
   }
   output(await runPageAction(RESET_FN), json);

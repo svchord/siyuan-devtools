@@ -300,6 +300,54 @@ export const CLASS_FN = `pair => {
 }`;
 
 /**
+ * 改思源的配置项（`appearance.hideToolbar` 这类点路径）。
+ *
+ * 很多样式分支由**配置**驱动，不是纯 class 能模拟的：`body--toolbar-hide` 是
+ * `document.body.classList.toggle("body--toolbar-hide", config.appearance.hideToolbar)`
+ * 算出来的，用 `do class` 移除会被立刻加回。只有真改配置才能验证那条分支。
+ *
+ * 走 `/api/setting/patch`，和设置面板用的是同一个接口；改完把新值写回内存配置
+ * 再重放受影响的 class，这样测到的就是用户真实操作后的状态。
+ */
+export const SETTING_FN = `pair => {
+  const [path, value] = pair;
+  if (!path || typeof path !== 'string') return Promise.resolve({ ok: false, reason: '配置路径不能为空' });
+  const keys = path.split('.');
+  const read = () => {
+    let cur = window.siyuan && window.siyuan.config;
+    for (const key of keys) {
+      if (!cur || typeof cur !== 'object') return undefined;
+      cur = cur[key];
+    }
+    return cur;
+  };
+  const before = read();
+  const nested = keys.slice(1).reduceRight((acc, key) => ({ [key]: acc }), value);
+  return fetch('/api/setting/patch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ [keys[0]]: nested }),
+  })
+    .then((r) => r.json())
+    .then((res) => {
+      if (!res || res.code !== 0) return { ok: false, reason: (res && res.msg) || '设置失败' };
+      if (window.siyuan && window.siyuan.config) {
+        let cur = window.siyuan.config;
+        for (const key of keys.slice(0, -1)) {
+          if (!cur[key] || typeof cur[key] !== 'object') cur[key] = {};
+          cur = cur[key];
+        }
+        cur[keys[keys.length - 1]] = value;
+      }
+      const appearance = window.siyuan && window.siyuan.config && window.siyuan.config.appearance;
+      if (appearance && typeof appearance.hideToolbar === 'boolean') {
+        document.body.classList.toggle('body--toolbar-hide', appearance.hideToolbar);
+      }
+      return { ok: true, path, before: before === undefined ? null : before, after: value };
+    });
+}`;
+
+/**
  * 恢复 open/reload 时记录的 `<html>` 属性快照。
  *
  * `window.siyuan.menus.menu` 可能是空对象（早期初始化、或页面是别的版本），

@@ -33,12 +33,14 @@ npx siyuan-devtools install --skills    # 给 agent 装一页 skill
   siyuan-devtools do fill <selector> <text>
   siyuan-devtools do press <key> / do keydown <key> / do keyup <key>
   siyuan-devtools do mousemove <x> <y>
+  siyuan-devtools do mousedown [left|right|middle] / do mouseup [...]
   siyuan-devtools do drag <from> <to>
   siyuan-devtools do select <selector> <value>
   siyuan-devtools do menu <id>
   siyuan-devtools do dock <type>
   siyuan-devtools do attr <name=value>
   siyuan-devtools do class <name> [--off]
+  siyuan-devtools do setting <path>=<value>   # 改思源配置，如 appearance.hideToolbar=false
   siyuan-devtools do reset
 
 批量 / 产物
