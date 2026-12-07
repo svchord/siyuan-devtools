@@ -75,17 +75,37 @@ interface ElementOptions {
   box: boolean;
   meta: boolean;
   limit: number;
+  /** 读伪元素（::before / ::after）的样式；null 表示读元素本身。 */
+  pseudo: string | null;
+}
+
+/**
+ * 归一化 `--pseudo` 的取值。
+ *
+ * 只接受 `before` / `after`（可带冒号）：getComputedStyle 的伪元素参数只认
+ * 单冒号形式，`::before` 在部分 Chromium 版本上返回空样式。这里统一补成 `::x`，
+ * 与 CSS 写法一致，也免得调用方记两种形式。
+ */
+function normalizePseudo(raw: string | undefined): string | null {
+  if (raw === undefined) return null;
+  const name = raw.replace(/^::?/, '').trim();
+  if (!name) throw new UserError('--pseudo 需要伪元素名，如 before / after');
+  if (name !== 'before' && name !== 'after') {
+    throw new UserError(`--pseudo 只支持 before / after，收到：${raw}`);
+  }
+  return `::${name}`;
 }
 
 function elementOptions(rest: string[]): ElementOptions {
   const parsed = parseArgs(rest, {
-    valueFlags: ['--props', '--limit'],
+    valueFlags: ['--props', '--limit', '--pseudo'],
     booleanFlags: ['--box', '--meta'],
     allowUnknown: false,
   });
   const selector = parsed.positional[0];
   if (!selector) throw new UserError('read element 需要选择器');
   const box = parsed.flags.has('--box');
+  const pseudo = normalizePseudo(lastValue(parsed, '--pseudo'));
   if (lastValue(parsed, '--limit') !== undefined && !box) throw new UserError('--limit 只能与 --box 一起使用');
   return {
     selector,
@@ -93,6 +113,7 @@ function elementOptions(rest: string[]): ElementOptions {
     box,
     meta: parsed.flags.has('--meta'),
     limit: positiveInt(parsed, '--limit', 5),
+    pseudo,
   };
 }
 
@@ -232,7 +253,7 @@ export function read(
     }
     requireSession();
     const value = projectElement(
-      evalScript(evalExpr(elementFn(options.selector, options.props, options.box, options.limit))),
+      evalScript(evalExpr(elementFn(options.selector, options.props, options.box, options.limit, options.pseudo))),
       options.meta,
       options.box
     );

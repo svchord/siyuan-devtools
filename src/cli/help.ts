@@ -10,7 +10,7 @@ export const HELP = `siyuan-devtools — 思源主题/插件渲染测量
 读数（不带 --at：读当前页；带 --at：返回多场景矩阵）
   siyuan-devtools read env
   siyuan-devtools read tokens <name...>
-  siyuan-devtools read element <selector> [--props a,b] [--box [--limit N]] [--meta]
+  siyuan-devtools read element <selector> [--props a,b] [--box [--limit N]] [--meta] [--pseudo before|after]
   siyuan-devtools read contrast <fg> <bg>
 
 动作（只作用于当前页；批量动作写 audit 计划）
@@ -25,6 +25,7 @@ export const HELP = `siyuan-devtools — 思源主题/插件渲染测量
   siyuan-devtools do menu <id>
   siyuan-devtools do dock <type>
   siyuan-devtools do attr <name=value>
+  siyuan-devtools do class <name> [--off]
   siyuan-devtools do reset
 
 批量 / 产物
@@ -42,6 +43,10 @@ export const HELP = `siyuan-devtools — 思源主题/插件渲染测量
 
 选项细节
   read element 默认给 found/count/visible/styles（--box 加 boxes），--meta 才带 tag/className。
+  --pseudo 读伪元素（tooltip 气泡、肩弧、分割线这类画在 ::before/::after 上的视觉）。
+
+  do class 增删 <html> 上的 class，用来模拟真实 Electron 窗口的环境
+  （window-controls-overlay 等只在 Electron 下出现的分支），--off 移除。
   --theme / --density 可逗号多值；density 的普通态是 default（没有该属性），不是 comfortable。
   status --raw 给 playwright 会话列表，不是测量状态。
 

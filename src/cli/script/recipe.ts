@@ -175,15 +175,26 @@ const VISIBLE = `el => {
 /** 元素读数默认属性；与 read element / plan 的 read element 共用。 */
 export const DEFAULT_ELEMENT_PROPS = ['color', 'background-color'] as const;
 
-/** 元素读数：函数体，选择器与属性内联。 */
-export const elementFn = (selector: string, props: readonly string[], box: boolean, limit: number): string => `() => {
+/**
+ * 元素读数：函数体，选择器与属性内联。
+ *
+ * `pseudo` 非空时读该伪元素（`::before` / `::after`）的计算样式。思源大量视觉元素
+ * 画在伪元素上（tooltip 气泡、页签肩弧、分割线），读宿主元素的样式完全看不到它们。
+ */
+export const elementFn = (
+  selector: string,
+  props: readonly string[],
+  box: boolean,
+  limit: number,
+  pseudo: string | null = null
+): string => `() => {
   const visible = ${VISIBLE};
   const els = [...document.querySelectorAll(${JSON.stringify(selector)})];
   const shown = els.filter(visible);
   const target = shown[0] ?? els[0];
   const styles = {};
   if (target) {
-    const cs = getComputedStyle(target);
+    const cs = getComputedStyle(target, ${pseudo === null ? 'null' : JSON.stringify(pseudo)});
     for (const p of ${JSON.stringify(props)}) styles[p] = cs.getPropertyValue(p);
   }
   const out = {
@@ -268,6 +279,24 @@ export const ATTR_FN = `pair => {
   if (value === undefined || value === null) document.documentElement.removeAttribute(name);
   else document.documentElement.setAttribute(name, value);
   return { ok: true, name, value: value ?? null };
+}`;
+
+/**
+ * 增删 `<html>` 上的 class。
+ *
+ * 真实 Electron 窗口和普通浏览器差在 class 上（`window-controls-overlay`、
+ * `body--win32` 等），很多规则只在这些 class 下生效——只在浏览器里测量会漏掉
+ * 整条分支。`do attr` 只能写属性，补这一个入口才能模拟出真实窗口的环境。
+ *
+ * `on` 为 null 表示移除。返回值带上最终是否存在，方便串行调用时确认。
+ */
+export const CLASS_FN = `pair => {
+  const [name, on] = pair;
+  if (!name) return { ok: false, reason: 'class 名不能为空' };
+  const el = document.documentElement;
+  if (on === null || on === false) el.classList.remove(name);
+  else el.classList.add(name);
+  return { ok: true, name, present: el.classList.contains(name) };
 }`;
 
 /**

@@ -11,7 +11,7 @@ import { lastValue, parseArgs, positiveInt } from '../args.ts';
 import { UserError } from '../errors.ts';
 import { output } from '../format.ts';
 import { evalScript, runCliAction } from '../playwright.ts';
-import { ATTR_FN, dockFn, evalExpr, MENU_FN, RESET_FN, styleOfFn } from '../script/recipe.ts';
+import { ATTR_FN, CLASS_FN, MENU_FN, RESET_FN, dockFn, evalExpr, styleOfFn } from '../script/recipe.ts';
 import { ACTION_SETTLE_MS, POINTER_PARK_MS } from '../timing.ts';
 import { isRecord, sleep } from '../util.ts';
 import { requireSession } from './session.ts';
@@ -69,7 +69,7 @@ export async function doAction(argv: string[], json: boolean): Promise<void> {
 
   const parsed = parseArgs(rest, {
     valueFlags: ['--button', '--count', '--diff'],
-    booleanFlags: [],
+    booleanFlags: ['--off'],
     allowUnknown: false,
   });
   const positional = parsed.positional;
@@ -79,11 +79,13 @@ export async function doAction(argv: string[], json: boolean): Promise<void> {
     .filter(Boolean);
   const button = lastValue(parsed, '--button');
   const countValue = lastValue(parsed, '--count');
+  const off = parsed.flags.has('--off');
 
   // ---- 参数校验（不碰浏览器）----
   rejectOption('--button', button !== undefined, BUTTON_ACTIONS, action);
   rejectOption('--count', countValue !== undefined, new Set(['click']), action);
   rejectOption('--diff', diff !== undefined, DIFF_ACTIONS, action);
+  rejectOption('--off', off, new Set(['class']), action);
   if (button !== undefined && !BUTTON_VALUES.has(button)) {
     throw new UserError(`--button 取值不合法：${button}（可用：${[...BUTTON_VALUES].join(' / ')}）`);
   }
@@ -107,11 +109,12 @@ export async function doAction(argv: string[], json: boolean): Promise<void> {
         throw new UserError('do fill 需要文本（要输入以 -- 开头的字面量时用 -- 分隔）');
       }
     }
-  } else if (action === 'menu' || action === 'dock' || action === 'attr') {
+  } else if (action === 'menu' || action === 'dock' || action === 'attr' || action === 'class') {
     const hints: Record<string, string> = {
       menu: '需要菜单 id',
       dock: '需要停靠项类型',
       attr: '需要 name=value',
+      class: '需要 class 名（加 --off 表示移除）',
     };
     requireArg(positional[0], action, hints[action]!);
   } else if (action !== 'reset') {
@@ -193,6 +196,10 @@ export async function doAction(argv: string[], json: boolean): Promise<void> {
     if (!name) throw new UserError('do attr 需要属性名：name=value');
     const value = index === -1 ? null : pair.slice(index + 1);
     output(await runPageAction(ATTR_FN, [name, value]), json);
+    return;
+  }
+  if (action === 'class') {
+    output(await runPageAction(CLASS_FN, [positional[0]!, off ? false : true]), json);
     return;
   }
   output(await runPageAction(RESET_FN), json);

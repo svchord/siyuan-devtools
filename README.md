@@ -23,7 +23,7 @@ npx siyuan-devtools install --skills    # 给 agent 装一页 skill
 读数（不带 --at：读当前页；带 --at：多场景矩阵）
   siyuan-devtools read env
   siyuan-devtools read tokens <name...>
-  siyuan-devtools read element <selector> [--props a,b] [--box [--limit N]] [--meta]
+  siyuan-devtools read element <selector> [--props a,b] [--box [--limit N]] [--meta] [--pseudo before|after]
   siyuan-devtools read contrast <fg> <bg>    # fg/bg 可以是令牌名，也可以是 #fff / rgb(...) / hsl(...)
 
 动作（只作用于当前页）
@@ -38,6 +38,7 @@ npx siyuan-devtools install --skills    # 给 agent 装一页 skill
   siyuan-devtools do menu <id>
   siyuan-devtools do dock <type>
   siyuan-devtools do attr <name=value>
+  siyuan-devtools do class <name> [--off]
   siyuan-devtools do reset
 
 批量 / 产物
