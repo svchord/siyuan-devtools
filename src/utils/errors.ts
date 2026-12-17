@@ -36,11 +36,6 @@ export function describeError(cause: unknown): string {
   return firstLine(cause instanceof Error ? cause.message : String(cause));
 }
 
-/** 取异常的错误码；非本工具异常归为 INTERNAL_ERROR。 */
-export function errorCode(cause: unknown): string {
-  if (cause instanceof UserError || cause instanceof EnvironmentError) return cause.code;
-  return 'INTERNAL_ERROR';
-}
 
 /** 把异常渲染成人读文本（install CLI 使用）。 */
 export function renderError(cause: unknown): string {

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { EnvironmentError } from './errors.ts';
+import { EnvironmentError } from '../utils/errors.ts';
 
 export interface ElectronEndpoint {
   url: string;

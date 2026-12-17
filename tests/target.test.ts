@@ -1,6 +1,6 @@
 /** new_page 的目标（electron/browser）与 frontend 推导。 */
 import { describe, expect, it } from 'vitest';
-import { parseDefaultTarget, resolveTargetChoice } from '../src/core/target.ts';
+import { parseDefaultTarget, resolveTargetChoice } from '../src/config/target.ts';
 
 function errorCode(fn: () => unknown): string | undefined {
   try {

@@ -17,8 +17,8 @@
     "node": ">=22.18.0"
   },
   "bin": {
-    "siyuan-devtools-mcp": "./dist/mcp.js",
-    "siyuan-devtools": "./dist/cli.js"
+    "siyuan-devtools-mcp": "./dist/bin/siyuan-devtools-mcp.js",
+    "siyuan-devtools": "./dist/bin/siyuan-devtools.js"
   },
   "files": [
     "dist",
@@ -30,6 +30,7 @@
     "prepack": "pnpm run build",
     "type-check": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
+    "test:smoke": "pnpm run build && vitest run --config vitest.smoke.config.ts",
     "check": "pnpm run type-check && pnpm run test",
     "prepare": "husky",
     "commitlint": "commitlint --from origin/main --to HEAD --verbose"

@@ -6,9 +6,8 @@ import {
   isSiyuanFrontendUrl,
   parseFrontend,
   parsePort,
-  rewriteFrontend,
   validateUrl,
-} from '../src/core/url.ts';
+} from '../src/config/url.ts';
 
 const ORIGINAL_PORT = process.env.SIYUAN_PORT;
 const ORIGINAL_INSECURE = process.env.SIYUAN_DEVTOOLS_ALLOW_INSECURE;
@@ -88,20 +87,3 @@ describe('parsePort / parseFrontend / validateUrl', () => {
   });
 });
 
-describe('rewriteFrontend', () => {
-  it('只替换前端段，保留实例与反代前缀', () => {
-    expect(rewriteFrontend('http://127.0.0.1:8899/stage/build/desktop/', 'mobile')).toBe(
-      'http://127.0.0.1:8899/stage/build/mobile/'
-    );
-    expect(rewriteFrontend('https://notes.test/siyuan/stage/build/desktop/', 'mobile')).toBe(
-      'https://notes.test/siyuan/stage/build/mobile/'
-    );
-    expect(rewriteFrontend('http://127.0.0.1:8899/stage/build/desktop', 'mobile')).toBe(
-      'http://127.0.0.1:8899/stage/build/mobile/'
-    );
-    expect(rewriteFrontend('http://127.0.0.1:8899/', 'mobile')).toBe('http://127.0.0.1:8899/stage/build/mobile/');
-    expect(rewriteFrontend('https://127.0.0.1:16807/stage/build/app/?v=3.9.0', 'desktop')).toBe(
-      'https://127.0.0.1:16807/stage/build/desktop/?v=3.9.0'
-    );
-  });
-});

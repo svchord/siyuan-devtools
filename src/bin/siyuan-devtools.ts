@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * 辅助 CLI：安装/校验 skill。浏览器工具全部通过 MCP server（siyuan-devtools-mcp）
- * 暴露，不再提供旧的 read/do/audit/shot 命令行。
+ * siyuan-devtools CLI：安装/校验 skill。页面调试工具通过 MCP server
+ * （siyuan-devtools-mcp）暴露。
  */
-import { install } from './commands/install.ts';
-import { renderError } from './core/errors.ts';
+import { install } from '../skills/install.ts';
+import { renderError } from '../utils/errors.ts';
 
 const argv = process.argv.slice(2);
 try {

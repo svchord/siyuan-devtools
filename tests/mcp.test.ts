@@ -5,8 +5,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { BrowserManager } from '../src/core/browser.ts';
-import { createSiyuanMcpServer, TOOL_NAMES } from '../src/mcp/server.ts';
+import { BrowserManager, createSiyuanMcpServer, TOOL_NAMES } from '../src/index.ts';
 
 let client: Client;
 let server: ReturnType<typeof createSiyuanMcpServer>;
@@ -39,6 +38,8 @@ describe('MCP server', () => {
     expect(names).toEqual([...TOOL_NAMES].sort());
     for (const tool of listed.tools) {
       expect(tool.description, tool.name).toBeTruthy();
+      const summary = (tool.description ?? '').split('\n', 1)[0] ?? '';
+      expect(summary.length, `${tool.name} summary`).toBeLessThanOrEqual(160);
       expect(tool.inputSchema.type, tool.name).toBe('object');
     }
   });

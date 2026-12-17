@@ -6,11 +6,11 @@
  * `install --skills --check` 可校验安装是否过期或被篡改。
  */
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, relative, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { EnvironmentError, UserError } from '../core/errors.ts';
+import { EnvironmentError, UserError } from '../utils/errors.ts';
+import { PACKAGE_ROOT, VERSION } from '../version.ts';
 
 /** 包内 skill 名称（目录名）。 */
 export const SKILL_NAME = 'siyuan-devtools';
@@ -30,24 +30,9 @@ function note(message: string): void {
   console.error(message);
 }
 
-/** 包根目录。产物布局：dist/commands/install.js → 上两级。 */
-export function packageRoot(): string {
-  return join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-}
-
 /** 内置 skill 源目录。 */
 export function skillSourceDir(): string {
-  return join(packageRoot(), 'skills', SKILL_NAME);
-}
-
-/** 读取包版本（package.json）。 */
-export function packageVersion(): string {
-  try {
-    const data = JSON.parse(readFileSync(join(packageRoot(), 'package.json'), 'utf8')) as { version?: unknown };
-    return typeof data.version === 'string' ? data.version : '0.0.0';
-  } catch {
-    return '0.0.0';
-  }
+  return join(PACKAGE_ROOT, 'skills', SKILL_NAME);
 }
 
 /** 安装目标目录。 */
@@ -124,7 +109,7 @@ export function install(argv: string[]): void {
     throw new UserError(`读不到内置 skill：${source}`);
   }
   const digest = digestDir(source);
-  const version = packageVersion();
+  const version = VERSION;
   const targetDir = skillTargetDir(flags.has('--global'));
 
   if (flags.has('--check')) {
@@ -171,10 +156,5 @@ export function install(argv: string[]): void {
     );
   }
   note(`已安装 skill：${targetDir}（v${version}，${digest.files.length} 个文件，sha256 ${digest.sha256.slice(0, 12)}）`);
-  note(`MCP 入口：${join(packageRoot(), 'dist', 'mcp.js')}`);
-}
-
-/** 供测试确认目录存在且非空（不参与运行逻辑）。 */
-export function isSkillDir(dir: string): boolean {
-  return existsSync(dir) && statSync(dir).isDirectory() && existsSync(join(dir, 'SKILL.md'));
+  note(`MCP 入口：${join(PACKAGE_ROOT, 'dist', 'bin', 'siyuan-devtools-mcp.js')}`);
 }

@@ -2,7 +2,7 @@
  * 设备画像：设备名 → dpr / UA / touch 等无法靠 resize 得到的参数。
  */
 import { devices } from 'playwright-core';
-import { UserError } from './errors.ts';
+import { UserError } from '../utils/errors.ts';
 import type { Frontend } from './url.ts';
 
 /** 移动端默认模拟的设备。 */

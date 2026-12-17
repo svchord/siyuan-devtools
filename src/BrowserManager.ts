@@ -16,15 +16,17 @@ import {
   type Locator,
   type Page,
 } from 'playwright-core';
-import { deviceNameFor, deviceProfile, type DeviceProfile } from './device.ts';
+import { deviceNameFor, deviceProfile, type DeviceProfile } from './config/device.ts';
 import {
   createTempWorkspace,
   electronEndpointFromEnv,
   findFreePort,
   findRunningSiyuanProcess,
   resolveElectronExecutable,
-} from './electron.ts';
-import { EnvironmentError, UserError, describeError } from './errors.ts';
+} from './config/electron.ts';
+import { resolveTargetChoice, type TargetKind } from './config/target.ts';
+import { frontendUrl, isSiyuanAppUrl, isSiyuanFrontendUrl, validateUrl, type Frontend } from './config/url.ts';
+import { parseViewport, validateViewport, viewportFor, type Viewport } from './config/viewport.ts';
 import {
   applyDensity,
   applyTheme,
@@ -37,11 +39,9 @@ import {
   type Density,
   type Pseudo,
   type ThemeMode,
-} from './scripts.ts';
-import { resolveTargetChoice, type TargetKind } from './target.ts';
-import { frontendUrl, isSiyuanAppUrl, isSiyuanFrontendUrl, validateUrl, type Frontend } from './url.ts';
-import { isRecord } from './util.ts';
-import { parseViewport, validateViewport, viewportFor, type Viewport } from './viewport.ts';
+} from './PageScripts.ts';
+import { EnvironmentError, UserError, describeError } from './utils/errors.ts';
+import { isRecord } from './utils/util.ts';
 
 export interface Target {
   uid?: string | undefined;
@@ -67,10 +67,8 @@ export interface PageEntry {
   frontend: Frontend;
   viewport: Viewport;
   device: string | null;
-  profile: DeviceProfile | null;
   theme: ThemeMode | null;
   density: Density | null;
-  createdAt: number;
   consoleMessages: ConsoleMessage[];
   /** electron attach 模式下用于 CDP 视口模拟的会话（保持原 DPR）。 */
   attachCdp: CDPSession | null;
@@ -582,10 +580,8 @@ export class BrowserManager {
       frontend: 'app',
       viewport: { ...viewportFor('desktop') },
       device: null,
-      profile: null,
       theme: null,
       density: null,
-      createdAt: Date.now(),
       attachCdp: null,
       attachDpr: null,
     };
@@ -771,10 +767,6 @@ export class BrowserManager {
     });
   }
 
-  async getPage(pageId: number): Promise<PageInfo> {
-    return this.run(async () => this.pageInfo(await this.getEntry(pageId)));
-  }
-
   async newPage(args: NewPageArgs): Promise<PageInfo> {
     return this.run(async () => {
       const choice = resolveTargetChoice({ target: args.target, frontend: args.frontend });
@@ -819,10 +811,8 @@ export class BrowserManager {
         frontend,
         viewport,
         device: deviceName,
-        profile,
         theme: args.theme ?? null,
         density: args.density ?? null,
-        createdAt: Date.now(),
         attachCdp: null,
         attachDpr: null,
       };

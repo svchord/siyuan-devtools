@@ -1,5 +1,5 @@
 /** 目标选择：electron 桌面客户端 / browser 浏览器，以及前端类型推导。 */
-import { UserError } from './errors.ts';
+import { UserError } from '../utils/errors.ts';
 import { parseFrontend, type Frontend } from './url.ts';
 
 export type TargetKind = 'electron' | 'browser';

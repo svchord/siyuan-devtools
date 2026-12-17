@@ -1,5 +1,5 @@
 /** 视口参数：唯一解析/校验入口。 */
-import { UserError } from './errors.ts';
+import { UserError } from '../utils/errors.ts';
 import type { Frontend } from './url.ts';
 
 /** CSS 像素尺寸。 */

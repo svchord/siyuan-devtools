@@ -2,7 +2,7 @@
 
 面向 agent 的**思源前端 MCP server**：默认连接/启动真实思源桌面客户端（Electron），也支持用 Chrome + `playwright-core` 打开思源前端页面；提供细粒度的页面、交互、样式读取、脚本、截图与设备模拟工具。
 
-工具面参考 [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp)：工具小而确定、用 `pageId` 路由页面、优先返回语义摘要 / JSON、重资产优先给路径；不提供旧版的 `read` / `do` / `audit` / `shot` 粗粒度命令行。
+工具面参考 [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp)：工具小而确定、用 `pageId` 路由页面、优先返回语义摘要 / JSON、重资产优先给路径。
 
 ## 配置 MCP 客户端
 
@@ -16,17 +16,24 @@
   "mcpServers": {
     "siyuan-devtools": {
       "command": "npx",
-      "args": ["-y", "siyuan-devtools-mcp"]
+      "args": ["-y", "-p", "siyuan-devtools@latest", "siyuan-devtools-mcp"]
     }
   }
 }
+```
+
+或者全局安装后直接运行：
+
+```bash
+npm install -g siyuan-devtools@latest
+siyuan-devtools-mcp
 ```
 
 本地开发时可直接跑：
 
 ```bash
 pnpm build
-node dist/mcp.js
+node dist/bin/siyuan-devtools-mcp.js
 ```
 
 要求 Node >= 22.18，以及：
@@ -80,21 +87,27 @@ siyuan-devtools install --skills --check    # 校验版本与文件摘要
 
 ```bash
 pnpm install
-pnpm run check   # type-check + vitest
-pnpm run build
-node scripts/electron-smoke.mjs          # 桌面端 launch 冒烟（需先关闭已有客户端）
-node scripts/electron-attach-smoke.mjs   # 桌面端 attach 冒烟（自带临时客户端）
-node scripts/mcp-smoke.mjs               # browser 模式冒烟（需思源内核 + Chrome）
+pnpm run check                            # type-check + vitest（源码/协议测试）
+pnpm run test:smoke                       # 先 build，再跑构建产物冒烟（MCP 握手 + CLI）
+node scripts/electron-smoke.mjs           # 桌面端 launch 冒烟（需先关闭已有客户端）
+node scripts/electron-attach-smoke.mjs    # 桌面端 attach 冒烟（自带临时客户端）
+node scripts/mcp-smoke.mjs                # browser 模式冒烟（需思源内核 + Chrome）
 ```
 
 结构：
 
 ```
-src/core/browser.ts   BrowserManager：直接持有 playwright-core 的 Browser/Context/Page 与 Electron 连接
-src/core/electron.ts  桌面端可执行文件发现、CDP 地址解析、端口/进程检测
-src/core/target.ts    默认目标与 frontend 推导（electron 优先，browser 显式保留）
-src/core/scripts.ts   在页面里执行的函数（就绪、落定、主题、快照、样式读取、等待文本）
-src/mcp/tools.ts      MCP 工具注册与参数 schema
-src/mcp/server.ts     createSiyuanMcpServer / stdio 启动与清理
-src/commands/install.ts  skill 安装/校验
+src/bin/                     入口：siyuan-devtools-mcp（stdio MCP）与 siyuan-devtools（skill 安装）
+src/index.ts                 createSiyuanMcpServer / stdio 启动与清理
+src/BrowserManager.ts        playwright-core 的 Browser/Context/Page 与 Electron 连接
+src/McpResponse.ts           MCP 返回结果与错误码归一化
+src/ToolHandler.ts           统一工具执行包装（异常归一化、JSON 序列化）
+src/PageScripts.ts           在页面里执行的函数（就绪、落定、主题、快照、样式读取、等待文本）
+src/tools/                   工具定义：按领域拆分为 pages / snapshot / input / css / script /
+                             screenshot / emulation / console，tools.ts 聚合注册
+src/config/                  桌面端发现（electron）、目标与前端、设备、视口、URL 配置
+src/utils/                   错误类型与通用工具
+src/skills/install.ts        skill 安装/校验
+src/version.ts               包根目录与版本号
+tests/smoke/                 构建产物 Vitest 冒烟（pnpm run test:smoke）
 ```

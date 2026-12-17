@@ -1,5 +1,5 @@
 /** 前端 URL：显式 url 优先，否则 SIYUAN_PORT/6806 拼标准入口。 */
-import { UserError } from './errors.ts';
+import { UserError } from '../utils/errors.ts';
 
 export type Frontend = 'app' | 'desktop' | 'mobile';
 
@@ -80,19 +80,3 @@ export function isSiyuanAppUrl(raw: string): boolean {
   }
 }
 
-/** 把同一个实例的入口换到另一个前端。 */
-export function rewriteFrontend(url: string, frontend: Frontend): string {
-  const segment = /\/stage\/build\/(?:app|desktop|mobile)\/?$/;
-  if (segment.test(url)) return url.replace(segment, `/stage/build/${frontend}/`);
-  try {
-    const parsed = new URL(url);
-    if (segment.test(parsed.pathname)) {
-      parsed.pathname = parsed.pathname.replace(segment, `/stage/build/${frontend}/`);
-      return parsed.toString();
-    }
-  } catch {
-    // fall through to simple append
-  }
-  const base = url.endsWith('/') ? url : `${url}/`;
-  return `${base}stage/build/${frontend}/`;
-}

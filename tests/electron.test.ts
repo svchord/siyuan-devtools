@@ -10,7 +10,7 @@ import {
   findFreePort,
   findRunningSiyuanProcess,
   resolveElectronExecutable,
-} from '../src/core/electron.ts';
+} from '../src/config/electron.ts';
 
 function errorCode(fn: () => unknown): string | undefined {
   try {

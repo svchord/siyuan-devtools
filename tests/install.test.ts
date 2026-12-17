@@ -12,8 +12,8 @@ import {
   readManifest,
   skillSourceDir,
   skillTargetDir,
-} from '../src/commands/install.ts';
-import { UserError } from '../src/core/errors.ts';
+} from '../src/skills/install.ts';
+import { UserError } from '../src/utils/errors.ts';
 
 const originalCwd = process.cwd();
 const temps: string[] = [];

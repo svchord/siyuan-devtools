@@ -1,7 +1,7 @@
 /** MCP 工具返回值与错误归一化。 */
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import { EnvironmentError, UserError, describeError } from '../core/errors.ts';
-import { isRecord, stripAnsi } from '../core/util.ts';
+import { EnvironmentError, UserError, describeError } from './utils/errors.ts';
+import { isRecord, stripAnsi } from './utils/util.ts';
 
 /** 紧凑 JSON 文本结果（不给模型额外排版，省 token）。 */
 export function jsonResult(data: unknown): CallToolResult {
@@ -35,17 +35,8 @@ export function toolError(cause: unknown): CallToolResult {
   };
 }
 
-function isCallToolResult(value: unknown): value is CallToolResult {
+/** MCP 原始结果（例如 image content）与普通 JSON 的判别。 */
+export function isCallToolResult(value: unknown): value is CallToolResult {
   return isRecord(value) && Array.isArray(value.content);
 }
 
-/** 统一包装工具 handler：异常转 isError 结果，普通返回值转紧凑 JSON。 */
-export async function runTool(fn: () => Promise<CallToolResult | unknown>): Promise<CallToolResult> {
-  try {
-    const value = await fn();
-    if (isCallToolResult(value)) return value;
-    return jsonResult(value);
-  } catch (cause) {
-    return toolError(cause);
-  }
-}

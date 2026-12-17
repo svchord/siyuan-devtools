@@ -1,6 +1,6 @@
 /** 视口参数：正数校验、上限与前端预设。 */
 import { describe, expect, it } from 'vitest';
-import { DESKTOP_VIEWPORT, MOBILE_VIEWPORT, parseViewport, validateViewport, viewportFor } from '../src/core/viewport.ts';
+import { DESKTOP_VIEWPORT, MOBILE_VIEWPORT, parseViewport, validateViewport, viewportFor } from '../src/config/viewport.ts';
 
 describe('parseViewport', () => {
   it('解析宽x高', () => {

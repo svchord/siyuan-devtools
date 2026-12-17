@@ -4,7 +4,7 @@
  *
  * stdout 保留给 JSON-RPC，不能向 stdout 打印日志；诊断信息只能走 stderr。
  */
-import { startStdioServer } from './mcp/server.ts';
+import { startStdioServer } from '../index.ts';
 
 startStdioServer().catch((cause: unknown) => {
   console.error(cause instanceof Error ? cause.message : String(cause));

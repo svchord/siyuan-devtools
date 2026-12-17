@@ -1,7 +1,7 @@
 /** 错误渲染与 Playwright 错误归类。 */
 import { describe, expect, it } from 'vitest';
-import { EnvironmentError, UserError, describeError, errorCode, firstLine, renderError } from '../src/core/errors.ts';
-import { codeForError, jsonResult, toolError } from '../src/mcp/result.ts';
+import { EnvironmentError, UserError, describeError, firstLine, renderError } from '../src/utils/errors.ts';
+import { codeForError, jsonResult, toolError } from '../src/McpResponse.ts';
 
 describe('errors', () => {
   it('firstLine 去 ANSI 并取第一行', () => {
@@ -16,9 +16,7 @@ describe('errors', () => {
     expect(renderError(new Error('boom'))).toContain('内部错误');
   });
 
-  it('errorCode 与 describeError', () => {
-    expect(errorCode(new UserError('x', 'X'))).toBe('X');
-    expect(errorCode(new Error('x'))).toBe('INTERNAL_ERROR');
+  it('describeError', () => {
     expect(describeError(new Error('a\nb'))).toBe('a');
   });
 });

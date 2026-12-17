@@ -1,6 +1,6 @@
 /** 设备画像解析。 */
 import { describe, expect, it } from 'vitest';
-import { deviceNameFor, deviceProfile, MOBILE_DEVICE, resolveDeviceName } from '../src/core/device.ts';
+import { deviceNameFor, deviceProfile, MOBILE_DEVICE, resolveDeviceName } from '../src/config/device.ts';
 
 describe('resolveDeviceName', () => {
   it('精确与大小写不敏感匹配', () => {
