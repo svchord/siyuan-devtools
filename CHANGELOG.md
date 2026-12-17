@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/svchord/siyuan-devtools/compare/v0.4.0...v0.4.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* reuse existing SiYuan workspace on desktop launch ([dce9aaf](https://github.com/svchord/siyuan-devtools/commit/dce9aafd119028be662747e268c2ca5a2ee5bddf))
+
 ## [0.4.0](https://github.com/svchord/siyuan-devtools/compare/v0.3.0...v0.4.0) (2026-12-17)
 
 
