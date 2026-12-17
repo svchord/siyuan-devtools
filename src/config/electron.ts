@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import { EnvironmentError } from '../utils/errors.ts';
 
 export interface ElectronEndpoint {
@@ -59,27 +59,29 @@ export function electronExecutableCandidates(
   env: NodeJS.ProcessEnv = process.env
 ): string[] {
   const explicit = env.SIYUAN_DEVTOOLS_ELECTRON_PATH?.trim();
+  // 候选路径必须按目标平台解析：测试会在 Linux/Windows 上模拟 win32 环境。
+  const targetPath = platform === 'win32' ? win32 : posix;
   const list: string[] = [];
   if (explicit) list.push(explicit);
   if (platform === 'win32') {
     const localAppData = env.LOCALAPPDATA?.trim();
     const programFiles = env.ProgramFiles?.trim() || env.PROGRAMFILES?.trim();
     const programFilesX86 = env['ProgramFiles(x86)']?.trim() || env['PROGRAMFILES(X86)']?.trim();
-    if (localAppData) list.push(join(localAppData, 'Programs', 'SiYuan', 'SiYuan.exe'));
-    if (programFiles) list.push(join(programFiles, 'SiYuan', 'SiYuan.exe'));
-    if (programFilesX86) list.push(join(programFilesX86, 'SiYuan', 'SiYuan.exe'));
+    if (localAppData) list.push(targetPath.join(localAppData, 'Programs', 'SiYuan', 'SiYuan.exe'));
+    if (programFiles) list.push(targetPath.join(programFiles, 'SiYuan', 'SiYuan.exe'));
+    if (programFilesX86) list.push(targetPath.join(programFilesX86, 'SiYuan', 'SiYuan.exe'));
   } else if (platform === 'darwin') {
     const home = env.HOME?.trim() || homedir();
     list.push('/Applications/SiYuan.app/Contents/MacOS/SiYuan');
-    list.push(join(home, 'Applications', 'SiYuan.app', 'Contents', 'MacOS', 'SiYuan'));
+    list.push(targetPath.join(home, 'Applications', 'SiYuan.app', 'Contents', 'MacOS', 'SiYuan'));
   } else {
     const home = env.HOME?.trim() || homedir();
     list.push('/opt/SiYuan/siyuan', '/opt/SiYuan/SiYuan', '/usr/bin/siyuan', '/usr/local/bin/siyuan');
-    list.push(join(home, 'Applications', 'SiYuan', 'siyuan'));
+    list.push(targetPath.join(home, 'Applications', 'SiYuan', 'siyuan'));
   }
   const pathValue = env.PATH ?? env.Path ?? '';
-  for (const dir of pathValue.split(delimiter).filter(Boolean)) {
-    list.push(join(dir, platform === 'win32' ? 'SiYuan.exe' : 'siyuan'));
+  for (const dir of pathValue.split(targetPath.delimiter).filter(Boolean)) {
+    list.push(targetPath.join(dir, platform === 'win32' ? 'SiYuan.exe' : 'siyuan'));
   }
   return [...new Set(list)];
 }

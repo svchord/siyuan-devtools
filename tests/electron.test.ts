@@ -1,7 +1,7 @@
 /** 桌面客户端发现与连接配置（纯逻辑，不启动 Electron）。 */
 import { existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { posix, win32 } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   createTempWorkspace,
@@ -60,11 +60,22 @@ describe('electronExecutableCandidates / resolveElectronExecutable', () => {
       SIYUAN_DEVTOOLS_ELECTRON_PATH: 'D:\\Apps\\SiYuan.exe',
       LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local',
       ProgramFiles: 'C:\\Program Files',
-      PATH: 'C:\\Tools',
+      PATH: 'C:\\Tools;D:\\Tools',
     });
     expect(candidates[0]).toBe('D:\\Apps\\SiYuan.exe');
-    expect(candidates).toContain(join('C:\\Users\\me\\AppData\\Local', 'Programs', 'SiYuan', 'SiYuan.exe'));
-    expect(candidates).toContain(join('C:\\Tools', 'SiYuan.exe'));
+    expect(candidates).toContain(win32.join('C:\\Users\\me\\AppData\\Local', 'Programs', 'SiYuan', 'SiYuan.exe'));
+    expect(candidates).toContain(win32.join('C:\\Tools', 'SiYuan.exe'));
+    expect(candidates).toContain(win32.join('D:\\Tools', 'SiYuan.exe'));
+  });
+
+  it('Linux 候选按 POSIX 分隔符解析 PATH', () => {
+    const candidates = electronExecutableCandidates('linux', {
+      HOME: '/home/me',
+      PATH: '/usr/local/bin:/opt/tools',
+    });
+    expect(candidates).toContain(posix.join('/home/me', 'Applications', 'SiYuan', 'siyuan'));
+    expect(candidates).toContain('/usr/local/bin/siyuan');
+    expect(candidates).toContain('/opt/tools/siyuan');
   });
 
   it('显式路径存在时优先返回显式路径', () => {
