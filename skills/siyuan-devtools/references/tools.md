@@ -63,4 +63,4 @@
 - `SIYUAN_DEVTOOLS_TARGET`：默认目标，`electron`（默认）或 `browser`。
 - `SIYUAN_DEVTOOLS_ELECTRON_PATH`：桌面端可执行文件路径。
 - `SIYUAN_DEVTOOLS_ELECTRON_CDP_URL` / `SIYUAN_DEVTOOLS_ELECTRON_PORT`：显式 attach 地址/端口（未配置时只探测默认 `http://127.0.0.1:9222`）。
-- `SIYUAN_DEVTOOLS_ELECTRON_WORKSPACE`：launch 模式使用的工作空间路径（优先用 `new_page(workspace)`）；不配置则使用临时工作空间，MCP 退出时清理。
+- `SIYUAN_DEVTOOLS_ELECTRON_WORKSPACE`：launch 模式使用的工作空间路径（优先用 `new_page(workspace)`）；不配置则读取 `~/.config/siyuan/workspace.json` 中最后存在的思源工作空间，保留其主题与插件配置。

@@ -7,9 +7,9 @@
  */
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -22,6 +22,9 @@ assert.ok(existsSync(executable), `SiYuan desktop executable not found: ${execut
 
 const workspace = mkdtempSync(join(tmpdir(), 'syd-electron-attach-'));
 const tempDir = mkdtempSync(join(tmpdir(), 'syd-electron-attach-out-'));
+// 启动临时工作空间时 SiYuan 会把它写进全局 workspace.json；测试结束后恢复用户原配置。
+const workspaceConfigPath = join(process.env.USERPROFILE || process.env.HOME || homedir(), '.config', 'siyuan', 'workspace.json');
+const originalWorkspaceConfig = existsSync(workspaceConfigPath) ? readFileSync(workspaceConfigPath) : null;
 const client = new Client({ name: 'siyuan-devtools-electron-attach-smoke', version: '1.0.0' });
 
 function findFreePort() {
@@ -146,6 +149,8 @@ try {
     spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
   }
   await new Promise((resolveDelay) => setTimeout(resolveDelay, 500));
+  if (originalWorkspaceConfig !== null) writeFileSync(workspaceConfigPath, originalWorkspaceConfig);
+  else rmSync(workspaceConfigPath, { force: true });
   rmSync(workspace, { recursive: true, force: true });
   rmSync(tempDir, { recursive: true, force: true });
 }

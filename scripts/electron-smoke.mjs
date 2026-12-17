@@ -6,14 +6,19 @@
  * 运行：node scripts/electron-smoke.mjs
  */
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const root = resolve(import.meta.dirname, '..');
 const tempDir = mkdtempSync(join(tmpdir(), 'syd-electron-smoke-'));
+// 冒烟脚本会切换主题/密度，显式使用临时工作空间，避免改动用户真实工作空间配置。
+const smokeWorkspace = join(tempDir, 'workspace');
+// 启动临时工作空间时 SiYuan 会把它写进全局 workspace.json；测试结束后恢复用户原配置。
+const workspaceConfigPath = join(process.env.USERPROFILE || process.env.HOME || homedir(), '.config', 'siyuan', 'workspace.json');
+const originalWorkspaceConfig = existsSync(workspaceConfigPath) ? readFileSync(workspaceConfigPath) : null;
 const env = { ...process.env };
 delete env.SIYUAN_DEVTOOLS_TARGET;
 delete env.SIYUAN_DEVTOOLS_ELECTRON_CDP_URL;
@@ -54,7 +59,7 @@ try {
   assert.deepEqual(await json('list_pages'), { pages: [] });
 
   // 默认目标：桌面客户端
-  const created = await json('new_page', {});
+  const created = await json('new_page', { workspace: smokeWorkspace });
   const pageId = created.page.pageId;
   console.log('desktop new_page:', JSON.stringify(created.page));
   assert.equal(created.page.target, 'electron');
@@ -64,7 +69,7 @@ try {
   assert.ok(created.page.viewport.width > 0 && created.page.viewport.height > 0);
 
   // 幂等：再次 new_page 应采纳已有窗口，不重复创建
-  const again = await json('new_page', {});
+  const again = await json('new_page', { workspace: smokeWorkspace });
   assert.equal(again.page.pageId, pageId);
   assert.equal((await json('list_pages')).pages.length, 1);
 
@@ -104,7 +109,7 @@ try {
   // close_page 只解除跟踪，不关闭桌面窗口；再次 new_page 仍能采纳同一窗口
   const closed = await json('close_page', { pageId });
   assert.deepEqual(closed, { closed: pageId, remaining: [] });
-  const reAdopted = await json('new_page', {});
+  const reAdopted = await json('new_page', { workspace: smokeWorkspace });
   console.log('desktop re-adopt:', JSON.stringify(reAdopted.page));
   assert.equal(reAdopted.page.target, 'electron');
   assert.match(reAdopted.page.url, /\/stage\/build\/app\//);
@@ -112,5 +117,8 @@ try {
   console.log('ELECTRON SMOKE OK');
 } finally {
   await client.close().catch(() => undefined);
+  await new Promise((resolveDelay) => setTimeout(resolveDelay, 300));
+  if (originalWorkspaceConfig !== null) writeFileSync(workspaceConfigPath, originalWorkspaceConfig);
+  else rmSync(workspaceConfigPath, { force: true });
   rmSync(tempDir, { recursive: true, force: true });
 }

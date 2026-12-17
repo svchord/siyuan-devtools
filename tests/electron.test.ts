@@ -1,13 +1,14 @@
 /** 桌面客户端发现与连接配置（纯逻辑，不启动 Electron）。 */
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { posix, win32 } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  createTempWorkspace,
+  buildElectronLaunchArgs,
   electronEndpointFromEnv,
   electronExecutableCandidates,
   findFreePort,
+  findLastSiyuanWorkspace,
   findRunningSiyuanProcess,
   resolveElectronExecutable,
 } from '../src/config/electron.ts';
@@ -112,16 +113,104 @@ describe('electronExecutableCandidates / resolveElectronExecutable', () => {
   });
 });
 
-describe('foundation helpers', () => {
-  it('createTempWorkspace 创建独立目录', () => {
-    const dir = createTempWorkspace(tmpdir());
+describe('findLastSiyuanWorkspace', () => {
+  it('返回 workspace.json 中最后一个仍存在的目录，跳过已删除条目', () => {
+    const home = mkdtempSync(join(tmpdir(), 'syd-home-'));
     try {
-      expect(existsSync(dir)).toBe(true);
+      const first = join(home, 'first');
+      const missing = join(home, 'missing');
+      mkdirSync(first);
+      const configDir = join(home, '.config', 'siyuan');
+      mkdirSync(configDir, { recursive: true });
+      writeFileSync(join(configDir, 'workspace.json'), JSON.stringify([first, missing]));
+      expect(findLastSiyuanWorkspace({ home, env: {} })).toBe(first);
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true });
     }
   });
 
+  it('没有 workspace.json 或文件损坏时返回 undefined', () => {
+    const home = mkdtempSync(join(tmpdir(), 'syd-home-'));
+    try {
+      expect(findLastSiyuanWorkspace({ home, env: {} })).toBeUndefined();
+      const configDir = join(home, '.config', 'siyuan');
+      mkdirSync(configDir, { recursive: true });
+      writeFileSync(join(configDir, 'workspace.json'), '{bad json');
+      expect(findLastSiyuanWorkspace({ home, env: {} })).toBeUndefined();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('buildElectronLaunchArgs', () => {
+  it('未指定 workspace 且没有已记录工作空间时省略 --workspace', () => {
+    const home = mkdtempSync(join(tmpdir(), 'syd-home-'));
+    try {
+      expect(buildElectronLaunchArgs({ env: {}, home, port: 12345 })).toEqual(['--port=12345']);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('未指定 workspace 时复用 workspace.json 中最后存在的思源工作空间', () => {
+    const home = mkdtempSync(join(tmpdir(), 'syd-home-'));
+    try {
+      const existing = join(home, 'siyuan');
+      const missing = join(home, 'missing-temp-workspace');
+      mkdirSync(existing);
+      const configDir = join(home, '.config', 'siyuan');
+      mkdirSync(configDir, { recursive: true });
+      writeFileSync(join(configDir, 'workspace.json'), JSON.stringify([existing, missing]));
+      expect(buildElectronLaunchArgs({ env: {}, home, port: 9222 })).toEqual([
+        `--workspace=${existing}`,
+        '--port=9222',
+      ]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('显式 workspace 优先于环境变量和已记录工作空间，并创建目标目录', () => {
+    const base = mkdtempSync(join(tmpdir(), 'syd-electron-workspace-'));
+    try {
+      const explicit = join(base, 'explicit');
+      const fromEnv = join(base, 'env');
+      const home = join(base, 'home');
+      const recorded = join(base, 'recorded');
+      mkdirSync(recorded);
+      mkdirSync(join(home, '.config', 'siyuan'), { recursive: true });
+      writeFileSync(join(home, '.config', 'siyuan', 'workspace.json'), JSON.stringify([recorded]));
+      const args = buildElectronLaunchArgs({
+        workspace: explicit,
+        env: { SIYUAN_DEVTOOLS_ELECTRON_WORKSPACE: fromEnv },
+        home,
+        port: 9222,
+      });
+      expect(args).toEqual([`--workspace=${explicit}`, '--port=9222']);
+      expect(existsSync(explicit)).toBe(true);
+      expect(existsSync(fromEnv)).toBe(false);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('未传 workspace 参数时使用 SIYUAN_DEVTOOLS_ELECTRON_WORKSPACE', () => {
+    const base = mkdtempSync(join(tmpdir(), 'syd-electron-workspace-'));
+    try {
+      const fromEnv = join(base, 'env');
+      const args = buildElectronLaunchArgs({
+        env: { SIYUAN_DEVTOOLS_ELECTRON_WORKSPACE: fromEnv },
+      });
+      expect(args).toEqual([`--workspace=${fromEnv}`]);
+      expect(existsSync(fromEnv)).toBe(true);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('foundation helpers', () => {
   it('findFreePort 返回合法端口', async () => {
     const port = await findFreePort();
     expect(Number.isInteger(port)).toBe(true);

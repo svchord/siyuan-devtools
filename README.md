@@ -38,7 +38,7 @@ node dist/bin/siyuan-devtools-mcp.js
 
 要求 Node >= 22.18，以及：
 
-- 默认 `target:"electron"`：本机已安装思源桌面客户端；MCP 会优先 attach 已有客户端（需带 `--remote-debugging-port=9222`），否则自动启动一个桌面客户端（默认使用临时工作空间，退出后清理）。
+- 默认 `target:"electron"`：本机已安装思源桌面客户端；MCP 会优先 attach 已有客户端（需带 `--remote-debugging-port=9222`），否则自动启动一个桌面客户端（默认读取 `~/.config/siyuan/workspace.json`，复用最后存在的思源工作空间，保留主题、外观和个人插件配置）。
 - `target:"browser"`：本机已安装 Chrome（默认 `channel: "chrome"`），以及运行中的思源实例（默认 `http://127.0.0.1:6806`）。
 
 如果本机已有思源桌面客户端在运行但没有开启远程调试端口，`new_page` 会报 `ELECTRON_ATTACH_REQUIRED`：用 `SiYuan --remote-debugging-port=9222` 重启即可让 MCP attach，或关闭它后让 MCP 启动，或显式使用 `target:"browser"`。
@@ -62,7 +62,7 @@ node dist/bin/siyuan-devtools-mcp.js
 | `SIYUAN_DEVTOOLS_ELECTRON_PATH` | 自动查找 | 思源桌面端可执行文件路径（如 `C:\Users\<user>\AppData\Local\Programs\SiYuan\SiYuan.exe`） |
 | `SIYUAN_DEVTOOLS_ELECTRON_CDP_URL` | 未设置 | 显式指定桌面端 CDP 地址（如 `http://127.0.0.1:9222`）；显式配置失败会直接报错 |
 | `SIYUAN_DEVTOOLS_ELECTRON_PORT` | `9222`（仅探测） | 显式指定桌面端 CDP 端口；未设置时只探测默认 9222 |
-| `SIYUAN_DEVTOOLS_ELECTRON_WORKSPACE` | 临时目录 | electron launch 模式的工作空间路径；`new_page(workspace)` 优先 |
+| `SIYUAN_DEVTOOLS_ELECTRON_WORKSPACE` | 自动探测（思源上次工作空间） | electron launch 模式的工作空间路径；`new_page(workspace)` 优先 |
 | `SIYUAN_PORT` | `6806` | browser 模式下思源端口，用于拼默认前端 URL |
 | `SIYUAN_DEVTOOLS_HEADED` | 未设置（headless） | 设为 `1` 显示 browser 模式的 Chrome 窗口 |
 | `SIYUAN_DEVTOOLS_BROWSER_CHANNEL` | `chrome` | browser 模式下 `playwright-core` 的浏览器 channel（如 `chrome` / `msedge`） |
@@ -70,7 +70,7 @@ node dist/bin/siyuan-devtools-mcp.js
 
 electron 两种模式的生命周期：
 
-- **launch**：没有已有客户端时由 MCP 启动，参数带 `--workspace` 与 `--port`；关闭 MCP 或 `close` 时关闭桌面端并清理临时工作空间。
+- **launch**：没有已有客户端时由 MCP 启动；默认从 `~/.config/siyuan/workspace.json` 取最后一个仍存在的工作空间并传 `--workspace`，同时传 `--port`。显式 `workspace` 或环境变量优先。关闭 MCP 或 `close` 时关闭本次启动的桌面端，不删除工作空间。
 - **attach**：连接已开启远程调试端口的客户端；`close_page` 只解除跟踪、不关闭窗口，MCP 断开时也不会关闭用户客户端。
 
 ## Skill 安装

@@ -20,7 +20,7 @@ description: 通过 MCP 在真实思源前端（默认桌面客户端 Electron�
 ## 硬规则
 
 - 桌面端单实例锁：如果用户客户端正在运行但没有开 `--remote-debugging-port=9222`，`new_page` 会报 `ELECTRON_ATTACH_REQUIRED`；提示用户用 `SiYuan --remote-debugging-port=9222` 重启客户端、关闭后让 MCP 启动，或显式改用 `target:"browser"`。不要反复重试 launch。
-- electron launch 模式默认使用临时工作空间（关闭时清理）；要调试已有工作空间传 `new_page(workspace)` 或设置 `SIYUAN_DEVTOOLS_ELECTRON_WORKSPACE`。
+- electron launch 模式默认读取 `~/.config/siyuan/workspace.json`，复用最后存在的思源工作空间（保留主题、外观和个人插件配置）；要隔离测试可传 `new_page(workspace)` 或设置 `SIYUAN_DEVTOOLS_ELECTRON_WORKSPACE`，注意不要用真实工作空间做破坏性测试。
 - `target:"electron"` 只支持 `frontend:"app"`，不接受 `url` / `device` / `isolatedContext`。`frontend:"desktop"` / `"mobile"` 未显式指定 target 时自动走 browser。
 - electron launch 的 `resize_page` / `emulate(viewport)` 调整的是桌面窗口内容尺寸（受窗口最小尺寸限制，以返回值为准）；attach 模式用 CDP 模拟视口。
 - `uid` 每次 `take_snapshot` 都会重建；导航或 DOM 大改后旧的会报 `STALE_UID`，重新快照即可。

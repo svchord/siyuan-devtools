@@ -1,9 +1,9 @@
 /** Desktop client (Electron) discovery, connection config, and process checks. */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
-import { join, posix, win32 } from 'node:path';
+import { isAbsolute, posix, resolve, win32 } from 'node:path';
 import { EnvironmentError } from '../utils/errors.ts';
 
 export interface ElectronEndpoint {
@@ -111,11 +111,68 @@ export function resolveElectronExecutable(options: ResolveExecutableOptions = {}
   );
 }
 
-/** Create an ephemeral workspace directory for MCP-launched desktop sessions. */
-export function createTempWorkspace(baseDir: string): string {
-  const dir = join(baseDir, `siyuan-devtools-workspace-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
-  mkdirSync(dir, { recursive: true });
-  return dir;
+export interface DefaultWorkspaceOptions {
+  env?: NodeJS.ProcessEnv;
+  home?: string;
+}
+
+/**
+ * Find the most recent existing workspace recorded by SiYuan in `~/.config/siyuan/workspace.json`.
+ * Missing entries (such as deleted temporary workspaces) are skipped.
+ */
+export function findLastSiyuanWorkspace(options: DefaultWorkspaceOptions = {}): string | undefined {
+  const env = options.env ?? process.env;
+  const home = options.home?.trim() || env.USERPROFILE?.trim() || env.HOME?.trim() || homedir();
+  if (!home) return undefined;
+  const workspaceFile = resolve(home, '.config', 'siyuan', 'workspace.json');
+  let values: unknown;
+  try {
+    values = JSON.parse(readFileSync(workspaceFile, 'utf8'));
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(values)) return undefined;
+  for (let index = values.length - 1; index >= 0; index -= 1) {
+    const value: unknown = values[index];
+    if (typeof value !== 'string' || !isAbsolute(value)) continue;
+    try {
+      if (statSync(value).isDirectory()) return resolve(value);
+    } catch {
+      // skip missing/inaccessible workspace entries
+    }
+  }
+  return undefined;
+}
+
+export interface ElectronLaunchArgsOptions {
+  workspace?: string | undefined;
+  env?: NodeJS.ProcessEnv;
+  cwd?: string;
+  port?: number;
+  home?: string;
+}
+
+/**
+ * Build Electron launch arguments. Without an explicit workspace/env override,
+ * reuse the last existing workspace recorded by SiYuan so themes and plugins stay intact.
+ */
+export function buildElectronLaunchArgs(options: ElectronLaunchArgsOptions = {}): string[] {
+  const env = options.env ?? process.env;
+  const configuredWorkspace = options.workspace?.trim() || env.SIYUAN_DEVTOOLS_ELECTRON_WORKSPACE?.trim();
+  const args: string[] = [];
+  if (configuredWorkspace) {
+    const workspaceDir = resolve(options.cwd ?? process.cwd(), configuredWorkspace);
+    mkdirSync(workspaceDir, { recursive: true });
+    args.push(`--workspace=${workspaceDir}`);
+  } else {
+    const lastWorkspace = findLastSiyuanWorkspace({
+      env,
+      ...(options.home === undefined ? {} : { home: options.home }),
+    });
+    if (lastWorkspace) args.push(`--workspace=${lastWorkspace}`);
+  }
+  if (options.port) args.push(`--port=${options.port}`);
+  return args;
 }
 
 /** Pick an unused local port for the SiYuan kernel. */

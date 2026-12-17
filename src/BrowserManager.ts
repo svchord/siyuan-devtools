@@ -2,8 +2,7 @@
  * 浏览器会话管理：直接使用 playwright-core 库 API，一个 MCP server 进程内
  * 持有 Browser / BrowserContext / Page，页面状态跨工具调用保留。
  */
-import { mkdirSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import {
   _electron as electron,
@@ -18,7 +17,7 @@ import {
 } from 'playwright-core';
 import { deviceNameFor, deviceProfile, type DeviceProfile } from './config/device.ts';
 import {
-  createTempWorkspace,
+  buildElectronLaunchArgs,
   electronEndpointFromEnv,
   findFreePort,
   findRunningSiyuanProcess,
@@ -250,7 +249,6 @@ type ElectronConnection =
   | {
       mode: 'launch';
       app: ElectronApplication;
-      tempWorkspace: string | null;
       executablePath: string;
     }
   | {
@@ -400,23 +398,16 @@ export class BrowserManager {
 
   private async launchElectron(workspace: string | undefined, timeout: number): Promise<ElectronConnection> {
     const executablePath = resolveElectronExecutable();
-    const configuredWorkspace = workspace?.trim() || process.env.SIYUAN_DEVTOOLS_ELECTRON_WORKSPACE?.trim();
-    let tempWorkspace: string | null = null;
-    let workspaceDir: string;
-    if (configuredWorkspace) {
-      workspaceDir = resolve(process.cwd(), configuredWorkspace);
-      mkdirSync(workspaceDir, { recursive: true });
-    } else {
-      tempWorkspace = createTempWorkspace(tmpdir());
-      workspaceDir = tempWorkspace;
-    }
     const port = await findFreePort().catch(() => 0);
-    const args = [`--workspace=${workspaceDir}`, ...(port ? [`--port=${port}`] : [])];
+    // 未显式指定工作空间时不传 --workspace，让思源复用其上次使用的工作空间与配置。
+    const args = buildElectronLaunchArgs({
+      ...(workspace === undefined ? {} : { workspace }),
+      ...(port ? { port } : {}),
+    });
     let app: ElectronApplication;
     try {
       app = await electron.launch({ executablePath, args, timeout: Math.max(timeout, 1_000) });
     } catch (cause) {
-      if (tempWorkspace) rmSync(tempWorkspace, { recursive: true, force: true });
       const detail = `${describeError(cause)} ${String((cause as { log?: unknown } | null)?.log ?? '')}`;
       if (/single instance/i.test(detail)) {
         throw new EnvironmentError(
@@ -426,23 +417,16 @@ export class BrowserManager {
       }
       throw new EnvironmentError(`启动 SiYuan 桌面客户端失败：${describeError(cause)}`, 'ELECTRON_LAUNCH_FAILED');
     }
-    const conn: ElectronConnection = { mode: 'launch', app, tempWorkspace, executablePath };
+    const conn: ElectronConnection = { mode: 'launch', app, executablePath };
     const pages = await this.waitForElectronAppPage(conn, timeout);
     if (pages.length === 0) {
       await app.close().catch(() => undefined);
-      if (tempWorkspace) rmSync(tempWorkspace, { recursive: true, force: true });
-      throw new EnvironmentError('SiYuan 桌面客户端已启动，但未出现 /stage/build/app/ 主窗口', 'ELECTRON_LAUNCH_FAILED');
+      throw new EnvironmentError(
+        'SiYuan 桌面客户端已启动，但未出现 /stage/build/app/ 主窗口；若是首次运行，请先打开思源选择工作空间，或通过 workspace 参数指定工作空间',
+        'ELECTRON_LAUNCH_FAILED'
+      );
     }
-    app.on('close', () => {
-      this.clearElectron(conn);
-      if (tempWorkspace) {
-        try {
-          rmSync(tempWorkspace, { recursive: true, force: true });
-        } catch {
-          // 临时目录清理失败不影响退出
-        }
-      }
-    });
+    app.on('close', () => this.clearElectron(conn));
     return conn;
   }
 
@@ -1283,13 +1267,6 @@ export class BrowserManager {
       if (conn) {
         if (conn.mode === 'launch') {
           await Promise.race([conn.app.close().catch(() => undefined), delay(5_000)]);
-          if (conn.tempWorkspace) {
-            try {
-              rmSync(conn.tempWorkspace, { recursive: true, force: true });
-            } catch {
-              // 临时目录清理失败不影响退出
-            }
-          }
         } else {
           await conn.browser.close().catch(() => undefined);
         }

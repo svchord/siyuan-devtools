@@ -39,7 +39,7 @@ const newPage = defineTool({
     .string()
     .min(1)
     .optional()
-    .describe('仅 electron launch 模式：指定工作空间路径；不传则用临时工作空间（退出后清理）'),
+    .describe('仅 electron launch 模式：指定工作空间路径；不传则复用思源上次使用的工作空间（保留主题与插件配置）'),
   timeout: z.number().int().positive().optional().describe('导航/启动与就绪等待超时 ms，默认 20000'),
 });
 
