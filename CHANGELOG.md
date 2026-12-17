@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.4.0](https://github.com/svchord/siyuan-devtools/compare/v0.3.0...v0.4.0) (2026-12-17)
+
+
+### Features
+
+* **do:** 补 setting / mousedown / mouseup，能改配置与读按压态 ([483d247](https://github.com/svchord/siyuan-devtools/commit/483d2474f03fbf56ecdb426fd11d4a723fb74068))
+* **mcp:** 重构为 MCP server 并默认支持桌面客户端 ([da0abc0](https://github.com/svchord/siyuan-devtools/commit/da0abc0ef3d37109367125399931516434e09f41))
+* 补 --pseudo 与 do class，覆盖伪元素和 Electron 环境测量 ([8d88f5d](https://github.com/svchord/siyuan-devtools/commit/8d88f5dd6a9db00ad4f9e682c47f82d9351c972a))
+
+
+### Bug Fixes
+
+* make desktop executable discovery platform-aware ([f35db2a](https://github.com/svchord/siyuan-devtools/commit/f35db2a6091c1c112234c640ee4128b13abb50f1))
+
 ## [0.3.0](https://github.com/svchord/siyuan-devtools/compare/v0.2.0...v0.3.0) (2026-11-10)
 
 
