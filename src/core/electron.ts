@@ -1,0 +1,161 @@
+/** Desktop client (Electron) discovery, connection config, and process checks. */
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { homedir } from 'node:os';
+import { delimiter, join } from 'node:path';
+import { EnvironmentError } from './errors.ts';
+
+export interface ElectronEndpoint {
+  url: string;
+  explicit: boolean;
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+}
+
+function validateElectronEndpoint(raw: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new EnvironmentError(`桌面客户端调试地址不合法：${raw}`, 'ELECTRON_INVALID_ENDPOINT');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new EnvironmentError(`桌面客户端调试地址只支持 http/https：${raw}`, 'ELECTRON_INVALID_ENDPOINT');
+  }
+  if (parsed.username || parsed.password) {
+    throw new EnvironmentError('桌面客户端调试地址不能包含用户名或密码', 'ELECTRON_INVALID_ENDPOINT');
+  }
+  if (!isLoopbackHost(parsed.hostname)) {
+    throw new EnvironmentError(`桌面客户端调试地址必须是 loopback：${raw}`, 'ELECTRON_INVALID_ENDPOINT');
+  }
+  parsed.pathname = parsed.pathname.replace(/\/+$/, '') || '/';
+  parsed.search = '';
+  parsed.hash = '';
+  return parsed.toString().replace(/\/$/, '');
+}
+
+/** Resolve the Electron CDP endpoint: explicit env first, otherwise probe localhost:9222. */
+export function electronEndpointFromEnv(env: NodeJS.ProcessEnv = process.env): ElectronEndpoint {
+  const explicitUrl = env.SIYUAN_DEVTOOLS_ELECTRON_CDP_URL?.trim();
+  if (explicitUrl) return { url: validateElectronEndpoint(explicitUrl), explicit: true };
+  const portText = env.SIYUAN_DEVTOOLS_ELECTRON_PORT?.trim();
+  if (portText) {
+    const port = Number(portText);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new EnvironmentError(`SIYUAN_DEVTOOLS_ELECTRON_PORT 必须是 1–65535 的整数：${portText}`, 'ELECTRON_INVALID_ENDPOINT');
+    }
+    return { url: `http://127.0.0.1:${port}`, explicit: true };
+  }
+  return { url: 'http://127.0.0.1:9222', explicit: false };
+}
+
+/** Candidate desktop executable paths in priority order. */
+export function electronExecutableCandidates(
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv = process.env
+): string[] {
+  const explicit = env.SIYUAN_DEVTOOLS_ELECTRON_PATH?.trim();
+  const list: string[] = [];
+  if (explicit) list.push(explicit);
+  if (platform === 'win32') {
+    const localAppData = env.LOCALAPPDATA?.trim();
+    const programFiles = env.ProgramFiles?.trim() || env.PROGRAMFILES?.trim();
+    const programFilesX86 = env['ProgramFiles(x86)']?.trim() || env['PROGRAMFILES(X86)']?.trim();
+    if (localAppData) list.push(join(localAppData, 'Programs', 'SiYuan', 'SiYuan.exe'));
+    if (programFiles) list.push(join(programFiles, 'SiYuan', 'SiYuan.exe'));
+    if (programFilesX86) list.push(join(programFilesX86, 'SiYuan', 'SiYuan.exe'));
+  } else if (platform === 'darwin') {
+    const home = env.HOME?.trim() || homedir();
+    list.push('/Applications/SiYuan.app/Contents/MacOS/SiYuan');
+    list.push(join(home, 'Applications', 'SiYuan.app', 'Contents', 'MacOS', 'SiYuan'));
+  } else {
+    const home = env.HOME?.trim() || homedir();
+    list.push('/opt/SiYuan/siyuan', '/opt/SiYuan/SiYuan', '/usr/bin/siyuan', '/usr/local/bin/siyuan');
+    list.push(join(home, 'Applications', 'SiYuan', 'siyuan'));
+  }
+  const pathValue = env.PATH ?? env.Path ?? '';
+  for (const dir of pathValue.split(delimiter).filter(Boolean)) {
+    list.push(join(dir, platform === 'win32' ? 'SiYuan.exe' : 'siyuan'));
+  }
+  return [...new Set(list)];
+}
+
+export interface ResolveExecutableOptions {
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  exists?: (path: string) => boolean;
+}
+
+/** Find a launchable desktop executable; fail loudly if an explicit path is invalid. */
+export function resolveElectronExecutable(options: ResolveExecutableOptions = {}): string {
+  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const exists = options.exists ?? existsSync;
+  const explicit = env.SIYUAN_DEVTOOLS_ELECTRON_PATH?.trim();
+  const candidates = electronExecutableCandidates(platform, env);
+  for (const candidate of candidates) {
+    if (exists(candidate)) return candidate;
+  }
+  if (explicit) {
+    throw new EnvironmentError(`SIYUAN_DEVTOOLS_ELECTRON_PATH 指向的文件不存在：${explicit}`, 'ELECTRON_NOT_FOUND');
+  }
+  throw new EnvironmentError(
+    `找不到 SiYuan 桌面客户端可执行文件；请安装桌面端，或设置 SIYUAN_DEVTOOLS_ELECTRON_PATH`,
+    'ELECTRON_NOT_FOUND'
+  );
+}
+
+/** Create an ephemeral workspace directory for MCP-launched desktop sessions. */
+export function createTempWorkspace(baseDir: string): string {
+  const dir = join(baseDir, `siyuan-devtools-workspace-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+/** Pick an unused local port for the SiYuan kernel. */
+export function findFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.unref();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      const port = typeof address === 'object' && address ? address.port : 0;
+      server.close((error) => {
+        if (error) reject(error);
+        else if (!port) reject(new Error('无法分配本地端口'));
+        else resolve(port);
+      });
+    });
+  });
+}
+
+/** Best-effort check whether a SiYuan desktop process is already running. */
+export function findRunningSiyuanProcess(platform: NodeJS.Platform = process.platform): boolean {
+  try {
+    if (platform === 'win32') {
+      const output = execFileSync('tasklist', ['/FI', 'IMAGENAME eq SiYuan.exe', '/FO', 'CSV', '/NH'], {
+        encoding: 'utf8',
+        timeout: 2500,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      return /"SiYuan\.exe"/i.test(output);
+    }
+    for (const name of ['siyuan', 'SiYuan']) {
+      try {
+        execFileSync('pgrep', ['-x', name], { stdio: 'ignore', timeout: 1500 });
+        return true;
+      } catch {
+        // try next name
+      }
+    }
+  } catch {
+    // process detection is best-effort
+  }
+  return false;
+}

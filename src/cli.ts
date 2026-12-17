@@ -1,17 +1,21 @@
 #!/usr/bin/env node
 /**
- * siyuan-devtools：agent 面向的思源渲染测量 CLI。
- *
- * 引擎是 `playwright-core` 自带的 cli（daemon + 会话）。本文件只是入口：
- * shebang 必须留在产物首行，其余逻辑在 cli/main.ts 与各命令族里。
- *
- * 只在这里做两件事：跑 main、把异常映射成退出码 2。退出码 0 是成功；
- * 不做「main 返回码」这一层——所有失败路径都走异常，返回值恒为 0。
+ * 辅助 CLI：安装/校验 skill。浏览器工具全部通过 MCP server（siyuan-devtools-mcp）
+ * 暴露，不再提供旧的 read/do/audit/shot 命令行。
  */
-import { renderError } from './cli/errors.ts';
-import { main } from './cli/main.ts';
+import { install } from './commands/install.ts';
+import { renderError } from './core/errors.ts';
 
-main(process.argv.slice(2)).catch((cause: unknown) => {
+const argv = process.argv.slice(2);
+try {
+  if (argv[0] === 'install') {
+    install(argv.slice(1));
+  } else {
+    console.error('用法：siyuan-devtools install --skills [--global] [--check]');
+    console.error('MCP server 入口：siyuan-devtools-mcp');
+    process.exitCode = 2;
+  }
+} catch (cause) {
   console.error(renderError(cause));
   process.exitCode = 2;
-});
+}

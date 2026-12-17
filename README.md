@@ -1,186 +1,100 @@
 # siyuan-devtools
 
-agent 面向的思源渲染测量 CLI：在真实前端页面里读样式、令牌、对比度，驱动交互，截图。
+面向 agent 的**思源前端 MCP server**：默认连接/启动真实思源桌面客户端（Electron），也支持用 Chrome + `playwright-core` 打开思源前端页面；提供细粒度的页面、交互、样式读取、脚本、截图与设备模拟工具。
 
-## 安装
+工具面参考 [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp)：工具小而确定、用 `pageId` 路由页面、优先返回语义摘要 / JSON、重资产优先给路径；不提供旧版的 `read` / `do` / `audit` / `shot` 粗粒度命令行。
 
-```bash
-pnpm add -D siyuan-devtools
-npx siyuan-devtools install --skills    # 给 agent 装一页 skill
-```
+## 配置 MCP 客户端
 
-`playwright-core` 是普通依赖，会自动装上，不需要单独安装。它不带浏览器，用系统已有的 Chrome。
+发布包提供两个 bin：
 
-## 命令
-
-```
-会话
-  siyuan-devtools open [--frontend desktop|mobile] [--device "iPhone 13"] [--viewport 390x844] [--theme light|dark] [--density default|compact] [--headed]
-  siyuan-devtools reload [--frontend desktop|mobile] [--viewport 390x844] [--theme light|dark] [--density default|compact]
-  siyuan-devtools status [--raw]   默认给测量状态（open/frontend/theme/density/url/viewport），--raw 才是 playwright 会话列表
-  siyuan-devtools close
-
-读数（不带 --at：读当前页；带 --at：多场景矩阵）
-  siyuan-devtools read env
-  siyuan-devtools read tokens <name...>
-  siyuan-devtools read element <selector> [--props a,b] [--box [--limit N]] [--meta] [--pseudo before|after]
-  siyuan-devtools read contrast <fg> <bg>    # fg/bg 可以是令牌名，也可以是 #fff / rgb(...) / hsl(...)
-
-动作（只作用于当前页）
-  siyuan-devtools do click <selector> [--button left|right|middle] [--count 1|2]
-  siyuan-devtools do hover <selector>
-  siyuan-devtools do dblclick <selector>
-  siyuan-devtools do fill <selector> <text>
-  siyuan-devtools do press <key> / do keydown <key> / do keyup <key>
-  siyuan-devtools do mousemove <x> <y>
-  siyuan-devtools do mousedown [left|right|middle] / do mouseup [...]
-  siyuan-devtools do drag <from> <to>
-  siyuan-devtools do select <selector> <value>
-  siyuan-devtools do menu <id>
-  siyuan-devtools do dock <type>
-  siyuan-devtools do attr <name=value>
-  siyuan-devtools do class <name> [--off]
-  siyuan-devtools do setting <path>=<value>   # 改思源配置，如 appearance.hideToolbar=false
-  siyuan-devtools do reset
-
-批量 / 产物
-  siyuan-devtools shot [--at <场景>] [--out shots]   # 不带 --at 截当前页；带 --at 批量截图
-  siyuan-devtools audit <plan.json>                   # 计划里写 at / axes
-```
-
-## 场景（`--at`）
-
-一个场景是 `frontend/theme/density` 三元组，可以附加任意 `<html>` 属性：
-
-```bash
-siyuan-devtools read tokens --brand-8 --at all
-siyuan-devtools read element .b3-menu__item --props color --at desktop/dark
-siyuan-devtools read contrast --rc-text-primary --rc-bg-page --at desktop
-siyuan-devtools read tokens --brand-8 --at desktop/dark/default/data-rc-style=fluent
-```
-
-- 取值：`all` 或 `frontend[/theme[/density]][/键=值...]`，逗号分隔多段。
-- 省略的段按该段全部取值展开（`desktop` = 4 格，`desktop/dark` = 2 格）。
-- 合法域由工具定义：desktop 4 格 + mobile 2 格 = 6 格；`mobile/compact` 不存在。
-- 多场景输出是表：`cells`（行标签）+ `columns` + `rows`，所有格相同的列折叠进 `same`，失败的格进 `errors`。
-
-### 页面模型（为什么 `--at` 不会弄乱你的页面）
-
-- `open` 只创建你指定的那一个前端页面。
-- 带 `--at` 时：**当前前端直接用你正在交互的那一页**，主题/密度只是改 `<html>` 属性（约 25ms），跑完把属性设回去——菜单、hover、滚动位置都不丢。
-- 其它前端（比如 `--at all` 里的 mobile）第一次用到时才创建测量页，之后复用；它放在独立 context 里，不会出现在 `tab-list`。
-- `read --at` / `shot --at` 永远不导航你的页面。
-
-计划文件用同一套语法：
+- `siyuan-devtools-mcp`：MCP server（stdio），浏览器 / 桌面客户端会话由该进程持有。
+- `siyuan-devtools`：仅用于安装 skill（`install --skills`）。
 
 ```json
 {
-  "at": "desktop",
-  "steps": [
-    { "do": "click:.dock__item[data-type=file]" },
-    { "read": "element", "selector": ".dock__item[data-type=file]", "props": ["background-color", "width", "height"] },
-    { "read": "contrast", "foreground": "--b3-theme-on-background", "background": "--b3-theme-background" }
-  ],
-  "shots": { "out": "shots" }
+  "mcpServers": {
+    "siyuan-devtools": {
+      "command": "npx",
+      "args": ["-y", "siyuan-devtools-mcp"]
+    }
+  }
 }
 ```
 
+本地开发时可直接跑：
+
 ```bash
-siyuan-devtools audit plan.json
+pnpm build
+node dist/mcp.js
 ```
 
-计划里的 `do` 只支持 `hover:<selector>`、`click:<selector>`、`menu:<id>` 三种；其余动作只能在命令行上单独跑。
+要求 Node >= 22.18，以及：
 
-`audit` 用**独立的测量页**（`measure-only`）：计划里的 `do` 会改动页面，每格开始前 reload，所以不会碰你的交互页。纯读数的计划也走同一条路径，保证结果可复现。`axes` 是 `at` 的结构化写法，额外轴写在 `axes.attrs` 里。
+- 默认 `target:"electron"`：本机已安装思源桌面客户端；MCP 会优先 attach 已有客户端（需带 `--remote-debugging-port=9222`），否则自动启动一个桌面客户端（默认使用临时工作空间，退出后清理）。
+- `target:"browser"`：本机已安装 Chrome（默认 `channel: "chrome"`），以及运行中的思源实例（默认 `http://127.0.0.1:6806`）。
 
-跨前端（`at: all`）时选择器必须在两个前端都存在，否则那个前端的格会记进 `errors`。
+如果本机已有思源桌面客户端在运行但没有开启远程调试端口，`new_page` 会报 `ELECTRON_ATTACH_REQUIRED`：用 `SiYuan --remote-debugging-port=9222` 重启即可让 MCP attach，或关闭它后让 MCP 启动，或显式使用 `target:"browser"`。
 
-## 工作流
+## 工具
 
-```
-1. siyuan-devtools open --frontend desktop      # 一次
-2. 改源码
-3. 等 pnpm dev 输出 [vite-plugin-siyuan] build #N ready
-4. siyuan-devtools reload                        # 加载新 CSS
-5. 重建交互场景（do hover / do menu ...）
-6. read / audit
-```
-
-`reload` 会整页刷新，之前的 hover、打开的菜单、滚动位置都会清空；但它会**从当前页面读一次明暗/密度并重放**（导航会把它们重置回思源配置）。状态文件只记页面身份（URL/前端/设备/视口），不再记明暗/密度。
-
-## 设计
-
-引擎是 `playwright-core` 自带的 `cli`（daemon + 持久会话）。CLI 自己只负责：
-
-| 层 | 职责 |
+| 分类 | 工具 |
 |---|---|
-| `scene.ts` | 场景定义与唯一展开（`--at` / `axes` / 截图文件名共用） |
-| `batch.ts` | 一次 `run-code` 跑完整个矩阵；页面按前端复用；截图直接落盘 |
-| `matrix.ts` | 唯一的矩阵渲染 |
-| `commands/*` | 参数校验、把命令编译成一个单步计划 |
+| 页面 | `list_pages`、`new_page`、`select_page`、`close_page`、`navigate_page`、`wait_for` |
+| 快照与交互 | `take_snapshot`、`click`、`hover`、`fill`、`press_key`、`drag` |
+| 读取与调试 | `get_css_styles`、`evaluate_script`、`take_screenshot`、`list_console_messages` |
+| 环境 | `emulate`、`resize_page` |
 
-页面规则只有一条：**每个前端一个页面**。`open` 建一个；需要别的前端时懒创建；`close` 全关。
+元素目标支持两种写法（二选一）：`take_snapshot` 返回的 `uid`（推荐），或唯一命中的 CSS `selector`。完整参数见 `skills/siyuan-devtools/references/tools.md`。
 
 ## 环境变量
 
-| 变量 | 说明 |
-|---|---|
-| `SIYUAN_PORT` | kernel 端口，缺省 6806（必须是 1–65535 的整数） |
-| `--url` | 直接给前端 URL，覆盖端口拼装；后续命令会记住它 |
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `SIYUAN_DEVTOOLS_TARGET` | `electron` | `new_page` 的默认目标；设为 `browser` 可退回浏览器默认 |
+| `SIYUAN_DEVTOOLS_ELECTRON_PATH` | 自动查找 | 思源桌面端可执行文件路径（如 `C:\Users\<user>\AppData\Local\Programs\SiYuan\SiYuan.exe`） |
+| `SIYUAN_DEVTOOLS_ELECTRON_CDP_URL` | 未设置 | 显式指定桌面端 CDP 地址（如 `http://127.0.0.1:9222`）；显式配置失败会直接报错 |
+| `SIYUAN_DEVTOOLS_ELECTRON_PORT` | `9222`（仅探测） | 显式指定桌面端 CDP 端口；未设置时只探测默认 9222 |
+| `SIYUAN_DEVTOOLS_ELECTRON_WORKSPACE` | 临时目录 | electron launch 模式的工作空间路径；`new_page(workspace)` 优先 |
+| `SIYUAN_PORT` | `6806` | browser 模式下思源端口，用于拼默认前端 URL |
+| `SIYUAN_DEVTOOLS_HEADED` | 未设置（headless） | 设为 `1` 显示 browser 模式的 Chrome 窗口 |
+| `SIYUAN_DEVTOOLS_BROWSER_CHANNEL` | `chrome` | browser 模式下 `playwright-core` 的浏览器 channel（如 `chrome` / `msedge`） |
+| `SIYUAN_DEVTOOLS_ALLOW_INSECURE` | 未设置 | 设为 `1` 允许 browser 模式非 loopback 的明文 HTTP URL |
 
-`--` 之后的参数一律按字面量处理，用来传以 `--` 开头的值：
+electron 两种模式的生命周期：
+
+- **launch**：没有已有客户端时由 MCP 启动，参数带 `--workspace` 与 `--port`；关闭 MCP 或 `close` 时关闭桌面端并清理临时工作空间。
+- **attach**：连接已开启远程调试端口的客户端；`close_page` 只解除跟踪、不关闭窗口，MCP 断开时也不会关闭用户客户端。
+
+## Skill 安装
 
 ```bash
-siyuan-devtools do fill '#inp' -- --json     # 把字面量 "--json" 输入到页面
+siyuan-devtools install --skills            # 安装到当前项目 .agents/skills/siyuan-devtools
+siyuan-devtools install --skills --global   # 安装到 ~/.agents/skills/siyuan-devtools
+siyuan-devtools install --skills --check    # 校验版本与文件摘要
 ```
 
-## 退出码
+安装会复制整个 `skills/siyuan-devtools/`（入口 `SKILL.md` + `references/`），并写 `.installed.json`（版本、文件列表、sha256）。
 
-- `0` 成功
-- `2` 失败（错误信息在 stderr）
+## 开发
 
-## 参与开发
-
-### 提 PR
-
-1. PR 标题必须符合 [Conventional Commits](https://www.conventionalcommits.org/)——CI 会检查：
-   - `feat: ...` → 次版本（0.2.0）
-   - `fix: ...` → 补丁版本（0.1.1）
-   - `feat!: ...` → 1.0 之前只升次版本
-   - `docs:` / `chore:` / `ci:` / `test:` / `refactor:` → 不发版
-2. 合并方式固定为 **Squash and merge**，PR 标题会成为最终 commit。
-3. 本地提交同样受约束：`pnpm install` 会通过 `prepare` 安装 husky 钩子，
-   `commit-msg` 用 commitlint 校验单条消息，`pre-push` 校验本次推送新增的提交，
-   规则见 `commitlint.config.js`。绕过钩子（`git commit --no-verify`）产生的提交
-   会在 push 时被拦下；确实要绕过时用 `git push --no-verify`，并自行确认该提交
-   不会进入 CHANGELOG。
-
-### 发布流程
-
-用 [release-please](https://github.com/googleapis/release-please) 自动管理版本，仓库里不手写版本号：
-
-```
-普通 PR 合入 main
-  └─ release-please 开/更新 Release PR「chore(main): release x.y.z」
-       └─ 合并该 PR
-            ├─ 自动打 tag、建 GitHub Release、生成 CHANGELOG.md
-            └─ pnpm stage publish → 版本进 npm 暂存区
-                 └─ 维护者在 npmjs.com 用安全密钥（WebAuthn）批准后才真正上线
+```bash
+pnpm install
+pnpm run check   # type-check + vitest
+pnpm run build
+node scripts/electron-smoke.mjs          # 桌面端 launch 冒烟（需先关闭已有客户端）
+node scripts/electron-attach-smoke.mjs   # 桌面端 attach 冒烟（自带临时客户端）
+node scripts/mcp-smoke.mjs               # browser 模式冒烟（需思源内核 + Chrome）
 ```
 
-`package.json` 的 `version` 由 Release PR 更新，不要手动改。
+结构：
 
-CI 只 **stage** 不直接发布，所以即使 CI 被攻破、或红色 Release PR 被误合并，包也不会自动发出。
-
-### 发布故障排查
-
-- **`OIDC token exchange ... 404`**：见 [npm/cli#9969](https://github.com/npm/cli/issues/9969)，
-  影响 2026-07-15 之后创建的仓库（本仓库在内）。若遇到，只能用 granular token 兜底：
-  解开 `release-please.yml` 里注释掉的 `NODE_AUTH_TOKEN`，**同时**给 `setup-node`
-  加上 `registry-url: https://registry.npmjs.org`——少了 `registry-url`，
-  `actions/setup-node` 不会生成 `.npmrc`，`NODE_AUTH_TOKEN` 没有任何东西去读它，
-  兜底会静默失效。注意 token 兜底与 npm 的「disallow tokens」加固互斥。
-- **`ENEEDAUTH` / `404`**：通常是 trusted publisher 的仓库名、workflow 文件名
-  大小写不匹配，或 `package.json` 的 `repository.url` 与 GitHub 仓库不一致。
-- 不要用 `npm whoami` 验证 trusted publishing，它不检查发布权限；
-  用实际的 stage 操作验证。
+```
+src/core/browser.ts   BrowserManager：直接持有 playwright-core 的 Browser/Context/Page 与 Electron 连接
+src/core/electron.ts  桌面端可执行文件发现、CDP 地址解析、端口/进程检测
+src/core/target.ts    默认目标与 frontend 推导（electron 优先，browser 显式保留）
+src/core/scripts.ts   在页面里执行的函数（就绪、落定、主题、快照、样式读取、等待文本）
+src/mcp/tools.ts      MCP 工具注册与参数 schema
+src/mcp/server.ts     createSiyuanMcpServer / stdio 启动与清理
+src/commands/install.ts  skill 安装/校验
+```

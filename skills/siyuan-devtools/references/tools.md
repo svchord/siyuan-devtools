@@ -1,0 +1,66 @@
+# 工具参考
+
+所有页面级工具都要传 `pageId`。元素目标支持两种写法（二选一）：
+
+- `uid`：最近一次 `take_snapshot` 返回的 uid（推荐）。
+- `selector`：CSS 选择器，必须唯一命中一个元素。
+
+## 页面与会话
+
+| 工具 | 参数 | 说明 |
+|---|---|---|
+| `list_pages` | 无 | 返回 `{pages:[{pageId,url,title,selected,target,electronMode,frontend,viewport,device,theme,density,isolatedContext}]}`；不启动浏览器或桌面客户端 |
+| `new_page` | `target?` (`electron`/`browser`), `url?`, `frontend?` (`app`/`desktop`/`mobile`), `viewport?`, `device?`, `theme?`, `density?`, `isolatedContext?`, `workspace?`, `timeout?` | 默认 `target:"electron"` + `frontend:"app"`：attach/启动桌面客户端并采纳主窗口（`/stage/build/app/`）；`target:"browser"` 时打开思源前端，默认 URL `http://127.0.0.1:${SIYUAN_PORT:-6806}/stage/build/<frontend>/`、`frontend:"desktop"`。`electron` 不接受 `url`/`device`/`isolatedContext`；`frontend:"desktop"`/`"mobile"` 未显式传 `target` 时自动走 browser |
+| `select_page` | `pageId`, `bringToFront?` | 设为当前选中页；`bringToFront` 带到前台 |
+| `close_page` | `pageId` | browser 关闭页面（最后一个不能关）；electron 只解除 MCP 跟踪、不关闭桌面窗口 |
+| `navigate_page` | `pageId`, `type?` (`url` / `back` / `forward` / `reload`), `url?`, `timeout?` | 导航后重新应用该页的 `theme` / `density` |
+| `wait_for` | `pageId`, `text[]`, `visible?`, `timeout?` | 等待任一文本出现；`visible:true` 要求匹配元素可见 |
+
+## 快照与交互
+
+| 工具 | 参数 | 说明 |
+|---|---|---|
+| `take_snapshot` | `pageId`, `selector?`, `verbose?`, `maxElements?` | 生成紧凑 DOM 快照，给可交互/语义元素分配 `[uid=eN]`；`selector` 只抓子树；默认上限 300 |
+| `click` | `pageId`, `uid?` / `selector?`, `dblClick?`, `button?` (`left`/`right`/`middle`), `timeout?`, `includeSnapshot?` | 点击元素；动作后等待页面落定 |
+| `hover` | `pageId`, `uid?` / `selector?`, `timeout?`, `includeSnapshot?` | 悬停 |
+| `fill` | `pageId`, `uid?` / `selector?`, `value`, `timeout?`, `includeSnapshot?` | 填 input/textarea/contenteditable；`select` 则选择选项；`value:""` 清空 |
+| `press_key` | `pageId`, `key` | 发送按键，如 `Enter`、`Escape`、`Control+A` |
+| `drag` | `pageId`, `from:{uid?/selector?}`, `to:{uid?/selector?}`, `timeout?` | 从起点元素拖到终点元素 |
+
+## 读取与调试
+
+| 工具 | 参数 | 说明 |
+|---|---|---|
+| `get_css_styles` | `pageId`, `uid?` / `selector?`, `computedProperties?`, `customProperties?`, `pseudo?` | 返回 `computed`、`inline`、`customProperties`、`missingCustomProperties`、`box`、`visible`；默认带常用布局/颜色/字体属性 |
+| `evaluate_script` | `pageId`, `function`, `format?` (`function`/`script`), `args?`, `waitForStableDom?` | `format:function`（默认）时 `function` 是函数表达式，`args` 是 uid 数组并作为参数传入；`format:script` 时是 async 脚本体，需 `return` |
+| `take_screenshot` | `pageId`, `uid?` / `selector?`, `fullPage?`, `format?` (`png`/`jpeg`), `quality?`, `filePath?`, `omitBackground?` | 不传 `filePath` 返回 image content；传了只返回 `{filePath,mimeType,bytes}` |
+| `list_console_messages` | `pageId`, `types?`, `pageSize?`, `pageIdx?` | 返回自上次导航以来的 console/pageerror 消息 |
+
+## 环境模拟
+
+| 工具 | 参数 | 说明 |
+|---|---|---|
+| `emulate` | `pageId`, `viewport?` (`宽x高`), `theme?`, `density?`, `colorScheme?`, `reducedMotion?` | 修改当前页视口与外观；`theme` 会同步切换主题样式表。electron launch 改窗口内容尺寸（以返回值为准），attach/browser 用 CDP 模拟视口 |
+| `resize_page` | `pageId`, `width`, `height` | 只改视口宽高；electron launch 改窗口内容尺寸 |
+
+## 常见错误码
+
+- `PAGE_NOT_FOUND`：pageId 不存在，先 `list_pages` / `new_page`。
+- `STALE_UID`：uid 过期或已移除，重新 `take_snapshot`。
+- `SELECTION_AMBIGUOUS`：selector 命中多个元素，收窄或改用 uid。
+- `ELEMENT_NOT_FOUND`：selector / snapshot 根找不到元素。
+- `READY_TIMEOUT`：思源前端在超时时间内未就绪。
+- `WAIT_TIMEOUT`：`wait_for` 超时。
+- `BROWSER_LAUNCH_FAILED`：Chrome 启动失败（检查安装与 `SIYUAN_DEVTOOLS_BROWSER_CHANNEL`）。
+- `ELECTRON_NOT_FOUND`：找不到思源桌面可执行文件；安装桌面端或设置 `SIYUAN_DEVTOOLS_ELECTRON_PATH`。
+- `ELECTRON_ATTACH_REQUIRED`：已有桌面客户端在运行但未开启远程调试端口；用 `SiYuan --remote-debugging-port=9222` 重启、关闭后让 MCP 启动，或改用 `target:"browser"`。
+- `ELECTRON_ATTACH_FAILED` / `ELECTRON_INVALID_ENDPOINT`：显式 CDP 地址连接失败或配置不合法（只接受 loopback 的 http/https）。
+- `ELECTRON_LAUNCH_FAILED`：桌面端启动失败或未出现主窗口。
+- `INVALID_ARGUMENT` / `INVALID_TARGET` / `INVALID_VIEWPORT` / `INVALID_URL`：参数问题。
+
+## electron 环境变量
+
+- `SIYUAN_DEVTOOLS_TARGET`：默认目标，`electron`（默认）或 `browser`。
+- `SIYUAN_DEVTOOLS_ELECTRON_PATH`：桌面端可执行文件路径。
+- `SIYUAN_DEVTOOLS_ELECTRON_CDP_URL` / `SIYUAN_DEVTOOLS_ELECTRON_PORT`：显式 attach 地址/端口（未配置时只探测默认 `http://127.0.0.1:9222`）。
+- `SIYUAN_DEVTOOLS_ELECTRON_WORKSPACE`：launch 模式使用的工作空间路径（优先用 `new_page(workspace)`）；不配置则使用临时工作空间，MCP 退出时清理。

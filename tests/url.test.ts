@@ -1,51 +1,53 @@
 /** 前端 URL 与端口校验。 */
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { writeState } from '../src/cli/session-state.ts';
-import { frontendUrl, parseFrontend, parsePort, resolveFrontendUrl, rewriteFrontend } from '../src/cli/url.ts';
+import {
+  frontendUrl,
+  isSiyuanAppUrl,
+  isSiyuanFrontendUrl,
+  parseFrontend,
+  parsePort,
+  rewriteFrontend,
+  validateUrl,
+} from '../src/core/url.ts';
 
 const ORIGINAL_PORT = process.env.SIYUAN_PORT;
-const ORIGINAL_CWD = process.cwd();
-const dirs: string[] = [];
-
-/** 建临时 workspace 并切进去（会话状态按 cwd 隔离）。 */
-function useTempWorkspace(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'sydt-url-'));
-  dirs.push(dir);
-  process.chdir(dir);
-  return dir;
-}
+const ORIGINAL_INSECURE = process.env.SIYUAN_DEVTOOLS_ALLOW_INSECURE;
 
 beforeEach(() => {
-  useTempWorkspace();
+  delete process.env.SIYUAN_PORT;
+  delete process.env.SIYUAN_DEVTOOLS_ALLOW_INSECURE;
 });
 
 afterEach(() => {
-  process.chdir(ORIGINAL_CWD);
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   if (ORIGINAL_PORT === undefined) delete process.env.SIYUAN_PORT;
   else process.env.SIYUAN_PORT = ORIGINAL_PORT;
+  if (ORIGINAL_INSECURE === undefined) delete process.env.SIYUAN_DEVTOOLS_ALLOW_INSECURE;
+  else process.env.SIYUAN_DEVTOOLS_ALLOW_INSECURE = ORIGINAL_INSECURE;
 });
 
 describe('frontendUrl', () => {
-  it('--url 优先于一切', () => {
+  it('显式 url 优先于端口', () => {
     process.env.SIYUAN_PORT = '1234';
-    expect(frontendUrl('desktop', 'http://example.test/')).toBe('http://example.test/');
+    expect(frontendUrl('desktop', 'https://example.test/')).toBe('https://example.test/');
   });
 
-  it('缺省按 SIYUAN_PORT 拼', () => {
+  it('非 loopback 的 http URL 被拒绝，允许 https 或显式放行', () => {
+    expect(() => frontendUrl('desktop', 'http://example.test/')).toThrow('非 loopback 地址必须用 https');
+    expect(() => frontendUrl('desktop', 'ftp://example.test/')).toThrow('只支持 http/https');
+    expect(() => frontendUrl('desktop', 'http://user:pass@127.0.0.1:6806/')).toThrow('不能包含用户名或密码');
+    expect(() => frontendUrl('desktop', 'not a url')).toThrow('URL 不合法');
+    process.env.SIYUAN_DEVTOOLS_ALLOW_INSECURE = '1';
+    expect(frontendUrl('desktop', 'http://192.168.1.5:6806/')).toBe('http://192.168.1.5:6806/');
+  });
+
+  it('缺省按 SIYUAN_PORT 拼，未设置时 6806', () => {
     process.env.SIYUAN_PORT = '8899';
     expect(frontendUrl('mobile')).toBe('http://127.0.0.1:8899/stage/build/mobile/');
-  });
-
-  it('没有 SIYUAN_PORT 时用 6806', () => {
     delete process.env.SIYUAN_PORT;
     expect(frontendUrl('desktop')).toBe('http://127.0.0.1:6806/stage/build/desktop/');
   });
 
-  it('SIYUAN_PORT 非法时立刻报错，而不是拼出非法 URL', () => {
+  it('SIYUAN_PORT 非法时立刻报错', () => {
     for (const port of ['abc', '70000', '0', '-1']) {
       process.env.SIYUAN_PORT = port;
       expect(() => frontendUrl('desktop'), port).toThrow('SIYUAN_PORT');
@@ -53,14 +55,36 @@ describe('frontendUrl', () => {
   });
 });
 
-describe('parsePort', () => {
-  it('缺省 6806', () => {
+describe('parsePort / parseFrontend / validateUrl', () => {
+  it('parsePort 缺省与去空白', () => {
     expect(parsePort(undefined)).toBe('6806');
     expect(parsePort('   ')).toBe('6806');
+    expect(parsePort(' 8899 ')).toBe('8899');
   });
 
-  it('接受合法端口并去掉空白', () => {
-    expect(parsePort(' 8899 ')).toBe('8899');
+  it('parseFrontend 接受 app/desktop/mobile', () => {
+    expect(parseFrontend(undefined)).toBe('desktop');
+    expect(parseFrontend('app')).toBe('app');
+    expect(parseFrontend('mobile')).toBe('mobile');
+    expect(() => parseFrontend('tablet')).toThrow('未知前端');
+  });
+
+  it('isSiyuanFrontendUrl / isSiyuanAppUrl 识别桌面客户端入口', () => {
+    expect(isSiyuanFrontendUrl('https://127.0.0.1:16807/stage/build/app/?v=3.9.0')).toBe(true);
+    expect(isSiyuanAppUrl('https://127.0.0.1:16807/stage/build/app/?v=3.9.0')).toBe(true);
+    expect(isSiyuanFrontendUrl('http://127.0.0.1:6806/stage/build/mobile/')).toBe(true);
+    expect(isSiyuanAppUrl('http://127.0.0.1:6806/stage/build/mobile/')).toBe(false);
+    expect(isSiyuanFrontendUrl('https://example.test/')).toBe(false);
+    expect(isSiyuanFrontendUrl('not a url')).toBe(false);
+  });
+
+  it('frontendUrl 支持 app 前端', () => {
+    expect(frontendUrl('app')).toBe('http://127.0.0.1:6806/stage/build/app/');
+  });
+
+  it('validateUrl 归一化 URL', () => {
+    expect(validateUrl('https://notes.test/siyuan')).toBe('https://notes.test/siyuan');
+    expect(() => validateUrl('javascript:alert(1)')).toThrow('只支持 http/https');
   });
 });
 
@@ -72,55 +96,12 @@ describe('rewriteFrontend', () => {
     expect(rewriteFrontend('https://notes.test/siyuan/stage/build/desktop/', 'mobile')).toBe(
       'https://notes.test/siyuan/stage/build/mobile/'
     );
-  });
-
-  it('不带尾部斜杠也能替换', () => {
     expect(rewriteFrontend('http://127.0.0.1:8899/stage/build/desktop', 'mobile')).toBe(
       'http://127.0.0.1:8899/stage/build/mobile/'
     );
-  });
-
-  it('裸 origin 当基址，追加标准入口', () => {
     expect(rewriteFrontend('http://127.0.0.1:8899/', 'mobile')).toBe('http://127.0.0.1:8899/stage/build/mobile/');
-    expect(rewriteFrontend('http://127.0.0.1:8899', 'desktop')).toBe('http://127.0.0.1:8899/stage/build/desktop/');
-  });
-
-  it('普通页面也当基址（不丢实例）', () => {
-    expect(rewriteFrontend('http://127.0.0.1:8899/some/page.html', 'mobile')).toBe(
-      'http://127.0.0.1:8899/some/page.html/stage/build/mobile/'
+    expect(rewriteFrontend('https://127.0.0.1:16807/stage/build/app/?v=3.9.0', 'desktop')).toBe(
+      'https://127.0.0.1:16807/stage/build/desktop/?v=3.9.0'
     );
-  });
-});
-
-describe('resolveFrontendUrl', () => {
-  it('显式 --url 优先', () => {
-    writeState({ url: 'http://127.0.0.1:8899/stage/build/desktop/', frontend: 'desktop', device: null, viewport: null });
-    expect(resolveFrontendUrl('desktop', 'http://explicit/')).toBe('http://explicit/');
-  });
-
-  it('没有会话状态时按端口拼', () => {
-    process.env.SIYUAN_PORT = '7777';
-    expect(resolveFrontendUrl('desktop')).toBe('http://127.0.0.1:7777/stage/build/desktop/');
-  });
-
-  it('沿用 open 时的 URL（这正是旧实现丢掉的）', () => {
-    writeState({ url: 'http://127.0.0.1:8899/stage/build/desktop/', frontend: 'desktop', device: null, viewport: null });
-    expect(resolveFrontendUrl('desktop')).toBe('http://127.0.0.1:8899/stage/build/desktop/');
-  });
-
-  it('前端变了只换路径段，不换实例', () => {
-    writeState({ url: 'http://127.0.0.1:8899/stage/build/desktop/', frontend: 'desktop', device: null, viewport: null });
-    expect(resolveFrontendUrl('mobile')).toBe('http://127.0.0.1:8899/stage/build/mobile/');
-  });
-});
-
-describe('parseFrontend', () => {
-  it('缺省 desktop', () => {
-    expect(parseFrontend(undefined)).toBe('desktop');
-  });
-
-  it('只接受 desktop / mobile', () => {
-    expect(parseFrontend('mobile')).toBe('mobile');
-    expect(() => parseFrontend('tablet')).toThrow('未知前端');
   });
 });
