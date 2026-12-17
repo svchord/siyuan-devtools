@@ -7,7 +7,8 @@ import { TOOL_NAMES } from '../src/tools/toolNames.ts';
 const root = join(import.meta.dirname, '..');
 
 function read(rel: string): string {
-  return readFileSync(join(root, rel), 'utf8');
+  // Windows CI 检出可能带 CRLF，文档断言统一按 LF 文本处理。
+  return readFileSync(join(root, rel), 'utf8').replace(/\r\n/g, '\n');
 }
 
 describe('docs', () => {
