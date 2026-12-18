@@ -20,7 +20,9 @@ const fixtureOnly = process.argv.includes('--fixture-only') || process.env.SIYUA
 const tempDir = mkdtempSync(join(tmpdir(), 'syd-mcp-smoke-'));
 const transport = new StdioClientTransport({
   command: process.execPath,
-  args: [join(root, 'dist', 'bin', 'siyuan-devtools-mcp.js')],
+  // fixture-only 面向无显示环境的自动化回归，显式让 MCP 以无头模式启动 Chrome；
+  // 默认是有头模式，在远程 Linux CI 上会因缺少 DISPLAY 直接启动失败。
+  args: [join(root, 'dist', 'bin', 'siyuan-devtools-mcp.js'), ...(fixtureOnly ? ['--headless'] : [])],
   cwd: root,
   env: { ...process.env, SIYUAN_PORT: process.env.SIYUAN_PORT ?? '6806' },
 });
