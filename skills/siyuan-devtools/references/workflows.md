@@ -85,3 +85,14 @@
 - 只看图：`take_screenshot` 不传 `filePath`，返回 image content。
 - 交付/批量：传 `filePath`，如 `{"pageId":1,"filePath":"shots/desktop-dark.png"}`，返回 `{filePath,bytes}`。
 - 单元素：同时传 `uid` 或 `selector`，不要同时传 `fullPage:true`。
+
+## 7. 与 vite-plugin-siyuan 联调
+
+`vite-plugin-siyuan` 的 `vite build --watch`（项目里的 `pnpm dev`）需要思源内核已运行，它不负责启动客户端。
+
+1. 先调用 `new_page`（默认 electron）打开思源客户端，确保内核在运行，再启动项目的 `pnpm dev`。
+2. watch 期间保持客户端和 MCP/daemon 存活：`sdc stop` 或 MCP 退出会关闭由它拉起的桌面端和内核。
+3. 用 `take_snapshot` / `get_css_styles` / `take_screenshot` 验收构建结果；产物变化由插件广播 `reloadUI`。
+4. 结束时先停止 watch，再关闭客户端或执行 `sdc stop`。
+
+已有手动启动的普通思源客户端时内核也已就绪；若接着用 devtools 的 electron 模式检查界面，仍需按硬规则处理远程调试端口。

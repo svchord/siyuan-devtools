@@ -30,9 +30,10 @@ description: 通过 MCP 在真实思源前端（默认桌面客户端 Electron�
 - 移动端没有 `compact` 密度；不要对 `frontend:"mobile"` 调 `emulate(density:"compact")`。
 - `evaluate_script` 是任意 JS（可改 DOM、发请求），属高风险；只读需求优先 `get_css_styles` / `take_snapshot`。
 - 工具失败返回 `isError:true`，正文是 `{code,message}` JSON；按 `code` 分支处理（如 `STALE_UID`、`SELECTION_AMBIGUOUS`、`PAGE_NOT_FOUND`、`ELECTRON_ATTACH_REQUIRED`）。
+- 与 `vite-plugin-siyuan` 联调：先 `new_page` 确保思源客户端/内核已运行，再跑 `pnpm dev` 或 `vite build --watch`；watch 期间保持客户端和 daemon 存活，`sdc stop` 或 MCP 退出会一并关闭由它拉起的桌面端和内核。
 - 页面由 MCP server 进程持有；stdio 连接断开时 browser 页面会关闭，electron attach 只断开连接、不关闭用户桌面窗口。
 
 ## 资料
 
 - `references/tools.md`：全部工具的参数与返回形状。
-- `references/workflows.md`：常见验收流程（主题/令牌检查、桌面移动端对比、控制台排查、脚本模板）。
+- `references/workflows.md`：常见验收流程（主题/令牌检查、桌面移动端对比、控制台排查、脚本模板、与 vite-plugin-siyuan 联调）。
