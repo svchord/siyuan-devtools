@@ -23,12 +23,35 @@ jobs:
       id-token: write # OIDC trusted publishing
 
     steps:
+      # 由 GitHub App 生成 token：默认 GITHUB_TOKEN 创建的 Release PR 不会触发 CI。
+      - uses: actions/create-github-app-token@v3
+        id: app-token
+        with:
+          client-id: ${{ vars.RELEASE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+
       # ① 每次 push 到 main 都会跑：有已合并的 Release PR 就建 tag+Release，否则开/更新 Release PR
       - uses: googleapis/release-please-action@v5
         id: release
         with:
+          token: ${{ steps.app-token.outputs.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+
+      # Release PR 创建或更新后开启 auto-merge，等待 required checks 通过自动合并。
+      - name: Enable auto-merge for release PR
+        if: steps.release.outputs.prs_created == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          gh pr list --label "autorelease: pending" --state open --json url --jq '.[].url' | while read -r url; do
+            [ -z "$url" ] && continue
+            if [ "$(gh pr view "$url" --json autoMergeRequest --jq '.autoMergeRequest')" = "null" ]; then
+              gh pr merge "$url" --auto --squash
+            fi
+          done
 
       # ② 以下每一步都只在「这次 push 刚好合并了 Release PR」时执行
       #    普通 push 时 release_created 为空，全部 skip
