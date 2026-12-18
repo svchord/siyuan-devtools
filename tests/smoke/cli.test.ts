@@ -40,6 +40,6 @@ describe('CLI built artifact', () => {
   it('旧 CLI 命令不再可用', () => {
     const legacy = run(['status', '--json']);
     expect(legacy.status).toBe(2);
-    expect(legacy.stderr).toMatch(/用法：siyuan-devtools-cli install --skills/);
+    expect(legacy.stderr).toMatch(/用法：siyuan-devtools-cli（别名 sdc）install --skills/);
   });
 });

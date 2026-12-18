@@ -45,10 +45,11 @@ describe('docs', () => {
     }
   });
 
-  it('package bin 只暴露 MCP 与 skill 安装入口', () => {
+  it('package bin 暴露 MCP、skill 安装入口与 sdc 别名', () => {
     expect(pkg.bin).toEqual({
       'siyuan-devtools': './dist/bin/siyuan-devtools.js',
       'siyuan-devtools-cli': './dist/bin/siyuan-devtools-cli.js',
+      sdc: './dist/bin/siyuan-devtools-cli.js',
     });
   });
 });

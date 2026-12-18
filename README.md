@@ -9,7 +9,7 @@
 发布包提供两个 bin：
 
 - `siyuan-devtools`：MCP server（stdio），浏览器 / 桌面客户端会话由该进程持有。包名 bin 指向 MCP，因此 `npx -y siyuan-devtools@latest` 可直接启动，不需要 `-p` 或单独指定 bin 名。
-- `siyuan-devtools-cli`：安装 / 校验 skill（`install --skills`）。
+- `siyuan-devtools-cli`：安装 / 校验 skill（`install --skills`）；`sdc` 是它的短别名。
 
 ```json
 {
@@ -113,6 +113,7 @@ browser 模式默认以有头 Chrome 打开思源前端；页面通过常驻 CDP
 siyuan-devtools-cli install --skills            # 安装到当前项目 .agents/skills/siyuan-devtools
 siyuan-devtools-cli install --skills --global   # 安装到 ~/.agents/skills/siyuan-devtools
 siyuan-devtools-cli install --skills --check    # 校验版本与文件摘要
+sdc install --skills                            # 等价短命令
 ```
 
 安装会复制整个 `skills/siyuan-devtools/`（入口 `SKILL.md` + `references/`），并写 `.installed.json`（版本、文件列表、sha256）。
