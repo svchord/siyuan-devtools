@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1](https://github.com/svchord/siyuan-devtools/compare/v0.5.0...v0.5.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* read pseudo-element geometry through CDP ([c9b8ea6](https://github.com/svchord/siyuan-devtools/commit/c9b8ea63e6c4cc7d81cfb80f0217c757127560b4))
+
 ## [0.5.0](https://github.com/svchord/siyuan-devtools/compare/v0.4.1...v0.5.0) (2026-12-18)
 
 
