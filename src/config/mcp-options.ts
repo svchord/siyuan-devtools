@@ -1,0 +1,97 @@
+/** CLI 选项定义：与 chrome-devtools-mcp 一样，用 yargs 统一生成参数解析与 --help。 */
+import type { Options } from 'yargs';
+
+export interface CliArguments {
+  target?: 'electron' | 'browser';
+  headless?: boolean;
+  port?: number;
+  url?: string;
+  viewport?: string;
+  workspace?: string;
+  electronPath?: string;
+  electronPort?: number;
+  electronCdpUrl?: string;
+  browserChannel?: string;
+  allowInsecure?: boolean;
+  logFile?: string;
+  config?: string;
+}
+
+export const mcpOptions: Record<string, Options> = {
+  target: {
+    type: 'string',
+    choices: ['electron', 'browser'],
+    describe: '默认页面目标：electron 桌面客户端 / browser Chrome 浏览器（默认 electron）',
+  },
+  headless: {
+    type: 'boolean',
+    describe: 'Chrome 使用无头模式；默认有头，--no-headless 可显式恢复有头',
+  },
+  port: {
+    type: 'number',
+    describe: '思源内核端口（默认读取 SIYUAN_PORT，未设置时 6806）',
+  },
+  url: {
+    type: 'string',
+    describe: 'browser 页面默认使用的思源前端 URL；设置后不可达时不会自动拉起桌面端',
+  },
+  viewport: {
+    type: 'string',
+    describe: 'browser 新页面默认视口尺寸，格式 宽x高，如 1600x1000 / 390x844',
+  },
+  workspace: {
+    type: 'string',
+    describe: '自动拉起 SiYuan 桌面端时使用的工作空间目录（默认复用上次工作空间）',
+  },
+  electronPath: {
+    type: 'string',
+    describe: 'SiYuan 桌面客户端可执行文件路径（默认自动发现）',
+  },
+  electronPort: {
+    type: 'number',
+    describe: '连接已有 SiYuan 桌面客户端的远程调试端口（默认探测 9222）',
+  },
+  electronCdpUrl: {
+    type: 'string',
+    describe: '连接已有 SiYuan 桌面客户端的 CDP 地址（优先于 --electron-port）',
+  },
+  browserChannel: {
+    type: 'string',
+    describe: 'Playwright Chromium channel（默认 chrome）',
+  },
+  allowInsecure: {
+    type: 'boolean',
+    describe: '允许非 loopback 地址使用明文 HTTP（高信任内网才开启）',
+  },
+  logFile: {
+    type: 'string',
+    describe: '将诊断日志追加写入指定文件（适用于提交问题定位）',
+  },
+  config: {
+    type: 'string',
+    describe: 'JSON 配置文件路径（命令行参数优先于配置文件）',
+  },
+};
+
+export const CLI_EXAMPLES: Array<[string, string]> = [
+  ['$0 --target browser', '默认打开 Chrome 浏览器前端'],
+  ['$0 --headless', 'Chrome 使用无头模式'],
+  ['$0 --port 6806', '指定思源内核端口'],
+  ['$0 --url http://127.0.0.1:6806/stage/build/mobile/', '指定默认前端 URL'],
+  ['$0 --viewport 390x844', '指定新页面默认视口'],
+  ['$0 --workspace ~/SiYuan/workspace', '自动拉起桌面端时使用指定工作空间'],
+  ['$0 --electron-port 9222', '连接已开启远程调试端口的桌面客户端'],
+  ['$0 --log-file ./siyuan-devtools.log', '将诊断日志写入文件'],
+  ['$0 --config ./siyuan-devtools.json', '从 JSON 配置文件读取参数'],
+];
+
+/** 去掉默认值，解析 CLI 时只返回用户显式传入的字段。 */
+export function withoutDefaults(options: Record<string, Options>): Record<string, Options> {
+  const result: Record<string, Options> = {};
+  for (const [key, option] of Object.entries(options)) {
+    const copy = { ...option };
+    delete copy.default;
+    result[key] = copy;
+  }
+  return result;
+}

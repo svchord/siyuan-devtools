@@ -10,15 +10,14 @@ import {
   type ElectronApplication,
   type Page,
 } from 'playwright-core';
-import { isBrowserHeaded } from './config/browser.ts';
 import {
   buildElectronLaunchArgs,
-  electronEndpointFromEnv,
   findFreePort,
   findRunningSiyuanProcess,
   resolveElectronExecutable,
 } from './config/electron.ts';
 import { deviceNameFor, deviceProfile } from './config/device.ts';
+import { ServerConfig } from './config/ServerConfig.ts';
 import { resolveTargetChoice } from './config/target.ts';
 import { frontendUrl, frontendUrlFromAppUrl, isSiyuanAppUrl, validateUrl, type Frontend } from './config/url.ts';
 import { parseViewport, validateViewport, viewportFor, type Viewport } from './config/viewport.ts';
@@ -73,16 +72,28 @@ export class McpContext {
   private nextPageId = 1;
   private selectedPageId: number | null = null;
   private readonly taskRunner = new TaskRunner();
+  private readonly config: ServerConfig;
+  private readonly log: (message: string) => void;
+
+  constructor(
+    config: ServerConfig = ServerConfig.create({ env: process.env }),
+    log: (message: string) => void = () => undefined
+  ) {
+    this.config = config;
+    this.log = log;
+  }
 
   private async ensureBrowser(): Promise<Browser> {
     if (this.browser && this.browser.isConnected()) return this.browser;
     if (this.browserPromise) return this.browserPromise;
-    const headed = isBrowserHeaded();
-    const channel = process.env.SIYUAN_DEVTOOLS_BROWSER_CHANNEL?.trim() || 'chrome';
+    const headless = this.config.headless;
+    const channel = this.config.browserChannel;
+    this.log(`Launching Chrome (channel=${channel}, headless=${headless})`);
     this.browserPromise = chromium
-      .launch({ channel, headless: !headed })
+      .launch({ channel, headless })
       .then((browser) => {
         this.browser = browser;
+        this.log(`Chrome launched (channel=${channel})`);
         browser.on('disconnected', () => {
           this.browser = null;
           this.browserPromise = null;
@@ -94,8 +105,9 @@ export class McpContext {
       })
       .catch((cause: unknown) => {
         this.browserPromise = null;
+        this.log(`Chrome launch failed: ${describeError(cause)}`);
         throw new EnvironmentError(
-          `无法启动 Chrome（channel=${channel}）：${describeError(cause)}；确认已安装 Chrome，或设置 SIYUAN_DEVTOOLS_BROWSER_CHANNEL`,
+          `无法启动 Chrome（channel=${channel}）：${describeError(cause)}；确认已安装 Chrome，或设置 --browser-channel / SIYUAN_DEVTOOLS_BROWSER_CHANNEL`,
           'BROWSER_LAUNCH_FAILED'
         );
       });
@@ -183,24 +195,29 @@ export class McpContext {
   }
 
   private async launchElectron(workspace: string | undefined, timeout: number): Promise<ElectronConnection> {
-    const executablePath = resolveElectronExecutable();
+    const executablePath = resolveElectronExecutable({
+      ...(this.config.electronExecutablePath ? { executablePath: this.config.electronExecutablePath } : {}),
+    });
     const port = await findFreePort().catch(() => 0);
     // 未显式指定工作空间时不传 --workspace，让思源复用其上次使用的工作空间与配置。
     const args = buildElectronLaunchArgs({
       ...(workspace === undefined ? {} : { workspace }),
       ...(port ? { port } : {}),
     });
+    this.log(`Launching SiYuan desktop: ${executablePath} ${args.join(' ')}`);
     let app: ElectronApplication;
     try {
       app = await electron.launch({ executablePath, args, timeout: Math.max(timeout, 1_000) });
     } catch (cause) {
       const detail = `${describeError(cause)} ${String((cause as { log?: unknown } | null)?.log ?? '')}`;
       if (/single instance/i.test(detail)) {
+        this.log('Electron launch blocked by single-instance lock');
         throw new EnvironmentError(
           '已有 SiYuan 桌面客户端占用单实例锁，无法再启动第二个实例。请用 SiYuan --remote-debugging-port=9222 重启现有客户端，或关闭它后重试，或改用 target:"browser"。',
           'ELECTRON_ATTACH_REQUIRED'
         );
       }
+      this.log(`Electron launch failed: ${describeError(cause)}`);
       throw new EnvironmentError(`启动 SiYuan 桌面客户端失败：${describeError(cause)}`, 'ELECTRON_LAUNCH_FAILED');
     }
     const conn: ElectronConnection = { mode: 'launch', app, executablePath };
@@ -220,7 +237,7 @@ export class McpContext {
     if (this.electron) return this.electron;
     if (this.electronPromise) return this.electronPromise;
     this.electronPromise = (async () => {
-      const endpoint = electronEndpointFromEnv();
+      const endpoint = this.config.electronEndpoint;
       const attached = await this.attachElectron(endpoint, timeout);
       if (attached) {
         this.electron = attached;
@@ -232,7 +249,8 @@ export class McpContext {
           'ELECTRON_ATTACH_REQUIRED'
         );
       }
-      const launched = await this.launchElectron(workspace, timeout);
+      const effectiveWorkspace = workspace ?? this.config.workspace ?? undefined;
+      const launched = await this.launchElectron(effectiveWorkspace, timeout);
       this.electron = launched;
       return launched;
     })().finally(() => {
@@ -265,12 +283,17 @@ export class McpContext {
     workspace: string | undefined,
     timeout: number
   ): Promise<string> {
-    if (explicitUrl) return frontendUrl(frontend, explicitUrl);
-    const defaultUrl = frontendUrl(frontend, null);
+    if (explicitUrl) {
+      return frontendUrl(frontend, explicitUrl, { allowInsecure: this.config.allowInsecure });
+    }
+    const defaultUrl = frontendUrl(frontend, null, {
+      port: this.config.port,
+      allowInsecure: this.config.allowInsecure,
+    });
     if (await this.isUrlReachable(defaultUrl)) return defaultUrl;
-    if (process.env.SIYUAN_PORT?.trim()) {
+    if (this.config.portExplicit) {
       throw new EnvironmentError(
-        `无法连接思源内核 ${defaultUrl}；请先启动思源客户端，或移除 SIYUAN_PORT 让 MCP 自动拉起桌面客户端`,
+        `无法连接思源内核 ${defaultUrl}；请先启动思源客户端，或移除 --port / SIYUAN_PORT 让 MCP 自动拉起桌面客户端`,
         'SIYUAN_SERVER_UNAVAILABLE'
       );
     }
@@ -341,6 +364,7 @@ export class McpContext {
       deviceProfile: null,
       theme: null,
       density: null,
+      allowInsecure: this.config.allowInsecure,
     });
     const previousSelected = this.selectedPageId;
     this.selectedPageId = id;
@@ -420,12 +444,18 @@ export class McpContext {
 
   async newPage(args: NewPageArgs): Promise<PageInfo> {
     return this.taskRunner.runGlobal(async () => {
-      const choice = resolveTargetChoice({ target: args.target, frontend: args.frontend });
+      const choice = resolveTargetChoice({
+        target: args.target,
+        frontend: args.frontend,
+        defaultTarget: this.config.target,
+      });
       const { target, frontend } = choice;
       const parsedViewport = args.viewport ? parseViewport(args.viewport) : undefined;
       const deviceName = deviceNameFor(frontend, args.device ?? null);
       const profile = deviceName ? deviceProfile(deviceName) : null;
-      const explicitUrl = args.url ? validateUrl(args.url) : null;
+      const explicitUrl = args.url
+        ? validateUrl(args.url, { allowInsecure: this.config.allowInsecure })
+        : null;
       const timeout = args.timeout ?? READY_TIMEOUT_MS;
 
       if (target === 'electron') {
@@ -444,11 +474,17 @@ export class McpContext {
         return this.newElectronPage(args, timeout, parsedViewport);
       }
 
-      if (args.workspace && explicitUrl) {
+      const pageExplicitUrl = explicitUrl ?? this.config.url;
+      if (args.workspace && pageExplicitUrl) {
         throw new UserError('workspace 只用于自动拉起桌面客户端，不能与 url 同时使用', 'INVALID_ARGUMENT');
       }
-      const viewport = parsedViewport ?? viewportFor(frontend);
-      const url = await this.resolveBrowserUrl(frontend, explicitUrl, args.workspace, timeout);
+      const viewport = parsedViewport ?? this.config.viewport ?? viewportFor(frontend);
+      const url = await this.resolveBrowserUrl(
+        frontend,
+        pageExplicitUrl,
+        args.workspace ?? this.config.workspace ?? undefined,
+        timeout
+      );
       const { context, key } = await this.getContext(args.isolatedContext ?? null);
       const page = await context.newPage();
       const id = this.nextPageId;
@@ -466,6 +502,7 @@ export class McpContext {
         deviceProfile: profile,
         theme: args.theme ?? null,
         density: args.density ?? null,
+        allowInsecure: this.config.allowInsecure,
       });
       const previousSelected = this.selectedPageId;
       this.pages.set(id, entry);

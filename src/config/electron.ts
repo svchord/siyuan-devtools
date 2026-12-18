@@ -38,27 +38,44 @@ function validateElectronEndpoint(raw: string): string {
   return parsed.toString().replace(/\/$/, '');
 }
 
-/** Resolve the Electron CDP endpoint: explicit env first, otherwise probe localhost:9222. */
-export function electronEndpointFromEnv(env: NodeJS.ProcessEnv = process.env): ElectronEndpoint {
-  const explicitUrl = env.SIYUAN_DEVTOOLS_ELECTRON_CDP_URL?.trim();
+export interface ElectronEndpointInput {
+  cdpUrl?: string | undefined;
+  port?: string | number | undefined;
+}
+
+/** Resolve a desktop CDP endpoint from explicit CDP URL / port / default probe. */
+export function resolveElectronEndpoint(input: ElectronEndpointInput = {}): ElectronEndpoint {
+  const explicitUrl = input.cdpUrl?.trim();
   if (explicitUrl) return { url: validateElectronEndpoint(explicitUrl), explicit: true };
-  const portText = env.SIYUAN_DEVTOOLS_ELECTRON_PORT?.trim();
+  const portText = input.port === undefined ? '' : String(input.port).trim();
   if (portText) {
     const port = Number(portText);
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
-      throw new EnvironmentError(`SIYUAN_DEVTOOLS_ELECTRON_PORT 必须是 1–65535 的整数：${portText}`, 'ELECTRON_INVALID_ENDPOINT');
+      throw new EnvironmentError(
+        `桌面客户端调试端口（--electron-port / SIYUAN_DEVTOOLS_ELECTRON_PORT）必须是 1–65535 的整数：${portText}`,
+        'ELECTRON_INVALID_ENDPOINT'
+      );
     }
     return { url: `http://127.0.0.1:${port}`, explicit: true };
   }
   return { url: 'http://127.0.0.1:9222', explicit: false };
 }
 
+/** Resolve the Electron CDP endpoint: explicit env first, otherwise probe localhost:9222. */
+export function electronEndpointFromEnv(env: NodeJS.ProcessEnv = process.env): ElectronEndpoint {
+  return resolveElectronEndpoint({
+    cdpUrl: env.SIYUAN_DEVTOOLS_ELECTRON_CDP_URL,
+    port: env.SIYUAN_DEVTOOLS_ELECTRON_PORT,
+  });
+}
+
 /** Candidate desktop executable paths in priority order. */
 export function electronExecutableCandidates(
   platform: NodeJS.Platform,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  explicitPath?: string | undefined
 ): string[] {
-  const explicit = env.SIYUAN_DEVTOOLS_ELECTRON_PATH?.trim();
+  const explicit = explicitPath?.trim() || env.SIYUAN_DEVTOOLS_ELECTRON_PATH?.trim();
   // 候选路径必须按目标平台解析：测试会在 Linux/Windows 上模拟 win32 环境。
   const targetPath = platform === 'win32' ? win32 : posix;
   const list: string[] = [];
@@ -90,6 +107,7 @@ export interface ResolveExecutableOptions {
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   exists?: (path: string) => boolean;
+  executablePath?: string | undefined;
 }
 
 /** Find a launchable desktop executable; fail loudly if an explicit path is invalid. */
@@ -97,16 +115,16 @@ export function resolveElectronExecutable(options: ResolveExecutableOptions = {}
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
   const exists = options.exists ?? existsSync;
-  const explicit = env.SIYUAN_DEVTOOLS_ELECTRON_PATH?.trim();
-  const candidates = electronExecutableCandidates(platform, env);
+  const explicit = options.executablePath?.trim() || env.SIYUAN_DEVTOOLS_ELECTRON_PATH?.trim();
+  const candidates = electronExecutableCandidates(platform, env, options.executablePath);
   for (const candidate of candidates) {
     if (exists(candidate)) return candidate;
   }
   if (explicit) {
-    throw new EnvironmentError(`SIYUAN_DEVTOOLS_ELECTRON_PATH 指向的文件不存在：${explicit}`, 'ELECTRON_NOT_FOUND');
+    throw new EnvironmentError(`桌面客户端可执行文件不存在：${explicit}（--electron-path / SIYUAN_DEVTOOLS_ELECTRON_PATH）`, 'ELECTRON_NOT_FOUND');
   }
   throw new EnvironmentError(
-    `找不到 SiYuan 桌面客户端可执行文件；请安装桌面端，或设置 SIYUAN_DEVTOOLS_ELECTRON_PATH`,
+    `找不到 SiYuan 桌面客户端可执行文件；请安装桌面端，或设置 --electron-path / SIYUAN_DEVTOOLS_ELECTRON_PATH`,
     'ELECTRON_NOT_FOUND'
   );
 }

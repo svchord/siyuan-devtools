@@ -6,10 +6,23 @@
 
 ## 配置 MCP 客户端
 
-发布包提供两个 bin：
+发布包提供三个 bin（其中 `siyuan-devtools` 与 `siyuan-devtools-mcp` 指向同一个 MCP server 入口）：
 
-- `siyuan-devtools-mcp`：MCP server（stdio），浏览器 / 桌面客户端会话由该进程持有。
-- `siyuan-devtools`：仅用于安装 skill（`install --skills`）。
+- `siyuan-devtools` / `siyuan-devtools-mcp`：MCP server（stdio），浏览器 / 桌面客户端会话由该进程持有。包名 bin 指向 MCP，因此 `npx -y siyuan-devtools@latest` 可直接启动，不需要 `-p` 或单独指定 bin 名。
+- `siyuan-devtools-cli`：安装 / 校验 skill（`install --skills`）。
+
+```json
+{
+  "mcpServers": {
+    "siyuan-devtools": {
+      "command": "npx",
+      "args": ["-y", "siyuan-devtools@latest"]
+    }
+  }
+}
+```
+
+也可以继续显式指定 bin（兼容旧配置）：
 
 ```json
 {
@@ -22,12 +35,7 @@
 }
 ```
 
-或者全局安装后直接运行：
-
-```bash
-npm install -g siyuan-devtools@latest
-siyuan-devtools-mcp
-```
+全局安装后直接运行 `siyuan-devtools`、`siyuan-devtools-mcp` 或 `node dist/bin/siyuan-devtools-mcp.js` 均可。
 
 本地开发时可直接跑：
 
@@ -54,19 +62,56 @@ node dist/bin/siyuan-devtools-mcp.js
 
 元素目标支持两种写法（二选一）：`take_snapshot` 返回的 `uid`（推荐），或唯一命中的 CSS `selector`。完整参数见 `skills/siyuan-devtools/references/tools.md`。
 
+## CLI 参数
+
+启动参数参考 `chrome-devtools-mcp`，使用 `yargs` 解析；`--help` 可查看完整列表。优先级为 **CLI > `--config` JSON 配置文件 > 环境变量 > 默认值**：
+
+| 参数 | 说明 |
+|---|---|
+| `--target electron\|browser` | `new_page` 的默认目标（默认 `electron`） |
+| `--headless` / `--no-headless` | Chrome 是否无头；默认有头（`--no-headless` 可覆盖 `SIYUAN_DEVTOOLS_HEADED=0`） |
+| `--port <port>` | 思源内核端口（默认 `6806`） |
+| `--url <url>` | browser 页面默认前端 URL；不可达时不自动拉起桌面端 |
+| `--viewport <宽x高>` | browser 新页面默认视口，如 `390x844` |
+| `--workspace <dir>` | 自动拉起桌面端时使用的工作空间 |
+| `--electron-path <file>` | SiYuan 桌面客户端可执行文件路径 |
+| `--electron-port <port>` / `--electron-cdp-url <url>` | 连接已有桌面端的调试端口 / CDP 地址（CLI URL 优先于端口） |
+| `--browser-channel <name>` | Playwright Chromium channel（默认 `chrome`） |
+| `--allow-insecure` | 允许非 loopback 的明文 HTTP URL |
+| `--log-file <file>` | 将诊断日志追加写入文件（stdout 仍只保留 JSON-RPC） |
+| `--config <file>` | JSON 配置文件路径；文件字段使用同名 camelCase 键（如 `logFile`） |
+
+配置文件示例：
+
+```json
+{
+  "target": "browser",
+  "headless": true,
+  "port": 6806,
+  "viewport": "390x844",
+  "logFile": "./siyuan-devtools.log"
+}
+```
+
+未知命令行参数会向 stderr 输出警告但不会阻止启动；非法 JSON 配置、错误字段类型或未知配置键会直接报错退出。启动与退出生命周期监听 stdin `end`/`close`、`SIGINT`/`SIGTERM`/`SIGHUP`，清理卡住时 5 秒后强制退出。
+
 ## 环境变量
+
+环境变量仍可作为默认值使用，CLI 参数与配置文件优先：
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `SIYUAN_DEVTOOLS_TARGET` | `electron` | `new_page` 的默认目标；设为 `browser` 可退回浏览器默认 |
-| `SIYUAN_DEVTOOLS_ELECTRON_PATH` | 自动查找 | 思源桌面端可执行文件路径（如 `C:\Users\<user>\AppData\Local\Programs\SiYuan\SiYuan.exe`） |
-| `SIYUAN_DEVTOOLS_ELECTRON_CDP_URL` | 未设置 | 显式指定桌面端 CDP 地址（如 `http://127.0.0.1:9222`）；显式配置失败会直接报错 |
+| `SIYUAN_DEVTOOLS_TARGET` | `electron` | 默认目标；`--target` 优先 |
+| `SIYUAN_DEVTOOLS_ELECTRON_PATH` | 自动查找 | 思源桌面端可执行文件路径（`--electron-path` 优先） |
+| `SIYUAN_DEVTOOLS_ELECTRON_CDP_URL` | 未设置 | 显式指定桌面端 CDP 地址；显式配置失败会直接报错 |
 | `SIYUAN_DEVTOOLS_ELECTRON_PORT` | `9222`（仅探测） | 显式指定桌面端 CDP 端口；未设置时只探测默认 9222 |
-| `SIYUAN_DEVTOOLS_ELECTRON_WORKSPACE` | 自动探测（思源上次工作空间） | electron launch 或 browser 自动拉起桌面端的工作空间路径；`new_page(workspace)` 优先 |
-| `SIYUAN_PORT` | `6806` | browser 模式下思源端口，用于拼默认前端 URL；显式设置后不可达时不会自动拉起桌面端 |
-| `SIYUAN_DEVTOOLS_HEADED` | 有头（显示窗口） | 设为 `0` / `false` / `no` 时 browser 模式改用 headless Chrome |
-| `SIYUAN_DEVTOOLS_BROWSER_CHANNEL` | `chrome` | browser 模式下 `playwright-core` 的浏览器 channel（如 `chrome` / `msedge`） |
-| `SIYUAN_DEVTOOLS_ALLOW_INSECURE` | 未设置 | 设为 `1` 允许 browser 模式非 loopback 的明文 HTTP URL |
+| `SIYUAN_DEVTOOLS_ELECTRON_WORKSPACE` | 自动探测（思源上次工作空间） | 自动拉起桌面端的工作空间；`--workspace` / `new_page(workspace)` 优先 |
+| `SIYUAN_PORT` | `6806` | browser 模式下思源端口；显式设置后不可达时不会自动拉起桌面端（`--port` 优先） |
+| `SIYUAN_DEVTOOLS_HEADED` | 有头（显示窗口） | 设为 `0` / `false` / `no` / `off` 时浏览器改用 headless；`--headless` / `--no-headless` 优先 |
+| `SIYUAN_DEVTOOLS_BROWSER_CHANNEL` | `chrome` | Playwright 浏览器 channel（`--browser-channel` 优先） |
+| `SIYUAN_DEVTOOLS_ALLOW_INSECURE` | 未设置 | 设为 `1` 允许非 loopback 的明文 HTTP URL（`--allow-insecure` 优先） |
+| `SIYUAN_DEVTOOLS_LOG_FILE` | 未设置 | 诊断日志文件（`--log-file` 优先） |
+| `SIYUAN_DEVTOOLS_CONFIG` | 未设置 | JSON 配置文件路径（`--config` 优先） |
 
 electron 两种模式的生命周期：
 
@@ -78,10 +123,12 @@ browser 模式默认以有头 Chrome 打开思源前端；页面通过常驻 CDP
 ## Skill 安装
 
 ```bash
-siyuan-devtools install --skills            # 安装到当前项目 .agents/skills/siyuan-devtools
-siyuan-devtools install --skills --global   # 安装到 ~/.agents/skills/siyuan-devtools
-siyuan-devtools install --skills --check    # 校验版本与文件摘要
+siyuan-devtools-cli install --skills            # 安装到当前项目 .agents/skills/siyuan-devtools
+siyuan-devtools-cli install --skills --global   # 安装到 ~/.agents/skills/siyuan-devtools
+siyuan-devtools-cli install --skills --check    # 校验版本与文件摘要
 ```
+
+兼容旧用法：`siyuan-devtools install --skills`（包名 bin 也能识别 `install` 子命令）。
 
 安装会复制整个 `skills/siyuan-devtools/`（入口 `SKILL.md` + `references/`），并写 `.installed.json`（版本、文件列表、sha256）。
 
@@ -99,8 +146,9 @@ node scripts/mcp-smoke.mjs                # browser 模式冒烟（需思源内�
 结构：
 
 ```
-src/bin/                     入口：siyuan-devtools-mcp（stdio MCP）与 siyuan-devtools（skill 安装）
-src/index.ts                 createSiyuanMcpServer / stdio 启动与清理
+src/bin/                     入口：siyuan-devtools-mcp（同时作为包名 bin）与 siyuan-devtools-cli（skill 安装）
+src/cli.ts                   siyuan-devtools-cli 实现（install --skills）
+src/index.ts                 createSiyuanMcpServer / stdio 启动、日志与退出清理
 src/McpContext.ts            浏览器/桌面端连接、隔离上下文、页面注册表、选中页与任务调度
 src/McpPage.ts               单页状态与操作：console 收集、设备模拟、快照、交互、截图、等待
 src/collectors/PageCollector.ts  页面事件收集器（PageCollector / ConsoleCollector）
@@ -110,8 +158,9 @@ src/PageScripts.ts           在页面里执行的函数（就绪、落定、主
 src/types.ts                 工具参数、页面信息与结果类型
 src/tools/                   工具定义：按领域拆分为 pages / snapshot / input / css / script /
                              screenshot / emulation / console，tools.ts 聚合注册
-src/config/                  桌面端发现（electron）、目标与前端、设备、视口、URL、浏览器显示配置
-src/utils/                   错误类型、TaskRunner 任务队列与通用工具
+src/config/                  桌面端发现（electron）、目标与前端、设备、视口、URL、浏览器显示配置；
+                             mcp-options / ConfigParser / ServerConfig 负责 CLI、配置文件与环境变量解析
+src/utils/                   错误类型、TaskRunner 任务队列、诊断日志与通用工具
 src/skills/install.ts        skill 安装/校验
 src/version.ts               包根目录与版本号
 tests/smoke/                 构建产物 Vitest 冒烟（pnpm run test:smoke）

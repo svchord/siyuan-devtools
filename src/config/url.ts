@@ -9,7 +9,7 @@ export function parsePort(raw: string | undefined): string {
   if (!text) return '6806';
   const port = Number(text);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new UserError(`SIYUAN_PORT 必须是 1–65535 的整数：${text}`, 'INVALID_PORT');
+    throw new UserError(`端口（SIYUAN_PORT / --port）必须是 1–65535 的整数：${text}`, 'INVALID_PORT');
   }
   return String(port);
 }
@@ -19,11 +19,19 @@ function isLoopbackHost(hostname: string): boolean {
   return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host.endsWith('.localhost');
 }
 
+export interface UrlOptions {
+  allowInsecure?: boolean | undefined;
+}
+
+export interface FrontendUrlOptions extends UrlOptions {
+  port?: string | number | undefined;
+}
+
 /**
  * 校验并归一化 URL：只允许 http/https；禁止内嵌凭据；HTTP 只允许 loopback
- * （可用 SIYUAN_DEVTOOLS_ALLOW_INSECURE=1 放开）。
+ * （可用 --allow-insecure 或 SIYUAN_DEVTOOLS_ALLOW_INSECURE=1 放开）。
  */
-export function validateUrl(raw: string): string {
+export function validateUrl(raw: string, options: UrlOptions = {}): string {
   let parsed: URL;
   try {
     parsed = new URL(raw);
@@ -36,19 +44,27 @@ export function validateUrl(raw: string): string {
   if (parsed.username || parsed.password) {
     throw new UserError('URL 不能包含用户名或密码', 'INVALID_URL');
   }
-  if (parsed.protocol === 'http:' && !isLoopbackHost(parsed.hostname) && process.env.SIYUAN_DEVTOOLS_ALLOW_INSECURE !== '1') {
+  const allowInsecure =
+    options.allowInsecure ?? process.env.SIYUAN_DEVTOOLS_ALLOW_INSECURE === '1';
+  if (parsed.protocol === 'http:' && !isLoopbackHost(parsed.hostname) && !allowInsecure) {
     throw new UserError(
-      `非 loopback 地址必须用 https：${raw}（确需明文 HTTP 时设 SIYUAN_DEVTOOLS_ALLOW_INSECURE=1）`,
+      `非 loopback 地址必须用 https：${raw}（确需明文 HTTP 时设 --allow-insecure 或 SIYUAN_DEVTOOLS_ALLOW_INSECURE=1）`,
       'INVALID_URL'
     );
   }
   return parsed.toString();
 }
 
-/** 标准入口 URL。 */
-export function frontendUrl(frontend: Frontend, explicitUrl: string | null = null): string {
-  if (explicitUrl) return validateUrl(explicitUrl);
-  return `http://127.0.0.1:${parsePort(process.env.SIYUAN_PORT)}/stage/build/${frontend}/`;
+/** 标准入口 URL；显式 URL 优先，否则按 port（或 SIYUAN_PORT/6806）拼。 */
+export function frontendUrl(
+  frontend: Frontend,
+  explicitUrl: string | null = null,
+  options: FrontendUrlOptions = {}
+): string {
+  if (explicitUrl) return validateUrl(explicitUrl, options);
+  const rawPort =
+    options.port === undefined ? process.env.SIYUAN_PORT : String(options.port);
+  return `http://127.0.0.1:${parsePort(rawPort)}/stage/build/${frontend}/`;
 }
 
 /** 校验前端名；拼错立刻报错。 */

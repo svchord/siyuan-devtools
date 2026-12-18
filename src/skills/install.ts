@@ -114,13 +114,13 @@ export function install(argv: string[]): void {
 
   if (flags.has('--check')) {
     if (!existsSync(join(targetDir, 'SKILL.md'))) {
-      throw new UserError(`未安装 skill：${targetDir}；先运行 siyuan-devtools install --skills`, 'SKILL_NOT_INSTALLED');
+      throw new UserError(`未安装 skill：${targetDir}；先运行 siyuan-devtools-cli install --skills`, 'SKILL_NOT_INSTALLED');
     }
     const manifest = readManifest(targetDir);
     const current = digestDir(targetDir, [MANIFEST_FILE]);
     if (!manifest || manifest.sha256 !== digest.sha256 || manifest.version !== version || current.sha256 !== digest.sha256) {
       throw new UserError(
-        `skill 已过期或缺少校验信息：${targetDir}（期望 v${version} ${digest.sha256.slice(0, 12)}，实际 ${manifest ? `v${manifest.version} ${manifest.sha256.slice(0, 12)}` : '无清单'}）；重新运行 siyuan-devtools install --skills`,
+        `skill 已过期或缺少校验信息：${targetDir}（期望 v${version} ${digest.sha256.slice(0, 12)}，实际 ${manifest ? `v${manifest.version} ${manifest.sha256.slice(0, 12)}` : '无清单'}）；重新运行 siyuan-devtools-cli install --skills`,
         'SKILL_STALE'
       );
     }

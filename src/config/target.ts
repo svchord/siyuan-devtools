@@ -13,6 +13,7 @@ export interface TargetInput {
   target?: TargetKind | undefined;
   frontend?: Frontend | undefined;
   env?: NodeJS.ProcessEnv;
+  defaultTarget?: TargetKind | undefined;
 }
 
 /** 读取默认目标：未配置时为 electron（桌面客户端优先）。 */
@@ -52,7 +53,7 @@ export function resolveTargetChoice(input: TargetInput): TargetChoice {
     return { target: 'browser', frontend };
   }
 
-  const defaultTarget = parseDefaultTarget(env);
+  const defaultTarget = input.defaultTarget ?? parseDefaultTarget(env);
   if (frontend === 'app') return { target: defaultTarget, frontend: 'app' };
   return defaultTarget === 'electron'
     ? { target: 'electron', frontend: 'app' }

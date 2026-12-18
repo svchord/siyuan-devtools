@@ -95,6 +95,7 @@ export interface McpPageOptions {
   deviceProfile: DeviceProfile | null;
   theme: ThemeMode | null;
   density: Density | null;
+  allowInsecure: boolean;
 }
 
 export class McpPage {
@@ -111,6 +112,7 @@ export class McpPage {
   density: Density | null;
   readonly consoleCollector: ConsoleCollector;
   private readonly deviceProfile: DeviceProfile | null;
+  private readonly allowInsecure: boolean;
   /** browser 页面用于 CDP 视口/设备模拟与截图的常驻会话。 */
   private deviceCdp: CDPSession | null = null;
   /** electron attach 模式下用于 CDP 视口模拟的会话（保持原 DPR）。 */
@@ -132,6 +134,7 @@ export class McpPage {
     this.deviceProfile = options.deviceProfile;
     this.theme = options.theme;
     this.density = options.density;
+    this.allowInsecure = options.allowInsecure;
     this.consoleCollector = new ConsoleCollector(options.page);
   }
 
@@ -322,7 +325,7 @@ export class McpPage {
     const timeout = args.timeout ?? 30_000;
     if (type === 'url') {
       if (!args.url) throw new UserError('navigate_page 的 type=url 需要 url 参数', 'INVALID_ARGUMENT');
-      const target = validateUrl(args.url);
+      const target = validateUrl(args.url, { allowInsecure: this.allowInsecure });
       try {
         await this.page.goto(target, { waitUntil: 'domcontentloaded', timeout });
       } catch (cause) {

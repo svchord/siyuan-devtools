@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const root = resolve(import.meta.dirname, '..', '..');
-const bin = process.env.SIYUAN_DEVTOOLS_CLI_BIN ?? join(root, 'dist', 'bin', 'siyuan-devtools.js');
+const bin = process.env.SIYUAN_DEVTOOLS_CLI_BIN ?? join(root, 'dist', 'bin', 'siyuan-devtools-cli.js');
 
 describe('CLI built artifact', () => {
   let tempDir: string;
@@ -40,6 +40,6 @@ describe('CLI built artifact', () => {
   it('旧 CLI 命令不再可用', () => {
     const legacy = run(['status', '--json']);
     expect(legacy.status).toBe(2);
-    expect(legacy.stderr).toMatch(/用法：siyuan-devtools install --skills/);
+    expect(legacy.stderr).toMatch(/用法：siyuan-devtools-cli install --skills/);
   });
 });
