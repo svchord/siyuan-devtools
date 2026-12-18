@@ -42,6 +42,12 @@ jobs:
       - name: Smoke test built artifacts
         run: pnpm run test:smoke
 
+      # 真实 Chrome 全工具回归：显式指定本地夹具 URL，不依赖思源客户端/内核；
+      # 在真实浏览器里遍历全部 18 个 MCP 工具并覆盖关键回归场景。
+      - name: Real browser tool regression
+        if: runner.os == 'Linux' && matrix.node == 24
+        run: pnpm run test:e2e
+
       # 安装态冒烟：上面那步在仓库里跑，仓库的 node_modules 布局和用户装下来
       # 的不一样。这里打 tarball 装进空目录再跑，覆盖真实 npm 安装布局。
       # 只在 Linux 跑：查的是 npm 的安装布局，与操作系统无关；而 Windows 上

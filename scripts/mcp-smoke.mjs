@@ -2,7 +2,10 @@
  * 本地端到端冒烟：通过真实 stdio 启动 dist/bin/siyuan-devtools-mcp.js，先对运行中的思源执行真实页面检查，
  * 再导航到本地夹具页，遍历全部 18 个工具并覆盖 wait_for 超时、伪元素几何、零高弹窗快照等回归场景。
  *
- * 运行：node scripts/mcp-smoke.mjs
+ * 加 --fixture-only（或 SIYUAN_DEVTOOLS_SMOKE_FIXTURE_ONLY=1）时直接打开本地夹具页，不依赖思源客户端/内核，
+ * 可供远程 CI 运行真实 Chrome 的全工具回归。
+ *
+ * 运行：node scripts/mcp-smoke.mjs [--fixture-only]
  */
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -13,6 +16,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const root = resolve(import.meta.dirname, '..');
+const fixtureOnly = process.argv.includes('--fixture-only') || process.env.SIYUAN_DEVTOOLS_SMOKE_FIXTURE_ONLY === '1';
 const tempDir = mkdtempSync(join(tmpdir(), 'syd-mcp-smoke-'));
 const transport = new StdioClientTransport({
   command: process.execPath,
@@ -25,12 +29,13 @@ const calledTools = new Set();
 
 function fixtureHtml(second = false) {
   if (second) {
-    return '<!doctype html><html><head><meta charset="utf-8"><title>Second</title></head><body><h1>第二页</h1><a id="back-link" href="/fixture.html">返回夹具</a></body></html>';
+    return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Second</title></head><body><h1>第二页</h1><a id="back-link" href="/fixture.html">返回夹具</a></body></html>';
   }
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Fixture</title>
 <style>
   body { margin: 0; font-family: sans-serif; }
@@ -163,8 +168,10 @@ try {
 
   assert.deepEqual(await json('list_pages'), { pages: [] });
 
+  let pageId = 0;
+  if (!fixtureOnly) {
   const created = await json('new_page', { frontend: 'desktop' });
-  const pageId = created.page.pageId;
+  pageId = created.page.pageId;
   console.log('new_page:', JSON.stringify(created.page));
   assert.equal(created.page.frontend, 'desktop');
 
@@ -269,12 +276,46 @@ try {
   const consoleMessages = await json('list_console_messages', { pageId, pageSize: 5 });
   console.log('console:', JSON.stringify(consoleMessages));
   assert.equal(typeof consoleMessages.total, 'number');
+  } else {
+    const created = await json('new_page', { target: 'browser', url: fixtureUrl, frontend: 'desktop' });
+    pageId = created.page.pageId;
+    console.log('fixture new_page:', JSON.stringify(created.page));
+    assert.equal(created.page.target, 'browser');
+    assert.equal(created.page.url, fixtureUrl);
+  }
 
   // —— 本地夹具页：遍历交互、伪元素、弹窗快照、wait_for 超时等回归场景 ——
   const navigated = await json('navigate_page', { pageId, type: 'url', url: fixtureUrl });
   assert.equal(navigated.page.url, fixtureUrl);
   const fixtureWait = await json('wait_for', { pageId, text: ['交互夹具'], visible: true, timeout: 5000 });
   assert.equal(fixtureWait.matched, '交互夹具');
+
+  if (fixtureOnly) {
+    const fixtureEmulate = await json('emulate', {
+      pageId,
+      viewport: '390x844',
+      theme: 'dark',
+      density: 'default',
+      colorScheme: 'dark',
+      reducedMotion: 'reduce',
+    });
+    assert.equal(fixtureEmulate.appearance.viewport.width, 390);
+    assert.equal(fixtureEmulate.appearance.themeMode, 'dark');
+    const fixtureMedia = await json('evaluate_script', {
+      pageId,
+      function: '() => ({ dark: matchMedia("(prefers-color-scheme: dark)").matches, reduce: matchMedia("(prefers-reduced-motion: reduce)").matches })',
+    });
+    assert.equal(fixtureMedia.result.dark, true);
+    assert.equal(fixtureMedia.result.reduce, true);
+    await json('emulate', {
+      pageId,
+      viewport: '1600x1000',
+      theme: 'light',
+      density: 'default',
+      colorScheme: 'light',
+      reducedMotion: 'no-preference',
+    });
+  }
 
   const hovered = await json('hover', { pageId, selector: '#hover-target' });
   assert.equal(hovered.ok, true);
@@ -355,6 +396,15 @@ try {
   assert.equal(resized.viewport.width, 1024);
   assert.equal(resized.viewport.height, 768);
 
+  const fixtureShotPath = join(tempDir, 'fixture.png');
+  const fixtureShot = await json('take_screenshot', { pageId, filePath: fixtureShotPath });
+  assert.ok(statSync(fixtureShotPath).size > 0);
+  const fixtureInlineShot = await call('take_screenshot', { pageId, selector: 'body', format: 'jpeg', quality: 60 });
+  assert.ok(
+    fixtureInlineShot.content.some((item) => item.type === 'image' && item.data.length > 0),
+    'fixture inline screenshot should return image content'
+  );
+
   const fixtureConsole = await json('list_console_messages', { pageId, types: ['log'], pageSize: 20 });
   assert.ok(
     fixtureConsole.messages.some((message) => message.text.includes('fixture-console')),
@@ -372,7 +422,10 @@ try {
   assert.equal((await json('wait_for', { pageId, text: ['交互夹具'], timeout: 3000 })).matched, '交互夹具');
 
   // 第二页面：mobile + select_page
-  const mobile = await json('new_page', { frontend: 'mobile' });
+  const mobile = await json(
+    'new_page',
+    fixtureOnly ? { target: 'browser', url: fixtureUrl, frontend: 'mobile' } : { frontend: 'mobile' }
+  );
   const mobileId = mobile.page.pageId;
   console.log('mobile page:', JSON.stringify(mobile.page));
   assert.equal(mobile.page.frontend, 'mobile');
