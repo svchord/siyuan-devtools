@@ -44,6 +44,7 @@ import type {
   WaitForArgs,
 } from './types.ts';
 import { UserError, describeError } from './utils/errors.ts';
+import { boxFromQuads, type StyleBox } from './utils/geometry.ts';
 import { isRecord } from './utils/util.ts';
 
 const DEFAULT_STYLE_PROPERTIES = [
@@ -122,6 +123,8 @@ export class McpPage {
   private attachDpr: number | null = null;
   /** 桌面端页面模拟聚焦的 CDP 会话。 */
   private focusCdp: CDPSession | null = null;
+  /** 按需读取伪元素盒模型的 CDP 会话。 */
+  private styleCdp: CDPSession | null = null;
 
   constructor(options: McpPageOptions) {
     this.id = options.id;
@@ -384,6 +387,10 @@ export class McpPage {
 
   private async resolveLocator(target: Target): Promise<Locator> {
     const selector = await this.targetSelector(target);
+    return this.resolveSelectorLocator(selector, targetLabel(target));
+  }
+
+  private async resolveSelectorLocator(selector: string, label = selector): Promise<Locator> {
     const locator = this.page.locator(selector);
     let count = 0;
     try {
@@ -392,7 +399,7 @@ export class McpPage {
       throw new UserError(`选择器不合法：${selector}（${describeError(cause)}）`, 'INVALID_SELECTOR');
     }
     if (count === 0) {
-      throw new UserError(`找不到元素：${targetLabel(target)}（${selector}）`, 'ELEMENT_NOT_FOUND');
+      throw new UserError(`找不到元素：${label}（${selector}）`, 'ELEMENT_NOT_FOUND');
     }
     if (count > 1) {
       throw new UserError(`目标命中 ${count} 个元素：${selector}；请收窄 selector 或改用 take_snapshot 的 uid`, 'SELECTION_AMBIGUOUS');
@@ -475,8 +482,35 @@ export class McpPage {
     return { ok: true };
   }
 
+  private async ensureStyleCdp(): Promise<CDPSession> {
+    if (!this.styleCdp) this.styleCdp = await this.page.context().newCDPSession(this.page);
+    return this.styleCdp;
+  }
+
+  /**
+   * 伪元素没有可查询的 DOM 节点和 getBoundingClientRect，只能通过 CDP 伪节点读取真实四边形。
+   * 未生成或未渲染（如宿主是被替换元素且未关闭原生外观）时返回 null，绝不回退到宿主盒模型。
+   */
+  private async readPseudoBox(selector: string, pseudo: Pseudo): Promise<StyleBox | null> {
+    try {
+      const cdp = await this.ensureStyleCdp();
+      const { root } = await cdp.send('DOM.getDocument', { depth: 0, pierce: true });
+      const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector });
+      if (!nodeId) return null;
+      const { node } = await cdp.send('DOM.describeNode', { nodeId, depth: 0 });
+      const pseudoNode = node.pseudoElements?.find((candidate) => candidate.pseudoType === pseudo);
+      if (!pseudoNode) return null;
+      const { quads } = await cdp.send('DOM.getContentQuads', { backendNodeId: pseudoNode.backendNodeId });
+      return boxFromQuads(quads);
+    } catch (cause) {
+      throw new UserError(`读取伪元素 ::${pseudo} 盒模型失败：${describeError(cause)}`, 'PAGE_ACTION_FAILED');
+    }
+  }
+
   async getCssStyles(args: Omit<CssStylesArgs, 'pageId'>): Promise<Record<string, unknown>> {
-    const locator = await this.resolveLocator({ uid: args.uid, selector: args.selector });
+    const target = { uid: args.uid, selector: args.selector };
+    const selector = await this.targetSelector(target);
+    const locator = await this.resolveSelectorLocator(selector, targetLabel(target));
     const requested = args.computedProperties ?? [];
     const props = [...new Set([...DEFAULT_STYLE_PROPERTIES, ...requested])];
     const pseudo: Pseudo | null = args.pseudo ?? null;
@@ -485,8 +519,22 @@ export class McpPage {
       customProperties: args.customProperties ?? [],
       pseudo,
     });
+    let box = result.box;
+    let visible = result.visible;
+    if (pseudo) {
+      box = await this.readPseudoBox(selector, pseudo);
+      visible =
+        box !== null &&
+        box.width > 0 &&
+        box.height > 0 &&
+        result.computed.display !== 'none' &&
+        result.computed.visibility !== 'hidden' &&
+        result.computed.visibility !== 'collapse';
+    }
     return {
       ...result,
+      box,
+      visible,
       target: { ...(args.uid ? { uid: args.uid } : {}), ...(args.selector ? { selector: args.selector } : {}) },
     };
   }
@@ -715,5 +763,8 @@ export class McpPage {
     const focusCdp = this.focusCdp;
     this.focusCdp = null;
     if (focusCdp) await focusCdp.detach().catch(() => undefined);
+    const styleCdp = this.styleCdp;
+    this.styleCdp = null;
+    if (styleCdp) await styleCdp.detach().catch(() => undefined);
   }
 }

@@ -12,7 +12,7 @@ description: 通过 MCP 在真实思源前端（默认桌面客户端 Electron�
 1. `list_pages` 查看已有页面；没有就用 `new_page` 创建。默认 `target:"electron"` + `frontend:"app"`：连接/启动桌面客户端并采纳其主窗口。要 Chrome 打开思源前端时传 `target:"browser"`：默认 `frontend:"desktop"`（1600x1000），移动端传 `target:"browser", frontend:"mobile"`（390x844 + iPhone 13 触摸/DPR/UA）。browser 默认有头显示 Chrome 窗口；本地内核未运行时自动拉起思源桌面端（可用 `workspace` 指定工作空间），显式 `url` 或 `SIYUAN_PORT` 指向的运行实例不自动拉起。需要干净 cookie/storage 时只能在 browser 模式传 `isolatedContext`。
 2. 先 `take_snapshot` 拿到可交互元素和 `uid`（格式 `[uid=e12]`）；元素很多的大页面用 `selector` 只抓子树。
 3. 用 `uid` 或唯一 `selector` 调用 `click` / `hover` / `fill` / `press_key` / `drag`。动作会自动等待字体与有限动画落定；`includeSnapshot:true` 可顺带拿新快照。
-4. 读事实优先 `get_css_styles`（computed、inline、盒模型、自定义属性、`::before`/`::after`）；更复杂的数据用 `evaluate_script`。
+4. 读事实优先 `get_css_styles`（computed、inline、盒模型、自定义属性、`::before`/`::after`；传 `pseudo` 时 box/visible 属于伪元素，inline 属于宿主）；更复杂的数据用 `evaluate_script`。
 5. 视觉证据用 `take_screenshot`。大图或批量截图传 `filePath`，只返回路径和字节数，避免 base64 占满上下文；不传则返回 image content。
 6. `emulate` 切换 `viewport`、思源 `theme`（light/dark）、`density`（default/compact）、`colorScheme`、`reducedMotion`。desktop ↔ mobile 前端切换请用 `new_page(target:"browser", frontend:...)` 新开页面。
 7. 页面报错用 `list_console_messages`；关闭用 `close_page`：browser 页面不能关最后一个；electron 的 `close_page` 只解除 MCP 跟踪、不会关闭桌面窗口。

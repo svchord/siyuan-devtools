@@ -7,7 +7,7 @@
 3. `get_css_styles` 传 `selector` 或 uid，按需加：
    - `computedProperties:["border-top-width","gap"]`
    - `customProperties:["--b3-theme-background","--b3-font-size"]`
-   - `pseudo:"before"`
+   - `pseudo:"before"`（`computed`/`customProperties`/`box`/`visible` 读伪元素，`inline` 仍是宿主元素）
 
 例：检查菜单项颜色
 

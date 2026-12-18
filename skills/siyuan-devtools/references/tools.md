@@ -31,7 +31,7 @@
 
 | 工具 | 参数 | 说明 |
 |---|---|---|
-| `get_css_styles` | `pageId`, `uid?` / `selector?`, `computedProperties?`, `customProperties?`, `pseudo?` | 返回 `computed`、`inline`、`customProperties`、`missingCustomProperties`、`box`、`visible`；默认带常用布局/颜色/字体属性 |
+| `get_css_styles` | `pageId`, `uid?` / `selector?`, `computedProperties?`, `customProperties?`, `pseudo?` | 返回 `computed`、`inline`、`customProperties`、`missingCustomProperties`、`box`、`visible`；传 `pseudo` 时 `computed`/`customProperties`/`box`/`visible` 属于伪元素（未渲染时 `box:null`、`visible:false`），`tag`/`id`/`className`/`inline` 始终属于宿主元素 |
 | `evaluate_script` | `pageId`, `function`, `format?` (`function`/`script`), `args?`, `waitForStableDom?` | `format:function`（默认）时 `function` 是函数表达式，`args` 是 uid 数组并作为参数传入；`format:script` 时是 async 脚本体，需 `return` |
 | `take_screenshot` | `pageId`, `uid?` / `selector?`, `fullPage?`, `format?` (`png`/`jpeg`), `quality?`, `filePath?`, `omitBackground?` | 不传 `filePath` 返回 image content；传了只返回 `{filePath,mimeType,bytes}` |
 | `list_console_messages` | `pageId`, `types?`, `pageSize?`, `pageIdx?` | 返回自上次导航以来的 console/pageerror 消息 |

@@ -6,6 +6,8 @@
  * 函数自己的内部。
  */
 
+import type { StyleBox } from './utils/geometry.ts';
+
 export type ThemeMode = 'light' | 'dark';
 export type Density = 'default' | 'compact';
 export type Pseudo = 'before' | 'after';
@@ -382,12 +384,12 @@ export interface ElementStyleResult {
   inline: Record<string, string>;
   customProperties: Record<string, string>;
   missingCustomProperties: string[];
-  box: { x: number; y: number; width: number; height: number; top: number; right: number; bottom: number; left: number } | null;
+  box: StyleBox | null;
   visible: boolean;
   pseudo: Pseudo | null;
 }
 
-/** 读取单个元素的 computed / inline 样式、自定义属性与盒模型。 */
+/** 读取元素样式；pseudo 指定时 computed/custom 取伪元素，inline 始终取宿主，box/visible 由调用方用 CDP 伪元素几何覆盖。 */
 export function readElementStyles(el: Element, payload: StylePayload): ElementStyleResult {
   const round = (n: number): number => Math.round(n * 100) / 100;
   const pseudoArg = payload.pseudo ? (`::${payload.pseudo}` as '::before' | '::after') : null;
@@ -412,10 +414,24 @@ export function readElementStyles(el: Element, payload: StylePayload): ElementSt
     else missingCustomProperties.push(prop);
   }
 
-  const style = getComputedStyle(el);
-  const rect = el.getBoundingClientRect();
-  const visible =
-    style.display !== 'none' && style.visibility !== 'hidden' && style.visibility !== 'collapse' && rect.width > 0 && rect.height > 0;
+  let box: StyleBox | null = null;
+  let visible = false;
+  if (!pseudoArg) {
+    const style = getComputedStyle(el);
+    const rect = el.getBoundingClientRect();
+    box = {
+      x: round(rect.x),
+      y: round(rect.y),
+      width: round(rect.width),
+      height: round(rect.height),
+      top: round(rect.top),
+      right: round(rect.right),
+      bottom: round(rect.bottom),
+      left: round(rect.left),
+    };
+    visible =
+      style.display !== 'none' && style.visibility !== 'hidden' && style.visibility !== 'collapse' && rect.width > 0 && rect.height > 0;
+  }
 
   return {
     tag: el.tagName.toLowerCase(),
@@ -425,16 +441,7 @@ export function readElementStyles(el: Element, payload: StylePayload): ElementSt
     inline,
     customProperties,
     missingCustomProperties,
-    box: {
-      x: round(rect.x),
-      y: round(rect.y),
-      width: round(rect.width),
-      height: round(rect.height),
-      top: round(rect.top),
-      right: round(rect.right),
-      bottom: round(rect.bottom),
-      left: round(rect.left),
-    },
+    box,
     visible,
     pseudo: payload.pseudo,
   };
