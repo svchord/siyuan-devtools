@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.5.0](https://github.com/svchord/siyuan-devtools/compare/v0.4.1...v0.5.0) (2026-12-18)
+
+
+### Features
+
+* **cli:** add sdc alias for skill installer ([3da27d6](https://github.com/svchord/siyuan-devtools/commit/3da27d6d7096c85a8f5a36aafa3030d7ef6985ec))
+* **cli:** align startup options and simplify npx entry ([d9d3fb6](https://github.com/svchord/siyuan-devtools/commit/d9d3fb6e89d1ae31af3be2a1a10ec668c077cffc))
+* **daemon:** add background MCP daemon and CLI client ([990dde9](https://github.com/svchord/siyuan-devtools/commit/990dde9c49d89895b28fab1e34a71da2287dc34e))
+
 ## [0.4.1](https://github.com/svchord/siyuan-devtools/compare/v0.4.0...v0.4.1) (2026-12-17)
 
 
