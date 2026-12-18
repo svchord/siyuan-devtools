@@ -38,6 +38,12 @@ node dist/bin/siyuan-devtools-mcp.js
 
 如果本机已有思源桌面客户端在运行但没有开启远程调试端口，`new_page` 会报 `ELECTRON_ATTACH_REQUIRED`：用 `SiYuan --remote-debugging-port=9222` 重启即可让 MCP attach，或关闭它后让 MCP 启动，或显式使用 `target:"browser"`。
 
+## 锁屏密码与鉴权
+
+思源开启锁屏密码（访问授权码）时，新建的 browser context 或由 MCP 拉起的 Electron 可能停在 `/check-auth`，导致等待主窗口超时或测量到锁屏页。建议**在专用开发 / 测试工作空间关闭锁屏密码**；也可以先手动启动带 `--remote-debugging-port=9222` 的思源并解锁后让 MCP attach，或在可见的 browser 窗口中登录后复用同名 context。
+
+API Token 只用于外部 HTTP API，siyuan-devtools 通过 CDP 操作页面，不会使用 API Token。
+
 ## 工具
 
 | 分类 | 工具 |
