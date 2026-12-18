@@ -90,7 +90,7 @@ try {
   delete env.SIYUAN_DEVTOOLS_ELECTRON_WORKSPACE;
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: [join(root, 'dist', 'bin', 'siyuan-devtools-mcp.js')],
+    args: [join(root, 'dist', 'bin', 'siyuan-devtools.js')],
     cwd: root,
     env,
   });

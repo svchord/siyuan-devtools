@@ -56,7 +56,7 @@ jobs:
           cd "$RUNNER_TEMP/consumer"
           npm init -y > /dev/null
           npm install "$RUNNER_TEMP/$pkg" --no-audit --no-fund > /dev/null
-          MCP_REL=$(node -p "require('./node_modules/siyuan-devtools/package.json').bin['siyuan-devtools-mcp']")
+          MCP_REL=$(node -p "require('./node_modules/siyuan-devtools/package.json').bin['siyuan-devtools']")
           CLI_REL=$(node -p "require('./node_modules/siyuan-devtools/package.json').bin['siyuan-devtools-cli']")
           export SIYUAN_DEVTOOLS_MCP_BIN="$RUNNER_TEMP/consumer/node_modules/siyuan-devtools/$MCP_REL"
           export SIYUAN_DEVTOOLS_CLI_BIN="$RUNNER_TEMP/consumer/node_modules/siyuan-devtools/$CLI_REL"

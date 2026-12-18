@@ -1,5 +1,5 @@
 /**
- * 桌面客户端（Electron）冒烟脚本：通过真实 stdio 启动 dist/bin/siyuan-devtools-mcp.js，
+ * 桌面客户端（Electron）冒烟脚本：通过真实 stdio 启动 dist/bin/siyuan-devtools.js，
  * 默认 new_page 应启动/采纳 SiYuan 桌面客户端并完成核心工具验证。
  * 运行前请先关闭已有 SiYuan 客户端（单实例锁），或让它带 --remote-debugging-port=9222。
  *
@@ -27,7 +27,7 @@ delete env.SIYUAN_DEVTOOLS_ELECTRON_WORKSPACE;
 
 const transport = new StdioClientTransport({
   command: process.execPath,
-  args: [join(root, 'dist', 'bin', 'siyuan-devtools-mcp.js')],
+  args: [join(root, 'dist', 'bin', 'siyuan-devtools.js')],
   cwd: root,
   env,
 });

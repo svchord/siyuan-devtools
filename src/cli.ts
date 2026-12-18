@@ -8,7 +8,7 @@ export function runCli(argv: string[]): void {
       install(argv.slice(1));
     } else {
       console.error('用法：siyuan-devtools-cli install --skills [--global] [--check]');
-      console.error('MCP server 入口：siyuan-devtools-mcp（或 siyuan-devtools）');
+      console.error('MCP server 入口：siyuan-devtools');
       process.exitCode = 2;
     }
   } catch (cause) {

@@ -6,9 +6,9 @@
 
 ## 配置 MCP 客户端
 
-发布包提供三个 bin（其中 `siyuan-devtools` 与 `siyuan-devtools-mcp` 指向同一个 MCP server 入口）：
+发布包提供两个 bin：
 
-- `siyuan-devtools` / `siyuan-devtools-mcp`：MCP server（stdio），浏览器 / 桌面客户端会话由该进程持有。包名 bin 指向 MCP，因此 `npx -y siyuan-devtools@latest` 可直接启动，不需要 `-p` 或单独指定 bin 名。
+- `siyuan-devtools`：MCP server（stdio），浏览器 / 桌面客户端会话由该进程持有。包名 bin 指向 MCP，因此 `npx -y siyuan-devtools@latest` 可直接启动，不需要 `-p` 或单独指定 bin 名。
 - `siyuan-devtools-cli`：安装 / 校验 skill（`install --skills`）。
 
 ```json
@@ -22,26 +22,13 @@
 }
 ```
 
-也可以继续显式指定 bin（兼容旧配置）：
-
-```json
-{
-  "mcpServers": {
-    "siyuan-devtools": {
-      "command": "npx",
-      "args": ["-y", "-p", "siyuan-devtools@latest", "siyuan-devtools-mcp"]
-    }
-  }
-}
-```
-
-全局安装后直接运行 `siyuan-devtools`、`siyuan-devtools-mcp` 或 `node dist/bin/siyuan-devtools-mcp.js` 均可。
+全局安装后可直接运行 `siyuan-devtools` 或 `node dist/bin/siyuan-devtools.js`。
 
 本地开发时可直接跑：
 
 ```bash
 pnpm build
-node dist/bin/siyuan-devtools-mcp.js
+node dist/bin/siyuan-devtools.js
 ```
 
 要求 Node >= 22.18，以及：
@@ -128,8 +115,6 @@ siyuan-devtools-cli install --skills --global   # 安装到 ~/.agents/skills/siy
 siyuan-devtools-cli install --skills --check    # 校验版本与文件摘要
 ```
 
-兼容旧用法：`siyuan-devtools install --skills`（包名 bin 也能识别 `install` 子命令）。
-
 安装会复制整个 `skills/siyuan-devtools/`（入口 `SKILL.md` + `references/`），并写 `.installed.json`（版本、文件列表、sha256）。
 
 ## 开发
@@ -146,7 +131,7 @@ node scripts/mcp-smoke.mjs                # browser 模式冒烟（需思源内�
 结构：
 
 ```
-src/bin/                     入口：siyuan-devtools-mcp（同时作为包名 bin）与 siyuan-devtools-cli（skill 安装）
+src/bin/                     入口：siyuan-devtools（MCP server）与 siyuan-devtools-cli（skill 安装）
 src/cli.ts                   siyuan-devtools-cli 实现（install --skills）
 src/index.ts                 createSiyuanMcpServer / stdio 启动、日志与退出清理
 src/McpContext.ts            浏览器/桌面端连接、隔离上下文、页面注册表、选中页与任务调度

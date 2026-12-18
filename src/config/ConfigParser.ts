@@ -72,7 +72,7 @@ export class ConfigParser {
 
   buildCliParser(options: Record<string, Options> = mcpOptions): Argv {
     return yargs(this.argv)
-      .scriptName('siyuan-devtools-mcp')
+      .scriptName('siyuan-devtools')
       .parserConfiguration({ 'strip-aliased': true, 'strip-dashed': true })
       .options(options)
       .example(CLI_EXAMPLES)
