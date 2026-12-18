@@ -35,10 +35,10 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm run check
-      - run: pnpm run build
 
       # 产物冒烟：不启动浏览器/桌面端，验证编译后的 import、shebang、
-      # MCP 握手与 CLI skill 安装入口都是可运行的（tsc 通过不等于 dist 能跑）。
+      # MCP 握手与 CLI daemon/工具调用入口都是可运行的（tsc 通过不等于 dist 能跑）。
+      # test:smoke 内部会先执行 build。
       - name: Smoke test built artifacts
         run: pnpm run test:smoke
 
@@ -58,6 +58,9 @@ jobs:
           npm install "$RUNNER_TEMP/$pkg" --no-audit --no-fund > /dev/null
           MCP_REL=$(node -p "require('./node_modules/siyuan-devtools/package.json').bin['siyuan-devtools']")
           CLI_REL=$(node -p "require('./node_modules/siyuan-devtools/package.json').bin['siyuan-devtools-cli']")
+          SDC_REL=$(node -p "require('./node_modules/siyuan-devtools/package.json').bin['sdc']")
+          test "$SDC_REL" = "$CLI_REL"
+          test -e "$RUNNER_TEMP/consumer/node_modules/.bin/sdc"
           export SIYUAN_DEVTOOLS_MCP_BIN="$RUNNER_TEMP/consumer/node_modules/siyuan-devtools/$MCP_REL"
           export SIYUAN_DEVTOOLS_CLI_BIN="$RUNNER_TEMP/consumer/node_modules/siyuan-devtools/$CLI_REL"
           cd "$GITHUB_WORKSPACE"
