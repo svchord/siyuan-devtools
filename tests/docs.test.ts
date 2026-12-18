@@ -47,7 +47,7 @@ describe('docs', () => {
 
   it('package bin 暴露 MCP、skill 安装入口与 sdc 别名', () => {
     expect(pkg.bin).toEqual({
-      'siyuan-devtools': './dist/bin/siyuan-devtools.js',
+      'siyuan-devtools': './dist/bin/siyuan-devtools-mcp.js',
       'siyuan-devtools-cli': './dist/bin/siyuan-devtools-cli.js',
       sdc: './dist/bin/siyuan-devtools-cli.js',
     });

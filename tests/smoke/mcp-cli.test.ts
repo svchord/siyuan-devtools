@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const root = resolve(import.meta.dirname, '..', '..');
-const bin = process.env.SIYUAN_DEVTOOLS_MCP_BIN ?? join(root, 'dist', 'bin', 'siyuan-devtools.js');
+const bin = process.env.SIYUAN_DEVTOOLS_MCP_BIN ?? join(root, 'dist', 'bin', 'siyuan-devtools-mcp.js');
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version: string };
 
 describe('MCP CLI built artifact', () => {

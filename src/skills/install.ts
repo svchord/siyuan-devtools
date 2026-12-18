@@ -156,5 +156,5 @@ export function install(argv: string[]): void {
     );
   }
   note(`已安装 skill：${targetDir}（v${version}，${digest.files.length} 个文件，sha256 ${digest.sha256.slice(0, 12)}）`);
-  note(`MCP 入口：${join(PACKAGE_ROOT, 'dist', 'bin', 'siyuan-devtools.js')}`);
+  note(`MCP 入口：${join(PACKAGE_ROOT, 'dist', 'bin', 'siyuan-devtools-mcp.js')}`);
 }

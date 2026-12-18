@@ -11,7 +11,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const root = resolve(import.meta.dirname, '..', '..');
-const bin = process.env.SIYUAN_DEVTOOLS_MCP_BIN ?? join(root, 'dist', 'bin', 'siyuan-devtools.js');
+const bin = process.env.SIYUAN_DEVTOOLS_MCP_BIN ?? join(root, 'dist', 'bin', 'siyuan-devtools-mcp.js');
 
 type ToolCallResult = Awaited<ReturnType<Client['callTool']>>;
 

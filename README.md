@@ -6,7 +6,7 @@
 
 ## 配置 MCP 客户端
 
-发布包提供两个 bin：
+发布包提供三个 bin（命令名与源码/产物文件名解耦：`siyuan-devtools` 命令指向 `dist/bin/siyuan-devtools-mcp.js`）：
 
 - `siyuan-devtools`：MCP server（stdio），浏览器 / 桌面客户端会话由该进程持有。包名 bin 指向 MCP，因此 `npx -y siyuan-devtools@latest` 可直接启动，不需要 `-p` 或单独指定 bin 名。
 - `siyuan-devtools-cli`：安装 / 校验 skill（`install --skills`）；`sdc` 是它的短别名。
@@ -22,13 +22,13 @@
 }
 ```
 
-全局安装后可直接运行 `siyuan-devtools` 或 `node dist/bin/siyuan-devtools.js`。
+全局安装后可直接运行 `siyuan-devtools` 或 `node dist/bin/siyuan-devtools-mcp.js`。
 
 本地开发时可直接跑：
 
 ```bash
 pnpm build
-node dist/bin/siyuan-devtools.js
+node dist/bin/siyuan-devtools-mcp.js
 ```
 
 要求 Node >= 22.18，以及：
@@ -132,7 +132,7 @@ node scripts/mcp-smoke.mjs                # browser 模式冒烟（需思源内�
 结构：
 
 ```
-src/bin/                     入口：siyuan-devtools（MCP server）与 siyuan-devtools-cli（skill 安装）
+src/bin/                     入口：siyuan-devtools-mcp（包名 bin siyuan-devtools 指向它）与 siyuan-devtools-cli（sdc 别名）
 src/cli.ts                   siyuan-devtools-cli 实现（install --skills）
 src/index.ts                 createSiyuanMcpServer / stdio 启动、日志与退出清理
 src/McpContext.ts            浏览器/桌面端连接、隔离上下文、页面注册表、选中页与任务调度

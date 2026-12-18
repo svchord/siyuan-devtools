@@ -1,5 +1,5 @@
 /**
- * 本地冒烟脚本：通过真实 stdio 启动 dist/bin/siyuan-devtools.js，对运行中的思源执行一轮
+ * 本地冒烟脚本：通过真实 stdio 启动 dist/bin/siyuan-devtools-mcp.js，对运行中的思源执行一轮
  * MCP 工具调用。只用于开发验证，不参与 vitest。
  *
  * 运行：node scripts/mcp-smoke.mjs
@@ -15,7 +15,7 @@ const root = resolve(import.meta.dirname, '..');
 const tempDir = mkdtempSync(join(tmpdir(), 'syd-mcp-smoke-'));
 const transport = new StdioClientTransport({
   command: process.execPath,
-  args: [join(root, 'dist', 'bin', 'siyuan-devtools.js')],
+  args: [join(root, 'dist', 'bin', 'siyuan-devtools-mcp.js')],
   cwd: root,
   env: { ...process.env, SIYUAN_PORT: process.env.SIYUAN_PORT ?? '6806' },
 });
