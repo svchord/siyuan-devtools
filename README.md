@@ -8,8 +8,8 @@
 
 发布包提供三个 bin（命令名与源码/产物文件名解耦：`siyuan-devtools` 命令指向 `dist/bin/siyuan-devtools-mcp.js`）：
 
-- `siyuan-devtools`：MCP server（stdio），浏览器 / 桌面客户端会话由该进程持有。包名 bin 指向 MCP，因此 `npx -y siyuan-devtools@latest` 可直接启动，不需要 `-p` 或单独指定 bin 名。
-- `siyuan-devtools-cli`：安装 / 校验 skill（`install --skills`）；`sdc` 是它的短别名。
+- `siyuan-devtools`：MCP server（stdio），直接创建 `McpServer` 并持有浏览器 / 桌面客户端会话，**不经过 daemon**。包名 bin 指向 MCP，因此 `npx -y siyuan-devtools@latest` 可直接启动，不需要 `-p` 或单独指定 bin 名。
+- `siyuan-devtools-cli`、`sdc`：daemon 客户端与 skill 安装器；支持 `start`/`status`/`stop`、直接调用全部页面调试工具，以及 `install --skills`。
 
 ```json
 {
@@ -99,6 +99,7 @@ node dist/bin/siyuan-devtools-mcp.js
 | `SIYUAN_DEVTOOLS_ALLOW_INSECURE` | 未设置 | 设为 `1` 允许非 loopback 的明文 HTTP URL（`--allow-insecure` 优先） |
 | `SIYUAN_DEVTOOLS_LOG_FILE` | 未设置 | 诊断日志文件（`--log-file` 优先） |
 | `SIYUAN_DEVTOOLS_CONFIG` | 未设置 | JSON 配置文件路径（`--config` 优先） |
+| `SIYUAN_DEVTOOLS_SESSION_ID` | 未设置 | daemon CLI 的默认会话 ID（`--session-id` 优先） |
 
 electron 两种模式的生命周期：
 
@@ -106,6 +107,28 @@ electron 两种模式的生命周期：
 - **attach**：连接已开启远程调试端口的客户端；`close_page` 只解除跟踪、不关闭窗口，MCP 断开时也不会关闭用户客户端。
 
 browser 模式默认以有头 Chrome 打开思源前端；页面通过常驻 CDP 会话做视口/设备模拟与截图，`take_screenshot` 不会重置移动端模拟，并开启 CDP focus emulation，使页面在后台或失焦时仍按聚焦状态运行 rAF/动画。页面由 MCP server 进程持有，MCP 断开时关闭；若过程中自动拉起过桌面客户端，也会一并关闭。
+
+## Daemon CLI（sdc）
+
+架构与 Chrome DevTools MCP 对齐：后台 daemon 进程托管 `McpServer`（与 stdio 入口使用同一套工具与 `ToolHandler`），通过本地 socket（Windows 为 named pipe）接收请求；`sdc` / `siyuan-devtools-cli` 是 daemon 客户端，stdio MCP 入口则保持独立的直接启动路径。
+
+```bash
+sdc start --target browser --viewport 390x844 --log-file ./syd.log  # 启动或重启 daemon
+sdc status                                                          # 查看 pid、socket、启动参数与版本
+sdc list_pages                                                      # 直接调用工具；daemon 未运行时会自动启动
+sdc new_page --target browser --frontend mobile
+sdc click --pageId 1 --selector '.protyle-wysiwyg'
+sdc fill --pageId 1 --selector 'input' --value '- hello'
+sdc take_screenshot --pageId 1 --filePath ./shot.png
+sdc drag --pageId 1 --from '{"uid":"e1"}' --to '{"selector":".target"}'
+sdc stop                                                            # 停止 daemon 并释放浏览器/桌面端
+```
+
+- **会话隔离**：`--session-id <id>`（或环境变量 `SIYUAN_DEVTOOLS_SESSION_ID`）为每个会话启动独立 daemon、浏览器和页面；ID 只能含十六进制字符和连字符（如 UUID）。不传时共享默认 daemon。
+- **工具命令**：命令名与 MCP 工具名一致（`list_pages`、`new_page`、`take_snapshot`、`click` 等），参数由工具 zod schema 自动生成 flag，如 `--pageId`、`--fullPage`、`--includeSnapshot`（kebab-case 写法如 `--page-id` 同样可用）。数组参数用 `--text a b`；对象参数（`drag` 的 `from`/`to`）接收 JSON 对象字符串；以 `-` 开头的文本值会被保护为普通值，也可写成 `--value=--text`。
+- **输出控制**：所有工具命令支持 `--output-format md|json`（默认 `md`）与 `--rpc-timeout 90s|5m|1h`（默认 `180s`）。截图等 image content 在 CLI 中写入临时文件并输出路径；工具失败时退出码为 1。
+- **生命周期**：`sdc start` 先用同一配置解析器校验参数/配置文件，再停止同会话旧 daemon 并启动新进程；直接调用工具时若 daemon 未运行，会以默认配置/环境变量自动启动。`sdc stop` 通过 socket 请求停止，超时后回退终止进程并清理 PID/socket；daemon 进程退出时会关闭 McpServer 持有的页面与浏览器/桌面端。
+- 运行时文件位于用户运行时目录（Linux/macOS 为 `$XDG_RUNTIME_DIR` 或 `/tmp` 下的 `siyuan-devtools-mcp-<uid>-<session>`，Windows 为 `%TEMP%\\siyuan-devtools-mcp-<session>`）；stdout 仅用于 CLI 输出，daemon 诊断日志写入 `start --log-file` 指定的文件。
 
 ## Skill 安装
 
@@ -133,7 +156,8 @@ node scripts/mcp-smoke.mjs                # browser 模式冒烟（需思源内�
 
 ```
 src/bin/                     入口：siyuan-devtools-mcp（包名 bin siyuan-devtools 指向它）与 siyuan-devtools-cli（sdc 别名）
-src/cli.ts                   siyuan-devtools-cli 实现（install --skills）
+src/cli.ts                   siyuan-devtools-cli / sdc 实现：daemon 命令、工具命令与 install --skills
+src/daemon/                  daemon 进程、本地 socket/named pipe 客户端、运行时路径与参数序列化
 src/index.ts                 createSiyuanMcpServer / stdio 启动、日志与退出清理
 src/McpServer.ts             MCP Server 包装：SDK server、懒加载 McpContext、工具处理器注册与 close
 src/BrowserManager.ts        Chrome 启动、Electron 附加/拉起、隔离上下文与连接关闭
@@ -147,7 +171,8 @@ src/types.ts                 工具参数、页面信息与结果类型
 src/tools/                   工具定义：按领域拆分为 pages / snapshot / input / css / script /
                              screenshot / emulation / console，tools.ts 聚合注册
 src/config/                  桌面端发现（electron）、目标与前端、设备、视口、URL、浏览器显示配置；
-                             mcp-options / ConfigParser / ServerConfig 负责 CLI、配置文件与环境变量解析
+                             mcp-options / ConfigParser / ServerConfig 负责 CLI、配置文件与环境变量解析；
+                             tool-cli 从工具 zod schema 动态生成 daemon CLI 参数
 src/utils/                   错误类型、TaskRunner 任务队列、诊断日志与通用工具
 src/skills/install.ts        skill 安装/校验
 src/version.ts               包根目录与版本号
