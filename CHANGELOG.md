@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.2](https://github.com/svchord/siyuan-devtools/compare/v0.5.1...v0.5.2) (2026-12-18)
+
+
+### Bug Fixes
+
+* correct wait_for and modal snapshots ([6ff645a](https://github.com/svchord/siyuan-devtools/commit/6ff645a22e1728b119f96eaaeb49b61ee372f1aa))
+
 ## [0.5.1](https://github.com/svchord/siyuan-devtools/compare/v0.5.0...v0.5.1) (2026-12-18)
 
 
