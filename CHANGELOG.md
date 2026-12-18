@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.3](https://github.com/svchord/siyuan-devtools/compare/v0.5.2...v0.5.3) (2026-12-18)
+
+
+### Bug Fixes
+
+* **test:** launch headless Chrome for fixture-only smoke ([05dcf91](https://github.com/svchord/siyuan-devtools/commit/05dcf9156564e2bda1cb7fa311e062ff3efa753e))
+
 ## [0.5.2](https://github.com/svchord/siyuan-devtools/compare/v0.5.1...v0.5.2) (2026-12-18)
 
 

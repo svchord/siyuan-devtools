@@ -1,6 +1,6 @@
 {
   "name": "siyuan-devtools",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "description": "MCP server for inspecting and driving real SiYuan frontend rendering",
   "keywords": [
     "siyuan",
