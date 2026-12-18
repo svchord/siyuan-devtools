@@ -155,7 +155,7 @@ pnpm run check                            # type-check + vitest（源码/协议�
 pnpm run test:smoke                       # 先 build，再跑构建产物冒烟（MCP 握手 + CLI）
 node scripts/electron-smoke.mjs           # 桌面端 launch 冒烟（需先关闭已有客户端）
 node scripts/electron-attach-smoke.mjs    # 桌面端 attach 冒烟（自带临时客户端）
-node scripts/mcp-smoke.mjs                # browser 模式冒烟（需思源内核 + Chrome）
+node scripts/mcp-smoke.mjs                # browser 模式全量工具回归（遍历全部 18 个工具 + 回归夹具）
 ```
 
 结构：

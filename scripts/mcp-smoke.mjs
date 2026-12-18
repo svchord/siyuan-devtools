@@ -1,10 +1,11 @@
 /**
- * 本地冒烟脚本：通过真实 stdio 启动 dist/bin/siyuan-devtools-mcp.js，对运行中的思源执行一轮
- * MCP 工具调用。只用于开发验证，不参与 vitest。
+ * 本地端到端冒烟：通过真实 stdio 启动 dist/bin/siyuan-devtools-mcp.js，先对运行中的思源执行真实页面检查，
+ * 再导航到本地夹具页，遍历全部 18 个工具并覆盖 wait_for 超时、伪元素几何、零高弹窗快照等回归场景。
  *
  * 运行：node scripts/mcp-smoke.mjs
  */
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -20,6 +21,82 @@ const transport = new StdioClientTransport({
   env: { ...process.env, SIYUAN_PORT: process.env.SIYUAN_PORT ?? '6806' },
 });
 const client = new Client({ name: 'siyuan-devtools-smoke', version: '1.0.0' });
+const calledTools = new Set();
+
+function fixtureHtml(second = false) {
+  if (second) {
+    return '<!doctype html><html><head><meta charset="utf-8"><title>Second</title></head><body><h1>第二页</h1><a id="back-link" href="/fixture.html">返回夹具</a></body></html>';
+  }
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Fixture</title>
+<style>
+  body { margin: 0; font-family: sans-serif; }
+  #switch-host { position: relative; width: 40px; height: 24px; margin: 20px; background: #ddd; }
+  #switch-host::after { content: ''; position: absolute; width: 18px; height: 18px; left: 26px; top: 10px; transform: translate(-9px, -9px); background: #00f; }
+  #nogen { position: relative; width: 40px; height: 24px; margin: 20px; background: #eee; }
+  #nogen::before { content: none; position: absolute; width: 10px; height: 10px; left: 20px; top: 5px; }
+  #modal-wrap { width: 1208px; height: 0; }
+  #modal-panel { position: fixed; left: 100px; top: 100px; width: 300px; height: 200px; background: #fff; border: 1px solid #ccc; }
+  #hover-target, #drag-from, #drag-to, #open-dialog, #key-button { display: inline-block; padding: 4px 8px; border: 1px solid #999; }
+</style>
+</head>
+<body>
+<h1>交互夹具</h1>
+<div id="switch-host"></div>
+<div id="nogen"></div>
+<button id="key-button">按键目标</button>
+<button id="open-dialog">打开弹窗</button>
+<div id="hover-target">Hover target</div><span id="hovered">no</span>
+<input id="text-input" aria-label="测试输入" />
+<select id="select-input" aria-label="测试下拉"><option value="a">Alpha</option><option value="b">Beta</option></select>
+<div id="drag-from" draggable="true">drag from</div><div id="drag-to">drag to</div><span id="drop-result">not-dropped</span>
+<span id="hidden-text" style="display:none">隐藏文本</span>
+<a id="next-link" href="/second.html">下一页</a>
+<script>
+  console.log('fixture-console');
+  window.__keyCount = 0;
+  window.addEventListener('keydown', (event) => {
+    if (event.key === 'k') window.__keyCount += 1;
+  });
+  document.getElementById('hover-target').addEventListener('mouseenter', () => {
+    document.getElementById('hovered').textContent = 'yes';
+  });
+  document.getElementById('open-dialog').addEventListener('click', () => {
+    if (document.getElementById('modal-wrap')) return;
+    const wrap = document.createElement('div');
+    wrap.id = 'modal-wrap';
+    wrap.className = 'b3-dialog--open';
+    const panel = document.createElement('div');
+    panel.id = 'modal-panel';
+    panel.className = 'config__panel';
+    const button = document.createElement('button');
+    button.textContent = '弹窗按钮';
+    const text = document.createElement('p');
+    text.textContent = '设置页文字';
+    panel.appendChild(button);
+    panel.appendChild(text);
+    wrap.appendChild(panel);
+    document.body.appendChild(wrap);
+  });
+  document.getElementById('drag-from').addEventListener('dragstart', (event) => {
+    event.dataTransfer.setData('text/plain', 'drag');
+    event.dataTransfer.effectAllowed = 'move';
+  });
+  document.getElementById('drag-to').addEventListener('dragover', (event) => {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+  });
+  document.getElementById('drag-to').addEventListener('drop', (event) => {
+    event.preventDefault();
+    document.getElementById('drop-result').textContent = 'dropped';
+  });
+</script>
+</body>
+</html>`;
+}
 
 function textOf(result) {
   return (result.content ?? [])
@@ -28,11 +105,16 @@ function textOf(result) {
     .join('\n');
 }
 
+async function rawCall(name, args = {}) {
+  return client.callTool({ name, arguments: args });
+}
+
 async function call(name, args = {}) {
-  const result = await client.callTool({ name, arguments: args });
+  const result = await rawCall(name, args);
   if (result.isError) {
     throw new Error(`${name} failed: ${textOf(result)}`);
   }
+  calledTools.add(name);
   return result;
 }
 
@@ -40,9 +122,42 @@ async function json(name, args = {}) {
   return JSON.parse(textOf(await call(name, args)));
 }
 
+async function expectError(name, args, expectedCode) {
+  const result = await rawCall(name, args);
+  assert.equal(result.isError, true, `${name} should fail with ${expectedCode}`);
+  const payload = JSON.parse(textOf(result));
+  assert.equal(payload.code, expectedCode);
+  return payload;
+}
+
+const server = createServer((request, response) => {
+  const path = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
+  if (path === '/fixture.html') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(fixtureHtml(false));
+    return;
+  }
+  if (path === '/second.html') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(fixtureHtml(true));
+    return;
+  }
+  response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+  response.end('not found');
+});
+await new Promise((resolveListen, reject) => {
+  server.once('error', reject);
+  server.listen(0, '127.0.0.1', resolveListen);
+});
+const serverAddress = server.address();
+const fixturePort = typeof serverAddress === 'object' && serverAddress ? serverAddress.port : 0;
+const fixtureUrl = `http://127.0.0.1:${fixturePort}/fixture.html`;
+const secondUrl = `http://127.0.0.1:${fixturePort}/second.html`;
+
 try {
   await client.connect(transport);
   const listed = await client.listTools();
+  const toolNames = listed.tools.map((tool) => tool.name);
   console.log('tools:', listed.tools.length);
   assert.equal(listed.tools.length, 18);
 
@@ -79,7 +194,7 @@ try {
   });
   console.log('evaluate:', JSON.stringify(evaluated.result));
   assert.equal(evaluated.result.w, 1600);
-  assert.equal(evaluated.result.dpr, 1);
+  assert.ok(Math.abs(evaluated.result.dpr - 1) < 0.01, `unexpected dpr: ${evaluated.result.dpr}`);
 
   const evaluatedArgs = await json('evaluate_script', {
     pageId,
@@ -107,16 +222,37 @@ try {
   console.log('evaluate script:', JSON.stringify(scriptResult.result));
   assert.equal(typeof scriptResult.result.count, 'number');
 
-  const waitResult = await json('wait_for', { pageId, text: ['主题设置'], timeout: 5000 });
+  const waitResult = await json('wait_for', { pageId, text: ['工作空间'], timeout: 5000 });
   console.log('wait_for:', JSON.stringify(waitResult));
   assert.equal(waitResult.ok, true);
+  assert.equal(waitResult.matched, '工作空间');
 
-  const emulated = await json('emulate', { pageId, viewport: '390x844', theme: 'dark', density: 'default' });
+  const emulated = await json('emulate', {
+    pageId,
+    viewport: '390x844',
+    theme: 'dark',
+    density: 'default',
+    colorScheme: 'dark',
+    reducedMotion: 'reduce',
+  });
   console.log('emulate:', JSON.stringify({ changes: emulated.changes, appearance: emulated.appearance }));
   assert.equal(emulated.appearance.viewport.width, 390);
   assert.equal(emulated.appearance.themeMode, 'dark');
+  const media = await json('evaluate_script', {
+    pageId,
+    function: '() => ({ dark: matchMedia("(prefers-color-scheme: dark)").matches, reduce: matchMedia("(prefers-reduced-motion: reduce)").matches })',
+  });
+  assert.equal(media.result.dark, true);
+  assert.equal(media.result.reduce, true);
+  await json('emulate', {
+    pageId,
+    viewport: '1600x1000',
+    theme: 'light',
+    density: 'default',
+    colorScheme: 'light',
+    reducedMotion: 'no-preference',
+  });
 
-  await json('emulate', { pageId, viewport: '1600x1000', theme: 'light', density: 'default' });
   const reloaded = await json('navigate_page', { pageId, type: 'reload' });
   console.log('reload:', JSON.stringify({ type: reloaded.page.navigationType, theme: reloaded.page.theme, url: reloaded.page.url }));
   assert.equal(reloaded.page.theme, 'light');
@@ -134,6 +270,108 @@ try {
   console.log('console:', JSON.stringify(consoleMessages));
   assert.equal(typeof consoleMessages.total, 'number');
 
+  // —— 本地夹具页：遍历交互、伪元素、弹窗快照、wait_for 超时等回归场景 ——
+  const navigated = await json('navigate_page', { pageId, type: 'url', url: fixtureUrl });
+  assert.equal(navigated.page.url, fixtureUrl);
+  const fixtureWait = await json('wait_for', { pageId, text: ['交互夹具'], visible: true, timeout: 5000 });
+  assert.equal(fixtureWait.matched, '交互夹具');
+
+  const hovered = await json('hover', { pageId, selector: '#hover-target' });
+  assert.equal(hovered.ok, true);
+  const hoveredText = await json('evaluate_script', {
+    pageId,
+    function: '() => document.getElementById("hovered").textContent',
+  });
+  assert.equal(hoveredText.result, 'yes');
+
+  const filled = await json('fill', { pageId, selector: '#text-input', value: '你好 思源' });
+  assert.equal(filled.ok, true);
+  const inputValue = await json('evaluate_script', {
+    pageId,
+    function: '() => document.getElementById("text-input").value',
+  });
+  assert.equal(inputValue.result, '你好 思源');
+  await json('fill', { pageId, selector: '#select-input', value: 'Beta' });
+  const selectValue = await json('evaluate_script', {
+    pageId,
+    function: '() => document.getElementById("select-input").value',
+  });
+  assert.equal(selectValue.result, 'b');
+
+  await json('click', { pageId, selector: '#key-button' });
+  const pressed = await json('press_key', { pageId, key: 'k' });
+  assert.equal(pressed.ok, true);
+  const keyCount = await json('evaluate_script', { pageId, function: '() => window.__keyCount' });
+  assert.equal(keyCount.result, 1);
+
+  // 点击打开零高包装层里的 fixed 弹窗；includeSnapshot 应直接返回弹窗内容。
+  const clicked = await json('click', { pageId, selector: '#open-dialog', includeSnapshot: true });
+  assert.equal(clicked.ok, true);
+  assert.match(clicked.snapshot, /弹窗按钮/, 'includeSnapshot should contain the fixed dialog');
+  const fullSnapshot = await call('take_snapshot', { pageId, maxElements: 120 });
+  assert.match(textOf(fullSnapshot), /弹窗按钮/, 'default take_snapshot should contain the fixed dialog');
+  const modalSnapshot = await call('take_snapshot', { pageId, selector: '#modal-panel', verbose: true });
+  assert.match(textOf(modalSnapshot), /弹窗按钮/);
+  assert.match(textOf(modalSnapshot), /设置页文字/);
+
+  const pseudoSwitch = await json('get_css_styles', {
+    pageId,
+    selector: '#switch-host',
+    pseudo: 'after',
+    computedProperties: ['width', 'height', 'left', 'top', 'transform', 'content'],
+  });
+  console.log('pseudo switch:', JSON.stringify({ box: pseudoSwitch.box, visible: pseudoSwitch.visible, computed: pseudoSwitch.computed }));
+  assert.equal(pseudoSwitch.visible, true);
+  assert.equal(pseudoSwitch.box.width, 18);
+  assert.equal(pseudoSwitch.box.height, 18);
+  const pseudoHost = await json('get_css_styles', { pageId, selector: '#switch-host' });
+  assert.equal(pseudoHost.box.width, 40);
+  assert.equal(pseudoHost.box.height, 24);
+  assert.ok(Math.abs(pseudoSwitch.box.x - (pseudoHost.box.x + 26 - 9)) < 0.02);
+  assert.ok(Math.abs(pseudoSwitch.box.y - (pseudoHost.box.y + 10 - 9)) < 0.02);
+  const pseudoNone = await json('get_css_styles', { pageId, selector: '#nogen', pseudo: 'before' });
+  assert.equal(pseudoNone.box, null);
+  assert.equal(pseudoNone.visible, false);
+
+  const missingStarted = Date.now();
+  await expectError('wait_for', { pageId, text: ['__definitely_missing_12345__'], visible: true, timeout: 400 }, 'WAIT_TIMEOUT');
+  assert.ok(Date.now() - missingStarted >= 300, 'wait_for should actually wait for the timeout');
+  await expectError('wait_for', { pageId, text: ['隐藏文本'], visible: true, timeout: 300 }, 'WAIT_TIMEOUT');
+
+  const dragged = await json('drag', {
+    pageId,
+    from: { selector: '#drag-from' },
+    to: { selector: '#drag-to' },
+  });
+  assert.equal(dragged.ok, true);
+  const dropResult = await json('evaluate_script', {
+    pageId,
+    function: '() => document.getElementById("drop-result").textContent',
+  });
+  assert.equal(dropResult.result, 'dropped');
+
+  const resized = await json('resize_page', { pageId, width: 1024, height: 768 });
+  console.log('resize:', JSON.stringify(resized));
+  assert.equal(resized.viewport.width, 1024);
+  assert.equal(resized.viewport.height, 768);
+
+  const fixtureConsole = await json('list_console_messages', { pageId, types: ['log'], pageSize: 20 });
+  assert.ok(
+    fixtureConsole.messages.some((message) => message.text.includes('fixture-console')),
+    'list_console_messages should include fixture console log'
+  );
+
+  // url + back + forward 导航
+  const second = await json('navigate_page', { pageId, type: 'url', url: secondUrl });
+  assert.equal(second.page.url, secondUrl);
+  const back = await json('navigate_page', { pageId, type: 'back' });
+  assert.equal(back.page.url, fixtureUrl);
+  const forward = await json('navigate_page', { pageId, type: 'forward' });
+  assert.equal(forward.page.url, secondUrl);
+  await json('navigate_page', { pageId, type: 'back' });
+  assert.equal((await json('wait_for', { pageId, text: ['交互夹具'], timeout: 3000 })).matched, '交互夹具');
+
+  // 第二页面：mobile + select_page
   const mobile = await json('new_page', { frontend: 'mobile' });
   const mobileId = mobile.page.pageId;
   console.log('mobile page:', JSON.stringify(mobile.page));
@@ -146,19 +384,27 @@ try {
   console.log('mobile env:', JSON.stringify(mobileEnv.result));
   assert.match(mobileEnv.result.ua, /iPhone/);
   assert.equal(mobileEnv.result.w, 390);
+  assert.ok(Math.abs(mobileEnv.result.dpr - 3) < 0.01);
+  const listedPages = await json('list_pages');
+  assert.equal(listedPages.pages.length, 2);
+  const selectedMobile = await json('select_page', { pageId: mobileId });
+  assert.equal(selectedMobile.page.selected, true);
+  const selectedDesktop = await json('select_page', { pageId: pageId });
+  assert.equal(selectedDesktop.page.selected, true);
+  assert.equal((await json('list_pages')).pages.filter((page) => page.selected).length, 1);
 
-  const stale = await client.callTool({ name: 'click', arguments: { pageId, uid: 'e99999' } });
-  assert.equal(stale.isError, true);
-  assert.equal(JSON.parse(textOf(stale)).code, 'STALE_UID');
+  await expectError('click', { pageId, uid: 'e99999' }, 'STALE_UID');
 
   const closedMobile = await json('close_page', { pageId: mobileId });
   assert.deepEqual(closedMobile, { closed: mobileId, remaining: [pageId] });
-  const lastPage = await client.callTool({ name: 'close_page', arguments: { pageId } });
-  assert.equal(lastPage.isError, true);
-  assert.equal(JSON.parse(textOf(lastPage)).code, 'LAST_PAGE');
+  await expectError('close_page', { pageId }, 'LAST_PAGE');
 
+  const missingTools = toolNames.filter((name) => !calledTools.has(name));
+  assert.deepEqual(missingTools, [], `smoke did not call all tools: ${missingTools.join(', ')}`);
+  console.log(`tool coverage: ${calledTools.size}/${toolNames.length}`);
   console.log('SMOKE OK');
 } finally {
   await client.close().catch(() => undefined);
+  await new Promise((resolveClose) => server.close(resolveClose));
   rmSync(tempDir, { recursive: true, force: true });
 }
