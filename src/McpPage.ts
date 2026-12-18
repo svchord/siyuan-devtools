@@ -85,6 +85,16 @@ function targetLabel(target: Target): string {
   return '(空目标)';
 }
 
+function boxesClose(left: StyleBox, right: StyleBox): boolean {
+  const tolerance = 0.5;
+  return (
+    Math.abs(left.x - right.x) <= tolerance &&
+    Math.abs(left.y - right.y) <= tolerance &&
+    Math.abs(left.width - right.width) <= tolerance &&
+    Math.abs(left.height - right.height) <= tolerance
+  );
+}
+
 export interface McpPageOptions {
   id: number;
   page: Page;
@@ -488,20 +498,20 @@ export class McpPage {
   }
 
   /**
-   * 伪元素没有可查询的 DOM 节点和 getBoundingClientRect，只能通过 CDP 伪节点读取真实四边形。
-   * 未生成或未渲染（如宿主是被替换元素且未关闭原生外观）时返回 null，绝不回退到宿主盒模型。
+   * 伪元素没有可查询的 DOM 节点和 getBoundingClientRect，优先通过 CDP 伪节点读取四边形。
+   * 部分 Chromium 版本会把伪元素节点解析成宿主四边形；调用方会用 computed 推导的几何识别并替换这种情况。
    */
-  private async readPseudoBox(selector: string, pseudo: Pseudo): Promise<StyleBox | null> {
+  private async readPseudoBox(selector: string, pseudo: Pseudo): Promise<{ found: boolean; box: StyleBox | null }> {
     try {
       const cdp = await this.ensureStyleCdp();
       const { root } = await cdp.send('DOM.getDocument', { depth: 0, pierce: true });
       const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector });
-      if (!nodeId) return null;
+      if (!nodeId) return { found: false, box: null };
       const { node } = await cdp.send('DOM.describeNode', { nodeId, depth: 0 });
       const pseudoNode = node.pseudoElements?.find((candidate) => candidate.pseudoType === pseudo);
-      if (!pseudoNode) return null;
+      if (!pseudoNode) return { found: false, box: null };
       const { quads } = await cdp.send('DOM.getContentQuads', { backendNodeId: pseudoNode.backendNodeId });
-      return boxFromQuads(quads);
+      return { found: true, box: boxFromQuads(quads) };
     } catch (cause) {
       throw new UserError(`读取伪元素 ::${pseudo} 盒模型失败：${describeError(cause)}`, 'PAGE_ACTION_FAILED');
     }
@@ -514,22 +524,44 @@ export class McpPage {
     const requested = args.computedProperties ?? [];
     const props = [...new Set([...DEFAULT_STYLE_PROPERTIES, ...requested])];
     const pseudo: Pseudo | null = args.pseudo ?? null;
-    const result = await locator.evaluate(readElementStyles, {
+    const measured = await locator.evaluate(readElementStyles, {
       computedProperties: props,
       customProperties: args.customProperties ?? [],
       pseudo,
     });
+    const { hostBox: measuredHostBox, hostOpacity, pseudoGenerated, ...result } = measured;
+    const hostBox = measuredHostBox ?? null;
     let box = result.box;
     let visible = result.visible;
     if (pseudo) {
-      box = await this.readPseudoBox(selector, pseudo);
-      visible =
-        box !== null &&
-        box.width > 0 &&
-        box.height > 0 &&
-        result.computed.display !== 'none' &&
-        result.computed.visibility !== 'hidden' &&
-        result.computed.visibility !== 'collapse';
+      if (pseudoGenerated === false) {
+        box = null;
+        visible = false;
+      } else {
+        const cdp = await this.readPseudoBox(selector, pseudo);
+        if (!cdp.found) {
+          box = null;
+          visible = false;
+        } else {
+          const estimated = result.box;
+          const cdpEchoesHost =
+            cdp.box !== null &&
+            hostBox !== null &&
+            boxesClose(cdp.box, hostBox) &&
+            estimated !== null &&
+            !boxesClose(estimated, hostBox);
+          box = cdpEchoesHost ? estimated : cdp.box;
+          visible =
+            box !== null &&
+            box.width > 0 &&
+            box.height > 0 &&
+            result.computed.display !== 'none' &&
+            result.computed.visibility !== 'hidden' &&
+            result.computed.visibility !== 'collapse' &&
+            result.computed.opacity !== '0' &&
+            (hostOpacity ?? '1') !== '0';
+        }
+      }
     }
     return {
       ...result,
@@ -719,16 +751,22 @@ export class McpPage {
   }
 
   async waitFor(args: Omit<WaitForArgs, 'pageId'>): Promise<{ ok: true; matched: string | null; text: string[]; visible: boolean }> {
-    if (!args.text.length) throw new UserError('wait_for 需要至少一个 text', 'INVALID_ARGUMENT');
+    if (!args.text.length || args.text.some((text) => text.trim() === '')) {
+      throw new UserError('wait_for 需要至少一个非空 text', 'INVALID_ARGUMENT');
+    }
     const visible = args.visible === true;
     const timeout = args.timeout ?? 10_000;
     let handle: JSHandle | null = null;
     try {
       handle = await this.page.waitForFunction(textPresent, { texts: args.text, visible }, { timeout, polling: 100 });
-      const value = (await handle.jsonValue()) as { matched: string | null };
+      const matched = (await handle.jsonValue()) as string | null;
       await this.page.evaluate(settle);
-      return { ok: true, matched: value.matched ?? args.text[0] ?? null, text: args.text, visible };
-    } catch {
+      if (typeof matched !== 'string' || matched === '') {
+        throw new UserError(`等待文本超时（${timeout}ms）：${args.text.join(' / ')}`, 'WAIT_TIMEOUT');
+      }
+      return { ok: true, matched, text: args.text, visible };
+    } catch (cause) {
+      if (cause instanceof UserError) throw cause;
       throw new UserError(`等待文本超时（${timeout}ms）：${args.text.join(' / ')}`, 'WAIT_TIMEOUT');
     } finally {
       await handle?.dispose().catch(() => undefined);
