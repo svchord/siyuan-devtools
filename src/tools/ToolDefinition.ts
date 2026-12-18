@@ -1,6 +1,6 @@
 /** 工具定义元数据与公共 schema（参考 Chrome DevTools MCP 的 src/tools/ 组织）。 */
 import { z, type ZodRawShape } from 'zod';
-import type { BrowserManager } from '../BrowserManager.ts';
+import type { McpContext } from '../McpContext.ts';
 
 export type ToolAnnotations = {
   readOnlyHint?: boolean;
@@ -14,7 +14,7 @@ export interface ToolDefinition<Shape extends ZodRawShape = ZodRawShape> {
   description: string;
   inputSchema: Shape;
   annotations: ToolAnnotations;
-  handler: (args: z.infer<z.ZodObject<Shape>>, manager: BrowserManager) => Promise<unknown>;
+  handler: (args: z.infer<z.ZodObject<Shape>>, context: McpContext) => Promise<unknown>;
 }
 
 export type AnyToolDefinition = {
@@ -24,7 +24,7 @@ export type AnyToolDefinition = {
   inputSchema: ZodRawShape;
   annotations: ToolAnnotations;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  handler: (args: any, manager: BrowserManager) => Promise<unknown>;
+  handler: (args: any, context: McpContext) => Promise<unknown>;
 };
 
 /** 先传 inputSchema，返回的工厂函数让 handler 的 args 获得精确推断。 */

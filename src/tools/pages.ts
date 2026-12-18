@@ -14,7 +14,7 @@ const newPage = defineTool({
     .string()
     .min(1)
     .optional()
-    .describe('仅 browser：显式思源 URL；不传则按 frontend 和 SIYUAN_PORT 拼标准入口（electron 入口由客户端决定）'),
+    .describe('仅 browser：显式思源 URL；不传则按 frontend 和 SIYUAN_PORT 拼标准入口（无本地内核时自动拉起桌面客户端）'),
   frontend: z
     .enum(['app', 'desktop', 'mobile'])
     .optional()
@@ -39,7 +39,7 @@ const newPage = defineTool({
     .string()
     .min(1)
     .optional()
-    .describe('仅 electron launch 模式：指定工作空间路径；不传则复用思源上次使用的工作空间（保留主题与插件配置）'),
+    .describe('electron launch 或 browser 自动拉起桌面端时指定工作空间路径；不传则复用思源上次工作空间（保留主题与插件配置）'),
   timeout: z.number().int().positive().optional().describe('导航/启动与就绪等待超时 ms，默认 20000'),
 });
 
@@ -80,9 +80,8 @@ export const pageTools: AnyToolDefinition[] = [
     name: 'new_page',
     title: 'New page',
     description:
-      '打开调试目标：默认 electron（连接/启动思源桌面端），target=browser 用 Chrome 打开思源前端。\n\n'
-      + '未显式指定 target 时 frontend=desktop/mobile 自动走 browser；target=electron 仅支持 frontend=app，且不接受 url/device/isolatedContext。'
-      + '已运行桌面端未开调试端口时会报 ELECTRON_ATTACH_REQUIRED。',
+      '打开调试目标：默认 electron（连接/启动思源桌面端）；target=browser 用 Chrome 打开思源前端，内核未运行时自动拉起桌面端。\n\n'
+      + 'frontend=desktop/mobile 未指定 target 时自动走 browser；electron 仅支持 app 且不接受 url/device/isolatedContext。',
     annotations: MUTATING,
     handler: async (args, manager) => ({
       page: await manager.newPage({

@@ -1,6 +1,6 @@
 /** 工具注册表：聚合各领域工具，并注册到 MCP Server。 */
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type { BrowserManager } from '../BrowserManager.ts';
+import type { McpContext } from '../McpContext.ts';
 import { runTool } from '../ToolHandler.ts';
 import { consoleTools } from './console.ts';
 import { cssTools } from './css.ts';
@@ -23,7 +23,7 @@ export const ALL_TOOLS: AnyToolDefinition[] = [
   ...consoleTools,
 ];
 
-export function registerTools(server: McpServer, manager: BrowserManager): void {
+export function registerTools(server: McpServer, context: McpContext): void {
   for (const tool of ALL_TOOLS) {
     server.registerTool(
       tool.name,
@@ -33,7 +33,7 @@ export function registerTools(server: McpServer, manager: BrowserManager): void 
         inputSchema: tool.inputSchema,
         annotations: tool.annotations,
       },
-      async (args) => runTool(() => tool.handler(args, manager))
+      async (args) => runTool(() => tool.handler(args, context))
     );
   }
 }

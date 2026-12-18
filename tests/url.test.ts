@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   frontendUrl,
+  frontendUrlFromAppUrl,
   isSiyuanAppUrl,
   isSiyuanFrontendUrl,
   parseFrontend,
@@ -79,6 +80,17 @@ describe('parsePort / parseFrontend / validateUrl', () => {
 
   it('frontendUrl 支持 app 前端', () => {
     expect(frontendUrl('app')).toBe('http://127.0.0.1:6806/stage/build/app/');
+  });
+
+  it('frontendUrlFromAppUrl 从桌面 app 入口推导同端口浏览器入口', () => {
+    expect(frontendUrlFromAppUrl('mobile', 'https://127.0.0.1:62760/stage/build/app/?v=3.9.0')).toBe(
+      'http://127.0.0.1:62760/stage/build/mobile/'
+    );
+    expect(frontendUrlFromAppUrl('desktop', 'http://127.0.0.1:6806/stage/build/app/')).toBe(
+      'http://127.0.0.1:6806/stage/build/desktop/'
+    );
+    expect(frontendUrlFromAppUrl('mobile', 'http://127.0.0.1:6806/stage/build/mobile/')).toBeNull();
+    expect(frontendUrlFromAppUrl('mobile', 'not a url')).toBeNull();
   });
 
   it('validateUrl 归一化 URL', () => {

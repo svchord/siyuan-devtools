@@ -9,7 +9,7 @@ description: 通过 MCP 在真实思源前端（默认桌面客户端 Electron�
 
 ## 基本流程
 
-1. `list_pages` 查看已有页面；没有就用 `new_page` 创建。默认 `target:"electron"` + `frontend:"app"`：连接/启动桌面客户端并采纳其主窗口。要 Chrome 打开思源前端时传 `target:"browser"`：默认 `frontend:"desktop"`（1600x1000），移动端传 `target:"browser", frontend:"mobile"`（390x844 + iPhone 13 触摸/DPR/UA）。需要干净 cookie/storage 时只能在 browser 模式传 `isolatedContext`。
+1. `list_pages` 查看已有页面；没有就用 `new_page` 创建。默认 `target:"electron"` + `frontend:"app"`：连接/启动桌面客户端并采纳其主窗口。要 Chrome 打开思源前端时传 `target:"browser"`：默认 `frontend:"desktop"`（1600x1000），移动端传 `target:"browser", frontend:"mobile"`（390x844 + iPhone 13 触摸/DPR/UA）。browser 默认有头显示 Chrome 窗口；本地内核未运行时自动拉起思源桌面端（可用 `workspace` 指定工作空间），显式 `url` 或 `SIYUAN_PORT` 指向的运行实例不自动拉起。需要干净 cookie/storage 时只能在 browser 模式传 `isolatedContext`。
 2. 先 `take_snapshot` 拿到可交互元素和 `uid`（格式 `[uid=e12]`）；元素很多的大页面用 `selector` 只抓子树。
 3. 用 `uid` 或唯一 `selector` 调用 `click` / `hover` / `fill` / `press_key` / `drag`。动作会自动等待字体与有限动画落定；`includeSnapshot:true` 可顺带拿新快照。
 4. 读事实优先 `get_css_styles`（computed、inline、盒模型、自定义属性、`::before`/`::after`）；更复杂的数据用 `evaluate_script`。
@@ -23,6 +23,7 @@ description: 通过 MCP 在真实思源前端（默认桌面客户端 Electron�
 - electron launch 模式默认读取 `~/.config/siyuan/workspace.json`，复用最后存在的思源工作空间（保留主题、外观和个人插件配置）；要隔离测试可传 `new_page(workspace)` 或设置 `SIYUAN_DEVTOOLS_ELECTRON_WORKSPACE`，注意不要用真实工作空间做破坏性测试。
 - `target:"electron"` 只支持 `frontend:"app"`，不接受 `url` / `device` / `isolatedContext`。`frontend:"desktop"` / `"mobile"` 未显式指定 target 时自动走 browser。
 - electron launch 的 `resize_page` / `emulate(viewport)` 调整的是桌面窗口内容尺寸（受窗口最小尺寸限制，以返回值为准）；attach 模式用 CDP 模拟视口。
+- browser 模式默认有头显示 Chrome（设 `SIYUAN_DEVTOOLS_HEADED=0` 可切回 headless）并开启 CDP focus emulation，避免页面在后台时 rAF/动画被节流；默认 URL 的思源内核不可达时会自动拉起桌面客户端，显式 `url` 或 `SIYUAN_PORT` 不可达时报 `SIYUAN_SERVER_UNAVAILABLE` 而不另起客户端。`take_screenshot` 走 CDP 截图，不会重置移动端设备模拟。
 - `uid` 每次 `take_snapshot` 都会重建；导航或 DOM 大改后旧的会报 `STALE_UID`，重新快照即可。
 - `selector` 必须唯一命中，否则报 `SELECTION_AMBIGUOUS`；用 `[data-type=x]`、`:nth-child()` 等收窄，优先用快照里的 `uid`。
 - 思源明暗主题由 `data-theme-mode` **和主题样式表**共同决定；只改属性无效。用 `emulate(theme)` 或 `new_page(theme)`，不要手改属性。

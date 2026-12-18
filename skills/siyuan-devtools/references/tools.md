@@ -10,7 +10,7 @@
 | 工具 | 参数 | 说明 |
 |---|---|---|
 | `list_pages` | 无 | 返回 `{pages:[{pageId,url,title,selected,target,electronMode,frontend,viewport,device,theme,density,isolatedContext}]}`；不启动浏览器或桌面客户端 |
-| `new_page` | `target?` (`electron`/`browser`), `url?`, `frontend?` (`app`/`desktop`/`mobile`), `viewport?`, `device?`, `theme?`, `density?`, `isolatedContext?`, `workspace?`, `timeout?` | 默认 `target:"electron"` + `frontend:"app"`：attach/启动桌面客户端并采纳主窗口（`/stage/build/app/`）；`target:"browser"` 时打开思源前端，默认 URL `http://127.0.0.1:${SIYUAN_PORT:-6806}/stage/build/<frontend>/`、`frontend:"desktop"`。`electron` 不接受 `url`/`device`/`isolatedContext`；`frontend:"desktop"`/`"mobile"` 未显式传 `target` 时自动走 browser |
+| `new_page` | `target?` (`electron`/`browser`), `url?`, `frontend?` (`app`/`desktop`/`mobile`), `viewport?`, `device?`, `theme?`, `density?`, `isolatedContext?`, `workspace?`, `timeout?` | 默认 `target:"electron"` + `frontend:"app"`：attach/启动桌面客户端并采纳主窗口（`/stage/build/app/`）；`target:"browser"` 时用有头 Chrome 打开思源前端，默认 URL `http://127.0.0.1:${SIYUAN_PORT:-6806}/stage/build/<frontend>/`、`frontend:"desktop"`，默认 URL 内核不可达时自动拉起桌面端（`workspace` 仅此时生效）。`electron` 不接受 `url`/`device`/`isolatedContext`；`frontend:"desktop"`/`"mobile"` 未显式传 `target` 时自动走 browser |
 | `select_page` | `pageId`, `bringToFront?` | 设为当前选中页；`bringToFront` 带到前台 |
 | `close_page` | `pageId` | browser 关闭页面（最后一个不能关）；electron 只解除 MCP 跟踪、不关闭桌面窗口 |
 | `navigate_page` | `pageId`, `type?` (`url` / `back` / `forward` / `reload`), `url?`, `timeout?` | 导航后重新应用该页的 `theme` / `density` |
@@ -52,6 +52,7 @@
 - `READY_TIMEOUT`：思源前端在超时时间内未就绪。
 - `WAIT_TIMEOUT`：`wait_for` 超时。
 - `BROWSER_LAUNCH_FAILED`：Chrome 启动失败（检查安装与 `SIYUAN_DEVTOOLS_BROWSER_CHANNEL`）。
+- `SIYUAN_SERVER_UNAVAILABLE`：browser 模式无法连接或拉起思源内核（显式 `url`/`SIYUAN_PORT` 不可达，或拉起桌面端后仍无法访问前端服务）。
 - `ELECTRON_NOT_FOUND`：找不到思源桌面可执行文件；安装桌面端或设置 `SIYUAN_DEVTOOLS_ELECTRON_PATH`。
 - `ELECTRON_ATTACH_REQUIRED`：已有桌面客户端在运行但未开启远程调试端口；用 `SiYuan --remote-debugging-port=9222` 重启、关闭后让 MCP 启动，或改用 `target:"browser"`。
 - `ELECTRON_ATTACH_FAILED` / `ELECTRON_INVALID_ENDPOINT`：显式 CDP 地址连接失败或配置不合法（只接受 loopback 的 http/https）。
@@ -63,4 +64,11 @@
 - `SIYUAN_DEVTOOLS_TARGET`：默认目标，`electron`（默认）或 `browser`。
 - `SIYUAN_DEVTOOLS_ELECTRON_PATH`：桌面端可执行文件路径。
 - `SIYUAN_DEVTOOLS_ELECTRON_CDP_URL` / `SIYUAN_DEVTOOLS_ELECTRON_PORT`：显式 attach 地址/端口（未配置时只探测默认 `http://127.0.0.1:9222`）。
-- `SIYUAN_DEVTOOLS_ELECTRON_WORKSPACE`：launch 模式使用的工作空间路径（优先用 `new_page(workspace)`）；不配置则读取 `~/.config/siyuan/workspace.json` 中最后存在的思源工作空间，保留其主题与插件配置。
+- `SIYUAN_DEVTOOLS_ELECTRON_WORKSPACE`：launch 或 browser 自动拉起桌面端时使用的工作空间路径（优先用 `new_page(workspace)`）；不配置则读取 `~/.config/siyuan/workspace.json` 中最后存在的思源工作空间，保留其主题与插件配置。
+
+## browser 环境变量
+
+- `SIYUAN_PORT`：思源端口，默认 `6806`；显式设置后不可达时报 `SIYUAN_SERVER_UNAVAILABLE`，不会自动拉起桌面端。
+- `SIYUAN_DEVTOOLS_HEADED`：默认有头显示 Chrome 窗口；设为 `0` / `false` / `no` 时使用 headless。
+- `SIYUAN_DEVTOOLS_BROWSER_CHANNEL`：Chrome channel，默认 `chrome`（可用 `msedge` 等）。
+- `SIYUAN_DEVTOOLS_ALLOW_INSECURE`：设为 `1` 允许非 loopback 的明文 HTTP URL。

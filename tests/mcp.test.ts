@@ -5,15 +5,15 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { BrowserManager, createSiyuanMcpServer, TOOL_NAMES } from '../src/index.ts';
+import { McpContext, createSiyuanMcpServer, TOOL_NAMES } from '../src/index.ts';
 
 let client: Client;
 let server: ReturnType<typeof createSiyuanMcpServer>;
-let manager: BrowserManager;
+let context: McpContext;
 
 beforeEach(async () => {
-  manager = new BrowserManager();
-  server = createSiyuanMcpServer(manager);
+  context = new McpContext();
+  server = createSiyuanMcpServer(context);
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
   client = new Client({ name: 'siyuan-devtools-test', version: '1.0.0' });
@@ -23,7 +23,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await client.close();
   await server.close();
-  await manager.close();
+  await context.close();
 });
 
 function textOf(result: Awaited<ReturnType<Client['callTool']>>): string {

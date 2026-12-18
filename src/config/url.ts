@@ -80,3 +80,15 @@ export function isSiyuanAppUrl(raw: string): boolean {
   }
 }
 
+/** 由桌面客户端 app 入口推导同端口上的浏览器前端入口（思源内核同时提供 HTTP）。 */
+export function frontendUrlFromAppUrl(frontend: Frontend, appUrl: string): string | null {
+  if (!isSiyuanAppUrl(appUrl)) return null;
+  try {
+    const parsed = new URL(appUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return `http://${parsed.host}/stage/build/${frontend}/`;
+  } catch {
+    return null;
+  }
+}
+
