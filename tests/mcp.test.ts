@@ -26,8 +26,8 @@ afterEach(async () => {
   await context.close();
 });
 
-function textOf(result: Awaited<ReturnType<Client['callTool']>>): string {
-  const content = result.content as Array<{ type: string; text?: string }>;
+function textOf(result: unknown): string {
+  const content = ((result as { content?: unknown } | null)?.content ?? []) as Array<{ type: string; text?: string }>;
   return content.map((item) => item.text ?? '').join('\n');
 }
 
@@ -122,5 +122,30 @@ describe('MCP server', () => {
     const result = await client.callTool({ name: 'take_screenshot', arguments: { pageId: 42 } });
     expect(result.isError).toBe(true);
     expect(JSON.parse(textOf(result)).code).toBe('PAGE_NOT_FOUND');
+  });
+
+  it('McpServer.callTool 与协议路径共用校验、队列与错误格式', async () => {
+    const missing = await server.callTool('press_key', { pageId: 1 });
+    expect(missing.isError).toBe(true);
+    expect(textOf(missing)).toContain('Input validation error');
+
+    const missingPage = await server.callTool('take_snapshot', { pageId: 999 });
+    expect(missingPage.isError).toBe(true);
+    expect(JSON.parse(textOf(missingPage))).toMatchObject({ code: 'PAGE_NOT_FOUND' });
+  });
+
+  it('请求取消信号返回结构化 CANCELLED', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const result = await server.callTool('list_pages', {}, { signal: controller.signal });
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(textOf(result))).toMatchObject({ code: 'CANCELLED' });
+  });
+
+  it('工具元数据声明队列并发策略', async () => {
+    const { ALL_TOOLS } = await import('../src/tools/tools.ts');
+    expect(ALL_TOOLS.find((tool) => tool.name === 'list_pages')?.concurrency).toBe('exclusive');
+    expect(ALL_TOOLS.find((tool) => tool.name === 'select_page')?.concurrency).toBe('exclusive');
+    expect(ALL_TOOLS.find((tool) => tool.name === 'click')?.concurrency).toBe('page');
   });
 });

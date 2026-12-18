@@ -8,13 +8,28 @@ export type ToolAnnotations = {
   openWorldHint?: boolean;
 };
 
+/**
+ * 工具调用使用的任务队列，语义与 Chrome DevTools MCP 对齐：
+ * - exclusive：全局队列，等待所有页面任务并独占执行（页面注册表/生命周期操作）
+ * - page：按 pageId 串行，不同页面可并行
+ * - none：不进入队列
+ */
+export type ToolConcurrency = 'exclusive' | 'page' | 'none';
+
+export interface ToolCallOptions {
+  signal?: AbortSignal;
+}
+
 export interface ToolDefinition<Shape extends ZodRawShape = ZodRawShape> {
   name: string;
   title: string;
   description: string;
   inputSchema: Shape;
   annotations: ToolAnnotations;
-  handler: (args: z.infer<z.ZodObject<Shape>>, context: McpContext) => Promise<unknown>;
+  concurrency: ToolConcurrency;
+  blockedByDialog: boolean;
+  category?: string;
+  handler: (args: z.infer<z.ZodObject<Shape>>, context: McpContext, options?: ToolCallOptions) => Promise<unknown>;
 }
 
 export type AnyToolDefinition = {
@@ -23,15 +38,28 @@ export type AnyToolDefinition = {
   description: string;
   inputSchema: ZodRawShape;
   annotations: ToolAnnotations;
+  concurrency: ToolConcurrency;
+  blockedByDialog: boolean;
+  category?: string;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  handler: (args: any, context: McpContext) => Promise<unknown>;
+  handler: (args: any, context: McpContext, options?: ToolCallOptions) => Promise<unknown>;
+};
+
+type InputToolDefinition<Shape extends ZodRawShape> = Omit<
+  ToolDefinition<Shape>,
+  'inputSchema' | 'concurrency' | 'blockedByDialog'
+> & {
+  concurrency?: ToolConcurrency;
+  blockedByDialog?: boolean;
 };
 
 /** 先传 inputSchema，返回的工厂函数让 handler 的 args 获得精确推断。 */
 export function defineTool<Shape extends ZodRawShape>(inputSchema: Shape) {
-  return (definition: Omit<ToolDefinition<Shape>, 'inputSchema'>): ToolDefinition<Shape> => ({
+  return (definition: InputToolDefinition<Shape>): ToolDefinition<Shape> => ({
     ...definition,
     inputSchema,
+    concurrency: definition.concurrency ?? ('pageId' in inputSchema ? 'page' : 'exclusive'),
+    blockedByDialog: definition.blockedByDialog ?? false,
   });
 }
 

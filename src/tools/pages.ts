@@ -104,6 +104,7 @@ export const pageTools: AnyToolDefinition[] = [
     title: 'Select page',
     description: '把一个已有页面设为当前选中页；可同时把它带到前台（桌面客户端窗口会激活）。',
     annotations: MUTATING,
+    concurrency: 'exclusive',
     handler: async (args, manager) => ({
       page: await manager.selectPage(args.pageId, args.bringToFront === true),
     }),
@@ -115,6 +116,7 @@ export const pageTools: AnyToolDefinition[] = [
     description:
       '关闭指定页面；electron 只解除 MCP 跟踪、不关闭桌面窗口，browser 不能关闭最后一个页面。',
     annotations: MUTATING,
+    concurrency: 'exclusive',
     handler: async (args, manager) => manager.closePage(args.pageId),
   }),
 

@@ -135,11 +135,13 @@ node scripts/mcp-smoke.mjs                # browser 模式冒烟（需思源内�
 src/bin/                     入口：siyuan-devtools-mcp（包名 bin siyuan-devtools 指向它）与 siyuan-devtools-cli（sdc 别名）
 src/cli.ts                   siyuan-devtools-cli 实现（install --skills）
 src/index.ts                 createSiyuanMcpServer / stdio 启动、日志与退出清理
-src/McpContext.ts            浏览器/桌面端连接、隔离上下文、页面注册表、选中页与任务调度
+src/McpServer.ts             MCP Server 包装：SDK server、懒加载 McpContext、工具处理器注册与 close
+src/BrowserManager.ts        Chrome 启动、Electron 附加/拉起、隔离上下文与连接关闭
+src/McpContext.ts            页面注册表、选中页、页面操作委托与任务队列入口
 src/McpPage.ts               单页状态与操作：console 收集、设备模拟、快照、交互、截图、等待
 src/collectors/PageCollector.ts  页面事件收集器（PageCollector / ConsoleCollector）
 src/McpResponse.ts           MCP 返回结果与错误码归一化
-src/ToolHandler.ts           统一工具执行包装（异常归一化、JSON 序列化）
+src/ToolHandler.ts           单工具处理器：参数校验、并发队列调度、取消信号与结果归一化
 src/PageScripts.ts           在页面里执行的函数（就绪、落定、主题、快照、样式读取、等待文本）
 src/types.ts                 工具参数、页面信息与结果类型
 src/tools/                   工具定义：按领域拆分为 pages / snapshot / input / css / script /

@@ -1,7 +1,7 @@
 /** 工具注册表：聚合各领域工具，并注册到 MCP Server。 */
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer as SdkMcpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { McpContext } from '../McpContext.ts';
-import { runTool } from '../ToolHandler.ts';
+import { ToolHandler } from '../ToolHandler.ts';
 import { consoleTools } from './console.ts';
 import { cssTools } from './css.ts';
 import { emulationTools } from './emulation.ts';
@@ -23,17 +23,30 @@ export const ALL_TOOLS: AnyToolDefinition[] = [
   ...consoleTools,
 ];
 
-export function registerTools(server: McpServer, context: McpContext): void {
-  for (const tool of ALL_TOOLS) {
+export function createToolHandlers(tools: AnyToolDefinition[] = ALL_TOOLS): Map<string, ToolHandler> {
+  return new Map(tools.map((tool) => [tool.name, new ToolHandler(tool)]));
+}
+
+export function registerTools(
+  server: SdkMcpServer,
+  getContext: () => McpContext
+): Map<string, ToolHandler> {
+  const handlers = createToolHandlers();
+  for (const [name, handler] of handlers) {
+    const { tool } = handler;
     server.registerTool(
-      tool.name,
+      name,
       {
         title: tool.title,
         description: tool.description,
         inputSchema: tool.inputSchema,
         annotations: tool.annotations,
       },
-      async (args) => runTool(() => tool.handler(args, context))
+      async (args, extra) => {
+        const signal = (extra as { signal?: AbortSignal } | undefined)?.signal;
+        return handler.handle(args as Record<string, unknown>, getContext(), signal ? { signal } : {});
+      }
     );
   }
+  return handlers;
 }
