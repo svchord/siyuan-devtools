@@ -1,4 +1,4 @@
-/** Desktop client (Electron) discovery, connection config, and process checks. */
+/** 桌面客户端发现、连接配置与进程检查。 */
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:net';
@@ -43,7 +43,7 @@ export interface ElectronEndpointInput {
   port?: string | number | undefined;
 }
 
-/** Resolve a desktop CDP endpoint from explicit CDP URL / port / default probe. */
+/** 解析桌面端 CDP 端点：显式 CDP URL 优先，其次端口，最后默认探测 127.0.0.1:9222。 */
 export function resolveElectronEndpoint(input: ElectronEndpointInput = {}): ElectronEndpoint {
   const explicitUrl = input.cdpUrl?.trim();
   if (explicitUrl) return { url: validateElectronEndpoint(explicitUrl), explicit: true };
@@ -61,15 +61,7 @@ export function resolveElectronEndpoint(input: ElectronEndpointInput = {}): Elec
   return { url: 'http://127.0.0.1:9222', explicit: false };
 }
 
-/** Resolve the Electron CDP endpoint: explicit env first, otherwise probe localhost:9222. */
-export function electronEndpointFromEnv(env: NodeJS.ProcessEnv = process.env): ElectronEndpoint {
-  return resolveElectronEndpoint({
-    cdpUrl: env.SIYUAN_DEVTOOLS_ELECTRON_CDP_URL,
-    port: env.SIYUAN_DEVTOOLS_ELECTRON_PORT,
-  });
-}
-
-/** Candidate desktop executable paths in priority order. */
+/** 按优先级排列的桌面端可执行文件候选路径。 */
 export function electronExecutableCandidates(
   platform: NodeJS.Platform,
   env: NodeJS.ProcessEnv = process.env,
@@ -110,7 +102,7 @@ export interface ResolveExecutableOptions {
   executablePath?: string | undefined;
 }
 
-/** Find a launchable desktop executable; fail loudly if an explicit path is invalid. */
+/** 查找可启动的桌面端可执行文件；显式路径无效时明确报错。 */
 export function resolveElectronExecutable(options: ResolveExecutableOptions = {}): string {
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
@@ -135,8 +127,8 @@ export interface DefaultWorkspaceOptions {
 }
 
 /**
- * Find the most recent existing workspace recorded by SiYuan in `~/.config/siyuan/workspace.json`.
- * Missing entries (such as deleted temporary workspaces) are skipped.
+ * 读取 SiYuan 在 `~/.config/siyuan/workspace.json` 中记录的最后存在的工作空间。
+ * 已删除或不可访问的条目会被跳过。
  */
 export function findLastSiyuanWorkspace(options: DefaultWorkspaceOptions = {}): string | undefined {
   const env = options.env ?? process.env;
@@ -171,8 +163,8 @@ export interface ElectronLaunchArgsOptions {
 }
 
 /**
- * Build Electron launch arguments. Without an explicit workspace/env override,
- * reuse the last existing workspace recorded by SiYuan so themes and plugins stay intact.
+ * 构造 Electron 启动参数。未显式指定工作空间或环境变量时，
+ * 复用思源上次记录且仍存在的工作空间，保留主题与个人插件配置。
  */
 export function buildElectronLaunchArgs(options: ElectronLaunchArgsOptions = {}): string[] {
   const env = options.env ?? process.env;
@@ -193,7 +185,7 @@ export function buildElectronLaunchArgs(options: ElectronLaunchArgsOptions = {})
   return args;
 }
 
-/** Pick an unused local port for the SiYuan kernel. */
+/** 为思源内核分配一个未占用的本地端口。 */
 export function findFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = createServer();
@@ -211,7 +203,7 @@ export function findFreePort(): Promise<number> {
   });
 }
 
-/** Best-effort check whether a SiYuan desktop process is already running. */
+/** 尽力检查是否有思源桌面端进程在运行。 */
 export function findRunningSiyuanProcess(platform: NodeJS.Platform = process.platform): boolean {
   try {
     if (platform === 'win32') {

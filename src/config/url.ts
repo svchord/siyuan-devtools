@@ -1,4 +1,4 @@
-/** 前端 URL：显式 url 优先，否则 SIYUAN_PORT/6806 拼标准入口。 */
+/** 前端 URL：显式 url 优先，否则按端口（默认 6806）拼标准入口。 */
 import { UserError } from '../utils/errors.ts';
 
 export type Frontend = 'app' | 'desktop' | 'mobile';
@@ -28,8 +28,8 @@ export interface FrontendUrlOptions extends UrlOptions {
 }
 
 /**
- * 校验并归一化 URL：只允许 http/https；禁止内嵌凭据；HTTP 只允许 loopback
- * （可用 --allow-insecure 或 SIYUAN_DEVTOOLS_ALLOW_INSECURE=1 放开）。
+ * 校验并归一化 URL：只允许 http/https；禁止内嵌凭据；HTTP 默认只允许 loopback。
+ * 是否放行非 loopback HTTP 由上层配置（--allow-insecure / SIYUAN_DEVTOOLS_ALLOW_INSECURE=1）决定。
  */
 export function validateUrl(raw: string, options: UrlOptions = {}): string {
   let parsed: URL;
@@ -44,8 +44,7 @@ export function validateUrl(raw: string, options: UrlOptions = {}): string {
   if (parsed.username || parsed.password) {
     throw new UserError('URL 不能包含用户名或密码', 'INVALID_URL');
   }
-  const allowInsecure =
-    options.allowInsecure ?? process.env.SIYUAN_DEVTOOLS_ALLOW_INSECURE === '1';
+  const allowInsecure = options.allowInsecure === true;
   if (parsed.protocol === 'http:' && !isLoopbackHost(parsed.hostname) && !allowInsecure) {
     throw new UserError(
       `非 loopback 地址必须用 https：${raw}（确需明文 HTTP 时设 --allow-insecure 或 SIYUAN_DEVTOOLS_ALLOW_INSECURE=1）`,
@@ -55,15 +54,14 @@ export function validateUrl(raw: string, options: UrlOptions = {}): string {
   return parsed.toString();
 }
 
-/** 标准入口 URL；显式 URL 优先，否则按 port（或 SIYUAN_PORT/6806）拼。 */
+/** 标准入口 URL；显式 URL 优先，否则按指定 port（缺省 6806）拼。 */
 export function frontendUrl(
   frontend: Frontend,
   explicitUrl: string | null = null,
   options: FrontendUrlOptions = {}
 ): string {
   if (explicitUrl) return validateUrl(explicitUrl, options);
-  const rawPort =
-    options.port === undefined ? process.env.SIYUAN_PORT : String(options.port);
+  const rawPort = options.port === undefined ? undefined : String(options.port);
   return `http://127.0.0.1:${parsePort(rawPort)}/stage/build/${frontend}/`;
 }
 

@@ -33,7 +33,7 @@ describe('ServerConfig', () => {
     expect(config.configPath).toBeNull();
   });
 
-  it('环境变量生效，保留旧配置入口', () => {
+  it('环境变量作为默认值生效', () => {
     const config = ServerConfig.create({
       env: {
         SIYUAN_DEVTOOLS_TARGET: 'browser',

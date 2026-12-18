@@ -18,6 +18,7 @@ import {
 } from './config/electron.ts';
 import { ServerConfig } from './config/ServerConfig.ts';
 import { frontendUrl, frontendUrlFromAppUrl, isSiyuanAppUrl, type Frontend } from './config/url.ts';
+import { DESKTOP_VIEWPORT } from './config/viewport.ts';
 import { EnvironmentError, describeError } from './utils/errors.ts';
 
 export type ElectronConnection =
@@ -105,7 +106,7 @@ export class BrowserManager {
     const existing = this.contexts.get(key);
     if (existing) return { context: existing, key };
     const browser = await this.ensureBrowser();
-    const context = await browser.newContext({ viewport: { width: 1600, height: 1000 }, locale: 'zh-CN' });
+    const context = await browser.newContext({ viewport: DESKTOP_VIEWPORT, locale: 'zh-CN' });
     this.contexts.set(key, context);
     return { context, key };
   }

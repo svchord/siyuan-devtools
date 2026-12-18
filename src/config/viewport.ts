@@ -22,6 +22,10 @@ export function viewportFor(frontend: Frontend): Viewport {
   return frontend === 'mobile' ? { ...MOBILE_VIEWPORT } : { ...DESKTOP_VIEWPORT };
 }
 
+function isValidDimension(value: number): boolean {
+  return Number.isSafeInteger(value) && value > 0 && value <= MAX_DIMENSION;
+}
+
 /** 解析 `宽x高`。 */
 export function parseViewport(raw: string): Viewport {
   const text = raw.trim();
@@ -29,8 +33,7 @@ export function parseViewport(raw: string): Viewport {
   if (!match) throw new UserError(`viewport 格式应为 宽x高，如 390x844：${raw}`, 'INVALID_VIEWPORT');
   const width = Number(match[1]);
   const height = Number(match[2]);
-  const valid = (value: number): boolean => Number.isSafeInteger(value) && value > 0 && value <= MAX_DIMENSION;
-  if (!valid(width) || !valid(height)) {
+  if (!isValidDimension(width) || !isValidDimension(height)) {
     throw new UserError(`viewport 宽高必须是 1–${MAX_DIMENSION} 的正整数，如 390x844：${raw}`, 'INVALID_VIEWPORT');
   }
   return { width, height };
@@ -38,8 +41,7 @@ export function parseViewport(raw: string): Viewport {
 
 /** 把宽高对象校验成 Viewport。 */
 export function validateViewport(width: number, height: number): Viewport {
-  const valid = (value: number): boolean => Number.isSafeInteger(value) && value > 0 && value <= MAX_DIMENSION;
-  if (!valid(width) || !valid(height)) {
+  if (!isValidDimension(width) || !isValidDimension(height)) {
     throw new UserError(`viewport 宽高必须是 1–${MAX_DIMENSION} 的正整数：${width}x${height}`, 'INVALID_VIEWPORT');
   }
   return { width, height };

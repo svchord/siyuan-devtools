@@ -5,11 +5,11 @@ import { join, posix, win32 } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   buildElectronLaunchArgs,
-  electronEndpointFromEnv,
   electronExecutableCandidates,
   findFreePort,
   findLastSiyuanWorkspace,
   findRunningSiyuanProcess,
+  resolveElectronEndpoint,
   resolveElectronExecutable,
 } from '../src/config/electron.ts';
 
@@ -22,13 +22,13 @@ function errorCode(fn: () => unknown): string | undefined {
   return undefined;
 }
 
-describe('electronEndpointFromEnv', () => {
+describe('resolveElectronEndpoint', () => {
   it('未配置时探测默认 127.0.0.1:9222，且非显式', () => {
-    expect(electronEndpointFromEnv({})).toEqual({ url: 'http://127.0.0.1:9222', explicit: false });
+    expect(resolveElectronEndpoint({})).toEqual({ url: 'http://127.0.0.1:9222', explicit: false });
   });
 
   it('配置端口时变成显式地址', () => {
-    expect(electronEndpointFromEnv({ SIYUAN_DEVTOOLS_ELECTRON_PORT: '9333' })).toEqual({
+    expect(resolveElectronEndpoint({ port: '9333' })).toEqual({
       url: 'http://127.0.0.1:9333',
       explicit: true,
     });
@@ -36,22 +36,22 @@ describe('electronEndpointFromEnv', () => {
 
   it('CDP URL 优先于端口，并去掉末尾斜杠', () => {
     expect(
-      electronEndpointFromEnv({
-        SIYUAN_DEVTOOLS_ELECTRON_CDP_URL: 'http://localhost:9223/',
-        SIYUAN_DEVTOOLS_ELECTRON_PORT: '9333',
+      resolveElectronEndpoint({
+        cdpUrl: 'http://localhost:9223/',
+        port: '9333',
       })
     ).toEqual({ url: 'http://localhost:9223', explicit: true });
   });
 
   it('拒绝非法端口与不合法地址', () => {
     for (const port of ['0', '70000', 'abc']) {
-      expect(errorCode(() => electronEndpointFromEnv({ SIYUAN_DEVTOOLS_ELECTRON_PORT: port }))).toBe('ELECTRON_INVALID_ENDPOINT');
+      expect(errorCode(() => resolveElectronEndpoint({ port }))).toBe('ELECTRON_INVALID_ENDPOINT');
     }
-    expect(errorCode(() => electronEndpointFromEnv({ SIYUAN_DEVTOOLS_ELECTRON_CDP_URL: 'not a url' }))).toBe('ELECTRON_INVALID_ENDPOINT');
-    expect(errorCode(() => electronEndpointFromEnv({ SIYUAN_DEVTOOLS_ELECTRON_CDP_URL: 'ftp://127.0.0.1:9222' }))).toBe('ELECTRON_INVALID_ENDPOINT');
-    expect(errorCode(() => electronEndpointFromEnv({ SIYUAN_DEVTOOLS_ELECTRON_CDP_URL: 'http://user:pass@127.0.0.1:9222' }))).toBe('ELECTRON_INVALID_ENDPOINT');
-    expect(errorCode(() => electronEndpointFromEnv({ SIYUAN_DEVTOOLS_ELECTRON_CDP_URL: 'http://192.168.1.5:9222' }))).toBe('ELECTRON_INVALID_ENDPOINT');
-    expect(errorCode(() => electronEndpointFromEnv({ SIYUAN_DEVTOOLS_ELECTRON_CDP_URL: 'https://example.test:9222' }))).toBe('ELECTRON_INVALID_ENDPOINT');
+    expect(errorCode(() => resolveElectronEndpoint({ cdpUrl: 'not a url' }))).toBe('ELECTRON_INVALID_ENDPOINT');
+    expect(errorCode(() => resolveElectronEndpoint({ cdpUrl: 'ftp://127.0.0.1:9222' }))).toBe('ELECTRON_INVALID_ENDPOINT');
+    expect(errorCode(() => resolveElectronEndpoint({ cdpUrl: 'http://user:pass@127.0.0.1:9222' }))).toBe('ELECTRON_INVALID_ENDPOINT');
+    expect(errorCode(() => resolveElectronEndpoint({ cdpUrl: 'http://192.168.1.5:9222' }))).toBe('ELECTRON_INVALID_ENDPOINT');
+    expect(errorCode(() => resolveElectronEndpoint({ cdpUrl: 'https://example.test:9222' }))).toBe('ELECTRON_INVALID_ENDPOINT');
   });
 });
 

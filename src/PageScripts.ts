@@ -365,9 +365,6 @@ export function takeSnapshot(options: SnapshotOptions): SnapshotResult {
   };
 
   walk(root, true);
-  if (count >= maxElements && root.querySelectorAll('*').length > 0) {
-    // 达到上限时保持 truncated 标记为 true；是否真的截断由后续遍历触发。
-  }
   return { text: lines.join('\n'), count, truncated, error: null };
 }
 

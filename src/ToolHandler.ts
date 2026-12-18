@@ -16,17 +16,6 @@ function formatValidationError(toolName: string, error: z.ZodError): string {
   return `Input validation error: Invalid arguments for tool ${toolName}: ${details}`;
 }
 
-/** 工具 handler 可以是 MCP 原始结果（例如截图）或普通 JSON 数据。 */
-export async function runTool(fn: () => Promise<CallToolResult | unknown>): Promise<CallToolResult> {
-  try {
-    const value = await fn();
-    if (isCallToolResult(value)) return value;
-    return jsonResult(value);
-  } catch (cause) {
-    return toolError(cause);
-  }
-}
-
 export class ToolHandler {
   readonly tool: AnyToolDefinition;
   readonly #schema: z.ZodObject<z.ZodRawShape>;

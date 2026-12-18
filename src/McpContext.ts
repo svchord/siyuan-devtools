@@ -218,82 +218,82 @@ export class McpContext {
 
   async newPage(args: NewPageArgs): Promise<PageInfo> {
     const choice = resolveTargetChoice({
-        target: args.target,
-        frontend: args.frontend,
-        defaultTarget: this.config.target,
-      });
-      const { target, frontend } = choice;
-      const parsedViewport = args.viewport ? parseViewport(args.viewport) : undefined;
-      const deviceName = deviceNameFor(frontend, args.device ?? null);
-      const profile = deviceName ? deviceProfile(deviceName) : null;
-      const explicitUrl = args.url
-        ? validateUrl(args.url, { allowInsecure: this.config.allowInsecure })
-        : null;
-      const timeout = args.timeout ?? READY_TIMEOUT_MS;
+      target: args.target,
+      frontend: args.frontend,
+      defaultTarget: this.config.target,
+    });
+    const { target, frontend } = choice;
+    const parsedViewport = args.viewport ? parseViewport(args.viewport) : undefined;
+    const deviceName = deviceNameFor(frontend, args.device ?? null);
+    const profile = deviceName ? deviceProfile(deviceName) : null;
+    const explicitUrl = args.url
+      ? validateUrl(args.url, { allowInsecure: this.config.allowInsecure })
+      : null;
+    const timeout = args.timeout ?? READY_TIMEOUT_MS;
 
-      if (target === 'electron') {
-        if (frontend !== 'app') {
-          throw new UserError('target=electron 只支持 app 前端；desktop/mobile 请用 target=browser', 'INVALID_ARGUMENT');
-        }
-        if (explicitUrl) {
-          throw new UserError('target=electron 不支持 url；桌面客户端入口由自身决定，需要自定义 URL 请用 target:"browser"', 'INVALID_ARGUMENT');
-        }
-        if (args.device) {
-          throw new UserError('target=electron 不支持 device 模拟；移动端/设备模拟请用 target:"browser"', 'INVALID_ARGUMENT');
-        }
-        if (args.isolatedContext) {
-          throw new UserError('target=electron 不支持 isolatedContext；请用 target:"browser"', 'INVALID_ARGUMENT');
-        }
-        return this.newElectronPage(args, timeout, parsedViewport);
+    if (target === 'electron') {
+      if (frontend !== 'app') {
+        throw new UserError('target=electron 只支持 app 前端；desktop/mobile 请用 target=browser', 'INVALID_ARGUMENT');
       }
+      if (explicitUrl) {
+        throw new UserError('target=electron 不支持 url；桌面客户端入口由自身决定，需要自定义 URL 请用 target:"browser"', 'INVALID_ARGUMENT');
+      }
+      if (args.device) {
+        throw new UserError('target=electron 不支持 device 模拟；移动端/设备模拟请用 target:"browser"', 'INVALID_ARGUMENT');
+      }
+      if (args.isolatedContext) {
+        throw new UserError('target=electron 不支持 isolatedContext；请用 target:"browser"', 'INVALID_ARGUMENT');
+      }
+      return this.newElectronPage(args, timeout, parsedViewport);
+    }
 
-      const pageExplicitUrl = explicitUrl ?? this.config.url;
-      if (args.workspace && pageExplicitUrl) {
-        throw new UserError('workspace 只用于自动拉起桌面客户端，不能与 url 同时使用', 'INVALID_ARGUMENT');
-      }
-      const viewport = parsedViewport ?? this.config.viewport ?? viewportFor(frontend);
-      const url = await this.browserManager.resolveBrowserUrl(
-        frontend,
-        pageExplicitUrl,
-        args.workspace ?? this.config.workspace ?? undefined,
-        timeout
-      );
-      const { context, key } = await this.browserManager.getContext(args.isolatedContext ?? null);
-      const page = await context.newPage();
-      const id = this.nextPageId;
-      this.nextPageId += 1;
-      const entry = new McpPage({
-        id,
-        page,
-        context,
-        contextKey: key,
-        target: 'browser',
-        electronMode: null,
-        frontend,
-        viewport,
-        device: deviceName,
-        deviceProfile: profile,
-        theme: args.theme ?? null,
-        density: args.density ?? null,
-        allowInsecure: this.config.allowInsecure,
-      });
-      const previousSelected = this.selectedPageId;
-      this.pages.set(id, entry);
-      this.selectedPageId = id;
-      try {
-        await entry.initializeBrowser();
-        await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
-        await entry.maybeWaitForReady(timeout);
-        await entry.applyInitialAppearance(args.theme ?? null, args.density ?? null);
-      } catch (cause) {
-        this.pages.delete(id);
-        if (this.selectedPageId === id) this.selectedPageId = previousSelected;
-        await entry.dispose();
-        await page.close().catch(() => undefined);
-        if (cause instanceof UserError) throw cause;
-        throw new UserError(`打开页面失败：${describeError(cause)}`, 'NAVIGATION_ERROR');
-      }
-      return entry.info(this.selectedPageId === entry.id);
+    const pageExplicitUrl = explicitUrl ?? this.config.url;
+    if (args.workspace && pageExplicitUrl) {
+      throw new UserError('workspace 只用于自动拉起桌面客户端，不能与 url 同时使用', 'INVALID_ARGUMENT');
+    }
+    const viewport = parsedViewport ?? this.config.viewport ?? viewportFor(frontend);
+    const url = await this.browserManager.resolveBrowserUrl(
+      frontend,
+      pageExplicitUrl,
+      args.workspace ?? this.config.workspace ?? undefined,
+      timeout
+    );
+    const { context, key } = await this.browserManager.getContext(args.isolatedContext ?? null);
+    const page = await context.newPage();
+    const id = this.nextPageId;
+    this.nextPageId += 1;
+    const entry = new McpPage({
+      id,
+      page,
+      context,
+      contextKey: key,
+      target: 'browser',
+      electronMode: null,
+      frontend,
+      viewport,
+      device: deviceName,
+      deviceProfile: profile,
+      theme: args.theme ?? null,
+      density: args.density ?? null,
+      allowInsecure: this.config.allowInsecure,
+    });
+    const previousSelected = this.selectedPageId;
+    this.pages.set(id, entry);
+    this.selectedPageId = id;
+    try {
+      await entry.initializeBrowser();
+      await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+      await entry.maybeWaitForReady(timeout);
+      await entry.applyInitialAppearance(args.theme ?? null, args.density ?? null);
+    } catch (cause) {
+      this.pages.delete(id);
+      if (this.selectedPageId === id) this.selectedPageId = previousSelected;
+      await entry.dispose();
+      await page.close().catch(() => undefined);
+      if (cause instanceof UserError) throw cause;
+      throw new UserError(`打开页面失败：${describeError(cause)}`, 'NAVIGATION_ERROR');
+    }
+    return entry.info(this.selectedPageId === entry.id);
   }
 
   async selectPage(pageId: number, bringToFront = false): Promise<PageInfo> {

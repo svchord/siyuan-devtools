@@ -27,8 +27,6 @@ export interface ToolDefinition<Shape extends ZodRawShape = ZodRawShape> {
   inputSchema: Shape;
   annotations: ToolAnnotations;
   concurrency: ToolConcurrency;
-  blockedByDialog: boolean;
-  category?: string;
   handler: (args: z.infer<z.ZodObject<Shape>>, context: McpContext, options?: ToolCallOptions) => Promise<unknown>;
 }
 
@@ -39,18 +37,15 @@ export type AnyToolDefinition = {
   inputSchema: ZodRawShape;
   annotations: ToolAnnotations;
   concurrency: ToolConcurrency;
-  blockedByDialog: boolean;
-  category?: string;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   handler: (args: any, context: McpContext, options?: ToolCallOptions) => Promise<unknown>;
 };
 
 type InputToolDefinition<Shape extends ZodRawShape> = Omit<
   ToolDefinition<Shape>,
-  'inputSchema' | 'concurrency' | 'blockedByDialog'
+  'inputSchema' | 'concurrency'
 > & {
   concurrency?: ToolConcurrency;
-  blockedByDialog?: boolean;
 };
 
 /** 先传 inputSchema，返回的工厂函数让 handler 的 args 获得精确推断。 */
@@ -59,7 +54,6 @@ export function defineTool<Shape extends ZodRawShape>(inputSchema: Shape) {
     ...definition,
     inputSchema,
     concurrency: definition.concurrency ?? ('pageId' in inputSchema ? 'page' : 'exclusive'),
-    blockedByDialog: definition.blockedByDialog ?? false,
   });
 }
 

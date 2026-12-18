@@ -21,9 +21,8 @@ export interface DeviceProfile {
 
 /** 设备名（大小写不敏感）→ 标准名；找不到返回 null。 */
 export function resolveDeviceName(name: string): string | null {
-  const exact = Object.keys(devices).find((item) => item === name);
-  if (exact) return exact;
   const lower = name.trim().toLowerCase();
+  if (!lower) return null;
   return Object.keys(devices).find((item) => item.toLowerCase() === lower) ?? null;
 }
 

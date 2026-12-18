@@ -69,10 +69,6 @@ export class ServerConfig {
     this.configPath = values.configPath;
   }
 
-  static fromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfig {
-    return ServerConfig.create({ env });
-  }
-
   static create(input: ServerConfigCreateOptions = {}): ServerConfig {
     const cli = input.cliArgs ?? {};
     const file = input.fileArgs ?? {};

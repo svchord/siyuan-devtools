@@ -103,7 +103,7 @@ node dist/bin/siyuan-devtools-mcp.js
 
 electron 两种模式的生命周期：
 
-- **launch**：没有已有客户端时由 MCP 启动；默认从 `~/.config/siyuan/workspace.json` 取最后一个仍存在的工作空间并传 `--workspace`，同时传 `--port`。显式 `workspace` 或环境变量优先。关闭 MCP 或 `close` 时关闭本次启动的桌面端，不删除工作空间。
+- **launch**：没有已有客户端时由 MCP 启动；默认从 `~/.config/siyuan/workspace.json` 取最后一个仍存在的工作空间并传 `--workspace`，同时传 `--port`。显式 `workspace` 或环境变量优先。关闭 MCP 或执行 `sdc stop` 时关闭本次启动的桌面端，不删除工作空间。
 - **attach**：连接已开启远程调试端口的客户端；`close_page` 只解除跟踪、不关闭窗口，MCP 断开时也不会关闭用户客户端。
 
 browser 模式默认以有头 Chrome 打开思源前端；页面通过常驻 CDP 会话做视口/设备模拟与截图，`take_screenshot` 不会重置移动端模拟，并开启 CDP focus emulation，使页面在后台或失焦时仍按聚焦状态运行 rAF/动画。页面由 MCP server 进程持有，MCP 断开时关闭；若过程中自动拉起过桌面客户端，也会一并关闭。
@@ -128,7 +128,7 @@ sdc stop                                                            # 停止 dae
 - **工具命令**：命令名与 MCP 工具名一致（`list_pages`、`new_page`、`take_snapshot`、`click` 等），参数由工具 zod schema 自动生成 flag，如 `--pageId`、`--fullPage`、`--includeSnapshot`（kebab-case 写法如 `--page-id` 同样可用）。数组参数用 `--text a b`；对象参数（`drag` 的 `from`/`to`）接收 JSON 对象字符串；以 `-` 开头的文本值会被保护为普通值，也可写成 `--value=--text`。
 - **输出控制**：所有工具命令支持 `--output-format md|json`（默认 `md`）与 `--rpc-timeout 90s|5m|1h`（默认 `180s`）。截图等 image content 在 CLI 中写入临时文件并输出路径；工具失败时退出码为 1。
 - **生命周期**：`sdc start` 先用同一配置解析器校验参数/配置文件，再停止同会话旧 daemon 并启动新进程；直接调用工具时若 daemon 未运行，会以默认配置/环境变量自动启动。`sdc stop` 通过 socket 请求停止，超时后回退终止进程并清理 PID/socket；daemon 进程退出时会关闭 McpServer 持有的页面与浏览器/桌面端。
-- 运行时文件位于用户运行时目录（Linux/macOS 为 `$XDG_RUNTIME_DIR` 或 `/tmp` 下的 `siyuan-devtools-mcp-<uid>-<session>`，Windows 为 `%TEMP%\\siyuan-devtools-mcp-<session>`）；stdout 仅用于 CLI 输出，daemon 诊断日志写入 `start --log-file` 指定的文件。
+- 运行时文件位于用户运行时目录（Linux/macOS 为 `$XDG_RUNTIME_DIR` 或 `/tmp` 下的 `siyuan-devtools-mcp-<uid>`，Windows 为 `%TEMP%\siyuan-devtools-mcp`；指定 session 时目录追加 `-<session>`，Windows named pipe 还包含用户名）；stdout 仅用于 CLI 输出，daemon 诊断日志写入 `start --log-file` 指定的文件。
 
 ## Skill 安装
 

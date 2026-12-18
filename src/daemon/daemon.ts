@@ -194,7 +194,8 @@ function startSocketServer(): Promise<void> {
       });
       socket.on('close', () => {
         sockets.delete(socket);
-        if (!handled) controller.abort(new Error('Daemon client disconnected'));
+        // 客户端断开（包括 CLI 超时主动销毁连接）时，中止仍在执行的工具调用。
+        controller.abort(new Error('Daemon client disconnected'));
       });
     });
     server = socketServer;
@@ -223,7 +224,6 @@ async function main(): Promise<void> {
   await setupMcpServer();
   await startSocketServer();
   log('MCP server ready');
-  // 启动期间注册的 SIGINT/SIGTERM 在 PID 文件写入前也可能触发，cleanup 会清理已存在文件。
 }
 
 void main().catch((error: unknown) => {

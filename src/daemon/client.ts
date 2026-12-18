@@ -117,8 +117,7 @@ export async function startDaemon(mcpArgs: string[] = [], sessionId = ''): Promi
     fs.unlinkSync(pidFilePath);
   }
 
-  const scriptPath = process.env.SIYUAN_DEVTOOLS_DAEMON_SCRIPT || DAEMON_SCRIPT_PATH;
-  const child = spawn(process.execPath, [scriptPath, ...mcpArgs], {
+  const child = spawn(process.execPath, [DAEMON_SCRIPT_PATH, ...mcpArgs], {
     detached: true,
     stdio: 'ignore',
     env: { ...process.env, [DAEMON_SESSION_ID_ENV_VAR]: sessionId },
@@ -130,7 +129,7 @@ export async function startDaemon(mcpArgs: string[] = [], sessionId = ''): Promi
   let startupError: Error | undefined;
   const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
     startupError = new Error(
-      `Daemon 在就绪前退出（${signal ? `signal ${signal}` : `exit code ${code}`}，脚本 ${scriptPath}）`
+      `Daemon 在就绪前退出（${signal ? `signal ${signal}` : `exit code ${code}`}，脚本 ${DAEMON_SCRIPT_PATH}）`
     );
   };
   child.once('exit', onExit);

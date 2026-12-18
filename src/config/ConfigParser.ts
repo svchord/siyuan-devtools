@@ -1,8 +1,8 @@
 /** 配置解析：命令行参数、JSON 配置文件与环境变量分层合并。 */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import yargs, { type Argv, type Options } from 'yargs';
-import { CLI_EXAMPLES, mcpOptions, withoutDefaults, type CliArguments } from './mcp-options.ts';
+import yargs, { type Argv } from 'yargs';
+import { CLI_EXAMPLES, mcpOptions, type CliArguments } from './mcp-options.ts';
 import { ServerConfig } from './ServerConfig.ts';
 
 export interface ConfigParserOptions {
@@ -11,47 +11,27 @@ export interface ConfigParserOptions {
   exitProcess?: boolean;
 }
 
-const BOOLEAN_KEYS = new Set<string>(['headless', 'allowInsecure']);
-const NUMBER_KEYS = new Set<string>(['port', 'electronPort']);
-const STRING_KEYS = new Set<string>([
-  'target',
-  'url',
-  'viewport',
-  'workspace',
-  'electronPath',
-  'electronCdpUrl',
-  'browserChannel',
-  'logFile',
-  'config',
-]);
-
 function invalidConfig(message: string): Error {
   return new Error(`Invalid JSON config file: ${message}`);
 }
 
 function validateConfigFileObject(data: Record<string, unknown>): Partial<CliArguments> {
-  const allowed = new Set(Object.keys(mcpOptions).filter((key) => key !== 'config'));
   for (const [key, value] of Object.entries(data)) {
-    if (!allowed.has(key)) throw invalidConfig(`Unknown option "${key}"`);
+    if (key === 'config' || !(key in mcpOptions)) throw invalidConfig(`Unknown option "${key}"`);
     if (value === undefined) continue;
-    if (BOOLEAN_KEYS.has(key)) {
-      if (typeof value !== 'boolean') throw invalidConfig(`Option "${key}" must be a boolean`);
-      continue;
+    const option = mcpOptions[key]!;
+    if (option.type === 'boolean' && typeof value !== 'boolean') {
+      throw invalidConfig(`Option "${key}" must be a boolean`);
     }
-    if (NUMBER_KEYS.has(key)) {
-      if (typeof value !== 'number' || !Number.isFinite(value)) {
-        throw invalidConfig(`Option "${key}" must be a number`);
-      }
-      continue;
+    if (option.type === 'number' && (typeof value !== 'number' || !Number.isFinite(value))) {
+      throw invalidConfig(`Option "${key}" must be a number`);
     }
-    if (STRING_KEYS.has(key)) {
+    if (option.type !== 'boolean' && option.type !== 'number') {
       if (typeof value !== 'string') throw invalidConfig(`Option "${key}" must be a string`);
-      if (key === 'target' && value !== 'electron' && value !== 'browser') {
-        throw invalidConfig('Option "target" must be "electron" or "browser"');
+      if (option.choices && !(option.choices as readonly unknown[]).includes(value)) {
+        throw invalidConfig(`Option "${key}" must be one of: ${option.choices.join(', ')}`);
       }
-      continue;
     }
-    throw invalidConfig(`Unknown option "${key}"`);
   }
   return data as Partial<CliArguments>;
 }
@@ -70,11 +50,11 @@ export class ConfigParser {
     this.exitProcess = options.exitProcess ?? true;
   }
 
-  buildCliParser(options: Record<string, Options> = mcpOptions): Argv {
+  buildCliParser(): Argv {
     return yargs(this.argv)
       .scriptName('siyuan-devtools')
       .parserConfiguration({ 'strip-aliased': true, 'strip-dashed': true })
-      .options(options)
+      .options(mcpOptions)
       .example(CLI_EXAMPLES)
       .showHelpOnFail(false, 'Specify --help for available options')
       .wrap(120)
@@ -84,7 +64,7 @@ export class ConfigParser {
   }
 
   parseCliArgs(): Partial<CliArguments> {
-    const parsed = this.buildCliParser(withoutDefaults(mcpOptions)).parseSync() as Record<string, unknown>;
+    const parsed = this.buildCliParser().parseSync() as Record<string, unknown>;
     delete parsed._;
     delete parsed.$0;
     return parsed as Partial<CliArguments>;

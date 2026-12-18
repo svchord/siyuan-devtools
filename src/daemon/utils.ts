@@ -7,7 +7,6 @@ import process from 'node:process';
 import type { Options } from 'yargs';
 
 export const APP_NAME = 'siyuan-devtools-mcp';
-export const DAEMON_CLIENT_NAME = 'siyuan-devtools-cli-daemon';
 export const SESSION_ID_ENV_VAR = 'SIYUAN_DEVTOOLS_SESSION_ID';
 export const DAEMON_SESSION_ID_ENV_VAR = 'SIYUAN_DEVTOOLS_DAEMON_SESSION_ID';
 export const DAEMON_SCRIPT_PATH = path.join(import.meta.dirname, 'daemon.js');

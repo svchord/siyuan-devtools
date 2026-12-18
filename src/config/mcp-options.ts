@@ -84,14 +84,3 @@ export const CLI_EXAMPLES: Array<[string, string]> = [
   ['$0 --log-file ./siyuan-devtools.log', '将诊断日志写入文件'],
   ['$0 --config ./siyuan-devtools.json', '从 JSON 配置文件读取参数'],
 ];
-
-/** 去掉默认值，解析 CLI 时只返回用户显式传入的字段。 */
-export function withoutDefaults(options: Record<string, Options>): Record<string, Options> {
-  const result: Record<string, Options> = {};
-  for (const [key, option] of Object.entries(options)) {
-    const copy = { ...option };
-    delete copy.default;
-    result[key] = copy;
-  }
-  return result;
-}

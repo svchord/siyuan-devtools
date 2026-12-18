@@ -5,12 +5,12 @@
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import type { BrowserContext, CDPSession, ElementHandle, Locator, Page } from 'playwright-core';
+import type { BrowserContext, CDPSession, ElementHandle, JSHandle, Locator, Page } from 'playwright-core';
 import { ConsoleCollector } from './collectors/PageCollector.ts';
 import type { DeviceProfile } from './config/device.ts';
 import type { TargetKind } from './config/target.ts';
 import { isSiyuanFrontendUrl, validateUrl, type Frontend } from './config/url.ts';
-import { parseViewport, viewportFor, type Viewport } from './config/viewport.ts';
+import { parseViewport, type Viewport } from './config/viewport.ts';
 import {
   applyDensity,
   applyTheme,
@@ -73,7 +73,9 @@ function parseAppearanceTheme(value: string | null): ThemeMode | null {
 }
 
 function parseAppearanceDensity(value: string | null): Density | null {
-  return value === 'compact' ? 'compact' : value === null ? 'default' : null;
+  if (value === 'compact') return 'compact';
+  if (value === 'default' || value === null) return 'default';
+  return null;
 }
 
 function targetLabel(target: Target): string {
@@ -138,7 +140,7 @@ export class McpPage {
     this.consoleCollector = new ConsoleCollector(options.page);
   }
 
-  /** 初始化 browser 页面的 CDP 设备模拟，并模拟页面聚焦以保持 rAF/动画正常运行。 */
+  /** 初始化 browser 页面的 CDP 设备模拟（并在会话中开启 focus emulation 以稳定动画/rAF）。 */
   async initializeBrowser(): Promise<void> {
     await this.applyDeviceMetrics(this.viewport);
   }
@@ -247,9 +249,9 @@ export class McpPage {
       const height = Math.round(appearance.viewport.height);
       if (width > 0 && height > 0) return { width, height };
     } catch {
-      // fall through to desktop preset
+      // 页面已不可用或读取失败时沿用当前记录的视口。
     }
-    return { ...viewportFor('desktop') };
+    return { ...this.viewport };
   }
 
   async settle(): Promise<void> {
@@ -672,14 +674,16 @@ export class McpPage {
     if (!args.text.length) throw new UserError('wait_for 需要至少一个 text', 'INVALID_ARGUMENT');
     const visible = args.visible === true;
     const timeout = args.timeout ?? 10_000;
+    let handle: JSHandle | null = null;
     try {
-      const handle = await this.page.waitForFunction(textPresent, { texts: args.text, visible }, { timeout, polling: 100 });
+      handle = await this.page.waitForFunction(textPresent, { texts: args.text, visible }, { timeout, polling: 100 });
       const value = (await handle.jsonValue()) as { matched: string | null };
-      await handle.dispose().catch(() => undefined);
       await this.page.evaluate(settle);
       return { ok: true, matched: value.matched ?? args.text[0] ?? null, text: args.text, visible };
     } catch {
       throw new UserError(`等待文本超时（${timeout}ms）：${args.text.join(' / ')}`, 'WAIT_TIMEOUT');
+    } finally {
+      await handle?.dispose().catch(() => undefined);
     }
   }
 
