@@ -1,8 +1,20 @@
-/** 公共类型：工具参数、页面信息与结果结构。 */
+/**
+ * 公共类型：工具参数类型一律从 zod schema 推导（单一真相），这里只做转出，
+ * 并保留非参数的跨域结构（PageInfo / ConsoleMessage / ScreenshotResult 等）。
+ */
 import type { TargetKind } from './config/target.ts';
 import type { Frontend } from './config/url.ts';
 import type { Viewport } from './config/viewport.ts';
-import type { Density, Pseudo, ThemeMode } from './PageScripts.ts';
+import type { Density, ThemeMode } from './PageScripts.ts';
+
+export type { NewPageArgs, NavigateArgs, WaitForArgs } from './tools/pages.ts';
+export type { ClickArgs, HoverArgs, FillArgs, PressKeyArgs, DragArgs } from './tools/input.ts';
+export type { CssStylesArgs } from './tools/css.ts';
+export type { EvaluateScriptArgs } from './tools/script.ts';
+export type { ScreenshotArgs } from './tools/screenshot.ts';
+export type { EmulateArgs } from './tools/emulation.ts';
+export type { ConsoleArgs } from './tools/console.ts';
+export type { SnapshotArgs } from './tools/snapshot.ts';
 
 export interface Target {
   uid?: string | undefined;
@@ -18,6 +30,14 @@ export interface ConsoleMessage {
 
 export type ElectronMode = 'launch' | 'attach';
 
+export interface EmulationOverrides {
+  viewport: Viewport | null;
+  theme: ThemeMode | null;
+  density: Density | null;
+  colorScheme: 'light' | 'dark' | 'no-preference' | null;
+  reducedMotion: 'reduce' | 'no-preference' | null;
+}
+
 export interface PageInfo {
   pageId: number;
   url: string;
@@ -28,126 +48,12 @@ export interface PageInfo {
   frontend: Frontend;
   viewport: Viewport;
   device: string | null;
+  /** 当前页面现读到的外观（observed）。 */
   theme: ThemeMode | null;
   density: Density | null;
+  /** 调用方显式请求的整组 emulation override（requested）；null 表示未覆盖。 */
+  overrides: EmulationOverrides;
   isolatedContext: string | null;
-}
-
-export interface NewPageArgs {
-  target?: TargetKind | undefined;
-  url?: string | undefined;
-  frontend?: Frontend | undefined;
-  viewport?: string | undefined;
-  device?: string | undefined;
-  theme?: ThemeMode | undefined;
-  density?: Density | undefined;
-  isolatedContext?: string | undefined;
-  workspace?: string | undefined;
-  timeout?: number | undefined;
-}
-
-export interface NavigateArgs {
-  pageId: number;
-  type?: 'url' | 'back' | 'forward' | 'reload' | undefined;
-  url?: string | undefined;
-  timeout?: number | undefined;
-}
-
-export interface ClickArgs {
-  pageId: number;
-  uid?: string | undefined;
-  selector?: string | undefined;
-  dblClick?: boolean | undefined;
-  button?: 'left' | 'right' | 'middle' | undefined;
-  timeout?: number | undefined;
-  includeSnapshot?: boolean | undefined;
-}
-
-export interface HoverArgs {
-  pageId: number;
-  uid?: string | undefined;
-  selector?: string | undefined;
-  timeout?: number | undefined;
-  includeSnapshot?: boolean | undefined;
-}
-
-export interface FillArgs {
-  pageId: number;
-  uid?: string | undefined;
-  selector?: string | undefined;
-  value: string;
-  timeout?: number | undefined;
-  includeSnapshot?: boolean | undefined;
-}
-
-export interface PressKeyArgs {
-  pageId: number;
-  key: string;
-}
-
-export interface DragArgs {
-  pageId: number;
-  from: Target;
-  to: Target;
-  timeout?: number | undefined;
-}
-
-export interface SnapshotArgs {
-  pageId: number;
-  selector?: string | undefined;
-  verbose?: boolean | undefined;
-  maxElements?: number | undefined;
-}
-
-export interface CssStylesArgs {
-  pageId: number;
-  uid?: string | undefined;
-  selector?: string | undefined;
-  computedProperties?: string[] | undefined;
-  customProperties?: string[] | undefined;
-  pseudo?: Pseudo | undefined;
-}
-
-export interface EvaluateScriptArgs {
-  pageId: number;
-  function: string;
-  format?: 'function' | 'script' | undefined;
-  args?: string[] | undefined;
-  waitForStableDom?: boolean | undefined;
-}
-
-export interface ScreenshotArgs {
-  pageId: number;
-  uid?: string | undefined;
-  selector?: string | undefined;
-  fullPage?: boolean | undefined;
-  format?: 'png' | 'jpeg' | undefined;
-  quality?: number | undefined;
-  filePath?: string | undefined;
-  omitBackground?: boolean | undefined;
-}
-
-export interface EmulateArgs {
-  pageId: number;
-  viewport?: string | undefined;
-  theme?: ThemeMode | undefined;
-  density?: Density | undefined;
-  colorScheme?: 'light' | 'dark' | 'no-preference' | undefined;
-  reducedMotion?: 'reduce' | 'no-preference' | undefined;
-}
-
-export interface WaitForArgs {
-  pageId: number;
-  text: string[];
-  visible?: boolean | undefined;
-  timeout?: number | undefined;
-}
-
-export interface ConsoleArgs {
-  pageId: number;
-  types?: Array<'log' | 'debug' | 'info' | 'error' | 'warning'> | undefined;
-  pageSize?: number | undefined;
-  pageIdx?: number | undefined;
 }
 
 export interface ScreenshotResult {

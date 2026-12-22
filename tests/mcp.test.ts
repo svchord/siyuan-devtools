@@ -51,6 +51,7 @@ describe('MCP server', () => {
     expect(byName.get('list_pages')?.annotations?.readOnlyHint).toBe(true);
     expect(byName.get('evaluate_script')?.annotations?.destructiveHint).toBe(true);
     expect(byName.get('click')?.annotations?.readOnlyHint).toBe(false);
+    expect(byName.get('take_screenshot')?.annotations?.readOnlyHint).toBe(false); // 带 filePath 会写盘
   });
 
   it('list_pages 不启动浏览器，返回空列表', async () => {
@@ -113,9 +114,48 @@ describe('MCP server', () => {
     const missingKey = await client.callTool({ name: 'press_key', arguments: { pageId: 1 } });
     expect(missingKey.isError).toBe(true);
     expect(textOf(missingKey)).toContain('Input validation error');
-    const missingPage = await client.callTool({ name: 'click', arguments: {} });
-    expect(missingPage.isError).toBe(true);
-    expect(textOf(missingPage)).toContain('Input validation error');
+    const missingValue = await client.callTool({ name: 'fill', arguments: { pageId: 1 } });
+    expect(missingValue.isError).toBe(true);
+    expect(textOf(missingValue)).toContain('Input validation error');
+  });
+
+  it('省略 pageId 时使用当前选中页；没有页面时返回 PAGE_NOT_FOUND', async () => {
+    const noPage = await client.callTool({ name: 'click', arguments: { selector: '#x' } });
+    expect(noPage.isError).toBe(true);
+    expect(JSON.parse(textOf(noPage)).code).toBe('PAGE_NOT_FOUND');
+    // select_page / close_page 仍要求显式 pageId
+    const selectNoId = await client.callTool({ name: 'select_page', arguments: {} });
+    expect(selectNoId.isError).toBe(true);
+    expect(textOf(selectNoId)).toContain('Input validation error');
+  });
+
+  it('省略 pageId 时 ToolHandler 路由到当前选中页，显式 pageId 优先', async () => {
+    const { ToolHandler } = await import('../src/ToolHandler.ts');
+    const { ALL_TOOLS } = await import('../src/tools/tools.ts');
+    const snapshotTool = ALL_TOOLS.find((tool) => tool.name === 'take_snapshot')!;
+    const seen: unknown[] = [];
+    const queues: number[] = [];
+    const stub = {
+      getSelectedPageId: () => 7,
+      pageTaskQueue: (pageId: number) => {
+        queues.push(pageId);
+        return { scheduleTask: async () => ({ release() {} }) };
+      },
+      takeSnapshot: async (args: unknown) => {
+        seen.push(args);
+        return { text: '', count: 0, truncated: false };
+      },
+    };
+    const handler = new ToolHandler(snapshotTool);
+    const result = await handler.handle({}, stub as never);
+    expect(result.isError).not.toBe(true);
+    expect(queues).toEqual([7]);
+    expect(seen).toEqual([{ pageId: 7 }]);
+
+    const explicit = await handler.handle({ pageId: 9 }, stub as never);
+    expect(explicit.isError).not.toBe(true);
+    expect(queues).toEqual([7, 9]);
+    expect(seen[1]).toEqual({ pageId: 9 });
   });
 
   it('take_screenshot 对不存在页面返回错误而不是崩溃', async () => {
@@ -134,6 +174,16 @@ describe('MCP server', () => {
     expect(JSON.parse(textOf(missingPage))).toMatchObject({ code: 'PAGE_NOT_FOUND' });
   });
 
+  it('未知参数被 strict schema 拒绝（协议路径与 callTool 路径一致）', async () => {
+    const viaClient = await client.callTool({ name: 'list_pages', arguments: { bogus: true } });
+    expect(viaClient.isError).toBe(true);
+    expect(textOf(viaClient)).toContain('Input validation error');
+
+    const viaDirect = await server.callTool('list_pages', { bogus: true });
+    expect(viaDirect.isError).toBe(true);
+    expect(textOf(viaDirect)).toContain('Input validation error');
+  });
+
   it('请求取消信号返回结构化 CANCELLED', async () => {
     const controller = new AbortController();
     controller.abort();
@@ -147,5 +197,17 @@ describe('MCP server', () => {
     expect(ALL_TOOLS.find((tool) => tool.name === 'list_pages')?.concurrency).toBe('exclusive');
     expect(ALL_TOOLS.find((tool) => tool.name === 'select_page')?.concurrency).toBe('exclusive');
     expect(ALL_TOOLS.find((tool) => tool.name === 'click')?.concurrency).toBe('page');
+  });
+
+  it('McpServer close 后拒绝直接调用与上下文访问', async () => {
+    const localContext = new McpContext();
+    const localServer = createSiyuanMcpServer(localContext);
+
+    await localServer.close();
+    const result = await localServer.callTool('list_pages');
+
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(textOf(result))).toMatchObject({ code: 'SERVER_CLOSED' });
+    expect(() => localServer.context).toThrow('MCP server 已关闭');
   });
 });

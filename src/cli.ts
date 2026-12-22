@@ -8,6 +8,7 @@ import process from 'node:process';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import yargs from 'yargs';
 import { ALL_TOOLS } from './tools/tools.ts';
+import { toolSchemaHash } from './tools/toolSchemaHash.ts';
 import { ConfigParser } from './config/ConfigParser.ts';
 import { mcpOptions } from './config/mcp-options.ts';
 import {
@@ -23,6 +24,7 @@ import {
   startDaemon,
   stopDaemon,
   stripTerminalEscapes,
+  verifyDaemonSchema,
   verifyDaemonVersion,
 } from './daemon/client.ts';
 import type { DaemonStatusResult } from './daemon/types.ts';
@@ -37,6 +39,8 @@ import {
 import { install } from './skills/install.ts';
 import { renderError } from './utils/errors.ts';
 import { VERSION } from './version.ts';
+
+const TOOL_SCHEMA_HASH = toolSchemaHash(ALL_TOOLS);
 
 export interface RunCliOptions {
   env?: NodeJS.ProcessEnv;
@@ -170,7 +174,7 @@ export async function runCli(
         }
         const data = JSON.parse(response.result) as DaemonStatusResult;
         console.log(
-          `pid=${data.pid} socket=${data.socketPath} start-date=${data.startDate} version=${data.version}`
+          `pid=${data.pid} socket=${data.socketPath} start-date=${data.startDate} version=${data.version} schema=${data.toolSchemaHash}`
         );
         console.log(`args=${JSON.stringify(data.args)}`);
         if (data.version !== VERSION) {
@@ -232,6 +236,12 @@ export async function runCli(
           );
           if (!isDaemonRunning(sessionId)) {
             await startDaemon([], sessionId);
+          }
+          const schemaMismatch = await verifyDaemonSchema(sessionId, TOOL_SCHEMA_HASH);
+          if (schemaMismatch) {
+            console.error('Error:', schemaMismatch);
+            exitCode = 1;
+            return;
           }
           const commandArgs = extractToolArgs(spec, argv as Record<string, unknown>, shielded.restore);
           const response = await sendCommand(

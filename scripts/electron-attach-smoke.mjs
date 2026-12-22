@@ -71,10 +71,12 @@ let child;
 try {
   const kernelPort = await findFreePort();
   assert.equal(await reachableAppPage(), false, 'port 9222 already has a SiYuan app page; close existing debug instance first');
+  const spawnEnv = { ...process.env };
+  delete spawnEnv.ELECTRON_RUN_AS_NODE;
   child = spawn(
     executable,
     [`--workspace=${workspace}`, `--port=${kernelPort}`, '--remote-debugging-port=9222'],
-    { stdio: 'ignore', windowsHide: false }
+    { stdio: 'ignore', windowsHide: false, env: spawnEnv }
   );
   const deadline = Date.now() + 40_000;
   while (!(await reachableAppPage())) {
@@ -88,6 +90,7 @@ try {
   delete env.SIYUAN_DEVTOOLS_ELECTRON_CDP_URL;
   delete env.SIYUAN_DEVTOOLS_ELECTRON_PORT;
   delete env.SIYUAN_DEVTOOLS_ELECTRON_WORKSPACE;
+  delete env.ELECTRON_RUN_AS_NODE;
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [join(root, 'dist', 'bin', 'siyuan-devtools-mcp.js')],

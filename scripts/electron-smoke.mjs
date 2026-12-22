@@ -24,6 +24,7 @@ delete env.SIYUAN_DEVTOOLS_TARGET;
 delete env.SIYUAN_DEVTOOLS_ELECTRON_CDP_URL;
 delete env.SIYUAN_DEVTOOLS_ELECTRON_PORT;
 delete env.SIYUAN_DEVTOOLS_ELECTRON_WORKSPACE;
+delete env.ELECTRON_RUN_AS_NODE;
 
 const transport = new StdioClientTransport({
   command: process.execPath,
@@ -76,7 +77,7 @@ try {
   const snapshot = await call('take_snapshot', { pageId, maxElements: 60 });
   const snapshotText = textOf(snapshot);
   console.log('desktop snapshot lines:', snapshotText.split('\n').length);
-  assert.match(snapshotText, /\[uid=e\d+\]/);
+  assert.match(snapshotText, /\[uid=\d+_\d+\]/);
 
   const evaluated = await json('evaluate_script', {
     pageId,

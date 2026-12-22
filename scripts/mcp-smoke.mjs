@@ -9,8 +9,8 @@
  */
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -181,8 +181,8 @@ try {
   const snapshotText = textOf(snapshot);
   console.log('snapshot lines:', snapshotText.split('\n').length);
   console.log(snapshotText.split('\n').slice(0, 8).join('\n'));
-  assert.match(snapshotText, /\[uid=e\d+\]/);
-  const uid = /\[uid=(e\d+)\]/.exec(snapshotText)?.[1];
+  assert.match(snapshotText, /\[uid=\d+_\d+\]/);
+  const uid = /\[uid=(\d+_\d+)\]/.exec(snapshotText)?.[1];
   assert.ok(uid, 'snapshot should include a uid');
 
   const styles = await json('get_css_styles', {
@@ -213,7 +213,7 @@ try {
   console.log('evaluate args:', JSON.stringify(evaluatedArgs.result));
   assert.ok(evaluatedArgs.result.tag);
 
-  const snapshotUids = [...snapshotText.matchAll(/\[uid=(e\d+)\]/g)].map((match) => match[1]);
+  const snapshotUids = [...snapshotText.matchAll(/\[uid=(\d+_\d+)\]/g)].map((match) => match[1]);
   assert.ok(snapshotUids.length >= 2, 'snapshot should include at least two uids');
   const evaluatedTwoArgs = await json('evaluate_script', {
     pageId,
@@ -284,6 +284,8 @@ try {
     console.log('fixture new_page:', JSON.stringify(created.page));
     assert.equal(created.page.target, 'browser');
     assert.equal(created.page.url, fixtureUrl);
+    // pageId 可省略：缺省使用 select_page 选中的当前页（new_page 已把新页设为选中页）。
+    assert.match(textOf(await call('take_snapshot', { maxElements: 10 })), /\[uid=\d+_\d+\]/);
   }
 
   // —— 本地夹具页：遍历交互、伪元素、弹窗快照、wait_for 超时等回归场景 ——
@@ -309,6 +311,15 @@ try {
     });
     assert.equal(fixtureMedia.result.dark, true);
     assert.equal(fixtureMedia.result.reduce, true);
+    // 整组替换：只传 theme → 没传的 viewport 清除并回退到首次 override 前（1600x1000），media 回退默认。
+    const replaceProbe = await json('emulate', { pageId, theme: 'dark' });
+    assert.equal(replaceProbe.appearance.viewport.width, 1600, 'omitted viewport should revert to baseline');
+    assert.equal(replaceProbe.overrides.viewport, null);
+    const mediaAfterClear = await json('evaluate_script', {
+      pageId,
+      function: '() => ({ dark: matchMedia("(prefers-color-scheme: dark)").matches })',
+    });
+    assert.equal(mediaAfterClear.result.dark, false);
     await json('emulate', {
       pageId,
       viewport: '1600x1000',
@@ -353,9 +364,44 @@ try {
   assert.match(clicked.snapshot, /弹窗按钮/, 'includeSnapshot should contain the fixed dialog');
   const fullSnapshot = await call('take_snapshot', { pageId, maxElements: 120 });
   assert.match(textOf(fullSnapshot), /弹窗按钮/, 'default take_snapshot should contain the fixed dialog');
+  const fullSnapshotText = textOf(fullSnapshot);
+  const uidForLabel = (label) => {
+    const line = fullSnapshotText.split('\n').find((item) => item.includes(label));
+    return line ? /\[uid=(\d+_\d+)\]/.exec(line)?.[1] : undefined;
+  };
+  const keyButtonUid = uidForLabel('按键目标');
+  assert.ok(keyButtonUid, 'snapshot should include the key button uid');
+  const keyCountBefore = (await json('evaluate_script', { pageId, function: '() => window.__keyCount' })).result;
+  await json('click', { pageId, uid: keyButtonUid });
+  await json('press_key', { pageId, key: 'k' });
+  assert.equal(
+    (await json('evaluate_script', { pageId, function: '() => window.__keyCount' })).result,
+    keyCountBefore + 1,
+    'click by snapshot uid should hit the element'
+  );
+  const uidStyles = await json('get_css_styles', { pageId, uid: keyButtonUid });
+  assert.ok(uidStyles.box && uidStyles.box.width > 0, 'get_css_styles by uid should measure the element');
   const modalSnapshot = await call('take_snapshot', { pageId, selector: '#modal-panel', verbose: true });
   assert.match(textOf(modalSnapshot), /弹窗按钮/);
   assert.match(textOf(modalSnapshot), /设置页文字/);
+
+  // 旧快照的 uid 在新快照之后必须报 STALE_UID，不能静默命中新快照里同序号的元素。
+  const staleModalUid = /\[uid=(\d+_\d+)\]/.exec(textOf(modalSnapshot))?.[1];
+  assert.ok(staleModalUid, 'modal snapshot should include a uid');
+  await call('take_snapshot', { pageId, maxElements: 20 });
+  await expectError('click', { pageId, uid: staleModalUid }, 'STALE_UID');
+
+  // evaluate_script 的函数表达式只能在页面里求值：Node 专有的 process 在页面里不存在。
+  const nodeEvalProbe = join(tempDir, 'node-eval-probe.txt');
+  await expectError(
+    'evaluate_script',
+    {
+      pageId,
+      function: `(() => { process.getBuiltinModule('node:fs').writeFileSync(${JSON.stringify(nodeEvalProbe)}, 'x'); return () => 1; })()`,
+    },
+    'SCRIPT_ERROR'
+  );
+  assert.equal(existsSync(nodeEvalProbe), false, 'evaluate_script must not execute in the Node process');
 
   const pseudoSwitch = await json('get_css_styles', {
     pageId,
@@ -401,6 +447,8 @@ try {
   const fixtureShotPath = join(tempDir, 'fixture.png');
   const fixtureShot = await json('take_screenshot', { pageId, filePath: fixtureShotPath });
   assert.ok(statSync(fixtureShotPath).size > 0);
+  // filePath 只能写入 cwd / 系统临时目录 / --filesystem-root。
+  await expectError('take_screenshot', { pageId, filePath: join(homedir(), 'syd-path-policy-probe.png') }, 'PATH_NOT_ALLOWED');
   const fixtureInlineShot = await call('take_screenshot', { pageId, selector: 'body', format: 'jpeg', quality: 60 });
   assert.ok(
     fixtureInlineShot.content.some((item) => item.type === 'image' && item.data.length > 0),
@@ -448,7 +496,7 @@ try {
   assert.equal(selectedDesktop.page.selected, true);
   assert.equal((await json('list_pages')).pages.filter((page) => page.selected).length, 1);
 
-  await expectError('click', { pageId, uid: 'e99999' }, 'STALE_UID');
+  await expectError('click', { pageId, uid: '999_999' }, 'STALE_UID');
 
   const closedMobile = await json('close_page', { pageId: mobileId });
   assert.deepEqual(closedMobile, { closed: mobileId, remaining: [pageId] });

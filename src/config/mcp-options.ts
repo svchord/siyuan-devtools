@@ -13,6 +13,8 @@ export interface CliArguments {
   electronCdpUrl?: string;
   browserChannel?: string;
   allowInsecure?: boolean;
+  allowUnrestrictedPaths?: boolean;
+  filesystemRoot?: string;
   logFile?: string;
   config?: string;
 }
@@ -62,6 +64,14 @@ export const mcpOptions: Record<string, Options> = {
   allowInsecure: {
     type: 'boolean',
     describe: '允许非 loopback 地址使用明文 HTTP（高信任内网才开启）',
+  },
+  allowUnrestrictedPaths: {
+    type: 'boolean',
+    describe: '允许 take_screenshot 的 filePath 写入任意路径（默认只允许 cwd、系统临时目录与 --filesystem-root）',
+  },
+  filesystemRoot: {
+    type: 'string',
+    describe: '额外允许 take_screenshot 写入的根目录（默认允许 cwd 与系统临时目录）',
   },
   logFile: {
     type: 'string',

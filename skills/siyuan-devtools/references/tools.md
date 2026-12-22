@@ -1,6 +1,6 @@
 # 工具参考
 
-所有页面级工具都要传 `pageId`。元素目标支持两种写法（二选一）：
+页面级工具的 `pageId` 可省略：省略时使用 `select_page` 选中的当前页面，显式传入则按 `pageId` 路由；`select_page` / `close_page` 仍必须显式传 `pageId`。元素目标支持两种写法（二选一）：
 
 - `uid`：最近一次 `take_snapshot` 返回的 uid（推荐）。
 - `selector`：CSS 选择器，必须唯一命中一个元素。
@@ -9,18 +9,18 @@
 
 | 工具 | 参数 | 说明 |
 |---|---|---|
-| `list_pages` | 无 | 返回 `{pages:[{pageId,url,title,selected,target,electronMode,frontend,viewport,device,theme,density,isolatedContext}]}`；不启动浏览器或桌面客户端 |
+| `list_pages` | 无 | 返回 `{pages:[{pageId,url,title,selected,target,electronMode,frontend,viewport,device,theme,density,overrides,isolatedContext}]}`；`theme`/`density` 是页面现读到的外观，`overrides` 是完整 emulation override 集合（requested：viewport/theme/density/colorScheme/reducedMotion）；不启动浏览器或桌面客户端 |
 | `new_page` | `target?` (`electron`/`browser`), `url?`, `frontend?` (`app`/`desktop`/`mobile`), `viewport?`, `device?`, `theme?`, `density?`, `isolatedContext?`, `workspace?`, `timeout?` | 默认 `target:"electron"` + `frontend:"app"`：attach/启动桌面客户端并采纳主窗口（`/stage/build/app/`）；`target:"browser"` 时用有头 Chrome 打开思源前端，默认 URL `http://127.0.0.1:${SIYUAN_PORT:-6806}/stage/build/<frontend>/`、`frontend:"desktop"`，默认 URL 内核不可达时自动拉起桌面端（`workspace` 仅此时生效）。`electron` 不接受 `url`/`device`/`isolatedContext`；`frontend:"desktop"`/`"mobile"` 未显式传 `target` 时自动走 browser |
-| `select_page` | `pageId`, `bringToFront?` | 设为当前选中页；`bringToFront` 带到前台 |
-| `close_page` | `pageId` | browser 关闭页面（最后一个不能关）；electron 只解除 MCP 跟踪、不关闭桌面窗口 |
-| `navigate_page` | `pageId`, `type?` (`url` / `back` / `forward` / `reload`), `url?`, `timeout?` | 导航后重新应用该页的 `theme` / `density` |
+| `select_page` | `pageId`（必填）, `bringToFront?` | 设为当前选中页；`bringToFront` 带到前台 |
+| `close_page` | `pageId`（必填） | browser 关闭页面（最后一个不能关）；electron 只解除 MCP 跟踪、不关闭桌面窗口 |
+| `navigate_page` | `pageId`, `type?` (`url` / `back` / `forward` / `reload`), `url?`, `timeout?` | 导航后只回放该页显式请求过的 `theme` / `density` override，不改没请求过的外观 |
 | `wait_for` | `pageId`, `text[]`, `visible?`, `timeout?` | 等待任一文本出现；`visible:true` 要求匹配元素可见 |
 
 ## 快照与交互
 
 | 工具 | 参数 | 说明 |
 |---|---|---|
-| `take_snapshot` | `pageId`, `selector?`, `verbose?`, `maxElements?` | 生成紧凑 DOM 快照，给可交互/语义元素分配 `[uid=eN]`；`selector` 只抓子树；默认上限 300 |
+| `take_snapshot` | `pageId`, `selector?`, `verbose?`, `maxElements?` | 生成紧凑 DOM 快照，给可交互/语义元素分配 `[uid=<快照代次>_<序号>]`，如 `1_12`；`selector` 只抓子树；默认上限 300 |
 | `click` | `pageId`, `uid?` / `selector?`, `dblClick?`, `button?` (`left`/`right`/`middle`), `timeout?`, `includeSnapshot?` | 点击元素；动作后等待页面落定 |
 | `hover` | `pageId`, `uid?` / `selector?`, `timeout?`, `includeSnapshot?` | 悬停 |
 | `fill` | `pageId`, `uid?` / `selector?`, `value`, `timeout?`, `includeSnapshot?` | 填 input/textarea/contenteditable；`select` 则选择选项；`value:""` 清空 |
@@ -33,20 +33,22 @@
 |---|---|---|
 | `get_css_styles` | `pageId`, `uid?` / `selector?`, `computedProperties?`, `customProperties?`, `pseudo?` | 返回 `computed`、`inline`、`customProperties`、`missingCustomProperties`、`box`、`visible`；传 `pseudo` 时 `computed`/`customProperties`/`box`/`visible` 属于伪元素（未渲染时 `box:null`、`visible:false`），`tag`/`id`/`className`/`inline` 始终属于宿主元素 |
 | `evaluate_script` | `pageId`, `function`, `format?` (`function`/`script`), `args?`, `waitForStableDom?` | `format:function`（默认）时 `function` 是函数表达式，`args` 是 uid 数组并作为参数传入；`format:script` 时是 async 脚本体，需 `return` |
-| `take_screenshot` | `pageId`, `uid?` / `selector?`, `fullPage?`, `format?` (`png`/`jpeg`), `quality?`, `filePath?`, `omitBackground?` | 不传 `filePath` 返回 image content；传了只返回 `{filePath,mimeType,bytes}` |
+| `take_screenshot` | `pageId`, `uid?` / `selector?`, `fullPage?`, `format?` (`png`/`jpeg`), `quality?`, `filePath?`, `omitBackground?` | 不传 `filePath` 返回 image content；传了只返回 `{filePath,mimeType,bytes}`。`filePath` 只能写入 cwd、系统临时目录或 `--filesystem-root`（`--allow-unrestricted-paths` 可放开），否则报 `PATH_NOT_ALLOWED` |
 | `list_console_messages` | `pageId`, `types?`, `pageSize?`, `pageIdx?` | 返回自上次导航以来的 console/pageerror 消息 |
 
 ## 环境模拟
 
 | 工具 | 参数 | 说明 |
 |---|---|---|
-| `emulate` | `pageId`, `viewport?` (`宽x高`), `theme?`, `density?`, `colorScheme?`, `reducedMotion?` | 修改当前页视口与外观；`theme` 会同步切换主题样式表。electron launch 改窗口内容尺寸（以返回值为准），attach/browser 用 CDP 模拟视口 |
+| `emulate` | `pageId`, `viewport?` (`宽x高`), `theme?`, `density?`, `colorScheme?`, `reducedMotion?` | 修改当前页视口与外观（**整组替换**：只传本次要的字段，未传的会被清除并回退到首次 override 前）；`theme` 会同步切换主题样式表，并把传入的 `theme`/`density` 记为该页的显式 override（导航后回放）；返回的 `appearance` 是现读的 observed 状态。electron launch 改窗口内容尺寸（以返回值为准），attach/browser 用 CDP 模拟视口 |
 | `resize_page` | `pageId`, `width`, `height` | 只改视口宽高；electron launch 改窗口内容尺寸 |
 
 ## 常见错误码
 
 - `PAGE_NOT_FOUND`：pageId 不存在，先 `list_pages` / `new_page`。
-- `STALE_UID`：uid 过期或已移除，重新 `take_snapshot`。
+- `STALE_UID`：uid 过期、来自旧快照或元素已移除；重新 `take_snapshot`（uid 形如 `1_12`，新快照会换代次）。
+- `PAGE_CLOSED`：目标页面已关闭或连接已断开。
+- `PATH_NOT_ALLOWED`：`take_screenshot` 的 `filePath` 不在允许的写入根目录内。
 - `SELECTION_AMBIGUOUS`：selector 命中多个元素，收窄或改用 uid。
 - `ELEMENT_NOT_FOUND`：selector / snapshot 根找不到元素。
 - `READY_TIMEOUT`：思源前端在超时时间内未就绪。
@@ -72,3 +74,5 @@
 - `SIYUAN_DEVTOOLS_HEADED`：默认有头显示 Chrome 窗口；设为 `0` / `false` / `no` 时使用 headless。
 - `SIYUAN_DEVTOOLS_BROWSER_CHANNEL`：Chrome channel，默认 `chrome`（可用 `msedge` 等）。
 - `SIYUAN_DEVTOOLS_ALLOW_INSECURE`：设为 `1` 允许非 loopback 的明文 HTTP URL。
+- `SIYUAN_DEVTOOLS_ALLOW_UNRESTRICTED_PATHS`：设为 `1` 允许 `take_screenshot` 的 `filePath` 写入任意路径。
+- `SIYUAN_DEVTOOLS_FILESYSTEM_ROOT`：追加允许 `take_screenshot` 写入的根目录。

@@ -4,8 +4,9 @@
  * McpContext 只负责目标解析、生命周期与任务调度。
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import type { BrowserContext, CDPSession, ElementHandle, JSHandle, Locator, Page } from 'playwright-core';
+import { dirname } from 'node:path';
+import type { BrowserContext, CDPSession, ElectronApplication, ElementHandle, Frame, JSHandle, Locator, Page } from 'playwright-core';
+import { Script } from 'node:vm';
 import { ConsoleCollector } from './collectors/PageCollector.ts';
 import type { DeviceProfile } from './config/device.ts';
 import type { TargetKind } from './config/target.ts';
@@ -24,6 +25,9 @@ import {
   type Pseudo,
   type ThemeMode,
 } from './PageScripts.ts';
+import { SnapshotStore, type SnapshotEntry } from './SnapshotStore.ts';
+import { PathPolicy } from './utils/path-policy.ts';
+import { createPageDriver, type DriverScreenshotTarget, type PageDriver } from './drivers/PageDriver.ts';
 import type {
   ClickArgs,
   ConsoleArgs,
@@ -32,6 +36,7 @@ import type {
   DragArgs,
   ElectronMode,
   EmulateArgs,
+  EmulationOverrides,
   EvaluateScriptArgs,
   FillArgs,
   HoverArgs,
@@ -79,12 +84,6 @@ function parseAppearanceDensity(value: string | null): Density | null {
   return null;
 }
 
-function targetLabel(target: Target): string {
-  if (target.uid) return `uid=${target.uid}`;
-  if (target.selector) return `selector=${target.selector}`;
-  return '(空目标)';
-}
-
 function boxesClose(left: StyleBox, right: StyleBox): boolean {
   const tolerance = 0.5;
   return (
@@ -94,6 +93,11 @@ function boxesClose(left: StyleBox, right: StyleBox): boolean {
     Math.abs(left.height - right.height) <= tolerance
   );
 }
+
+/** 解析后的元素目标：uid 走 Node 侧快照句柄，selector 走 Playwright Locator。 */
+type ResolvedTarget =
+  | { kind: 'snapshot'; uid: string; handle: ElementHandle; selector: string | null; label: string }
+  | { kind: 'selector'; selector: string; locator: Locator; label: string };
 
 export interface McpPageOptions {
   id: number;
@@ -106,9 +110,18 @@ export interface McpPageOptions {
   viewport: Viewport;
   device: string | null;
   deviceProfile: DeviceProfile | null;
+  /** 初始的显式外观 override（只来自调用方请求，不是从页面读到的现状）。 */
   theme: ThemeMode | null;
   density: Density | null;
   allowInsecure: boolean;
+  /** 写盘路径策略；缺省为 cwd + 系统临时目录。 */
+  pathPolicy?: PathPolicy | undefined;
+  /** Electron launch 模式传入 ElectronApplication；driver 用它改窗口尺寸 / 带到前台。 */
+  electronApp?: ElectronApplication | null | undefined;
+  /** 同一 MCP 上下文共享快照代次，避免不同页面复用相同 uid。 */
+  allocateSnapshotId?: (() => number) | undefined;
+  /** 页面被用户关闭或目标断开时通知上下文移除注册。 */
+  onClose?: (() => void) | undefined;
 }
 
 export class McpPage {
@@ -121,19 +134,27 @@ export class McpPage {
   readonly frontend: Frontend;
   readonly device: string | null;
   viewport: Viewport;
-  theme: ThemeMode | null;
-  density: Density | null;
+  /** 只存调用方显式请求的整组 emulation override；页面现状由 info()/emulate() 现读，不缓存成真相。 */
+  overrides: EmulationOverrides;
+  /** 首次 override 前的页面现状，用于整组替换时回退。 */
+  private baseline: { viewport: Viewport; theme: ThemeMode | null; density: Density | null } | null = null;
   readonly consoleCollector: ConsoleCollector;
-  private readonly deviceProfile: DeviceProfile | null;
   private readonly allowInsecure: boolean;
-  /** browser 页面用于 CDP 视口/设备模拟与截图的常驻会话。 */
-  private deviceCdp: CDPSession | null = null;
-  /** electron attach 模式下用于 CDP 视口模拟的会话（保持原 DPR）。 */
-  private attachCdp: CDPSession | null = null;
-  private attachDpr: number | null = null;
-  /** 桌面端页面模拟聚焦的 CDP 会话。 */
-  private focusCdp: CDPSession | null = null;
-  /** 按需读取伪元素盒模型的 CDP 会话。 */
+  private readonly pathPolicy: PathPolicy;
+  /** 页面级 target 差异全部收在 driver 里（Chrome / Electron）。 */
+  private readonly driver: PageDriver;
+  /** Node 侧 uid → 元素句柄表；页面里不存任何引用状态。 */
+  private readonly snapshots: SnapshotStore;
+  private readonly onClose: (() => void) | undefined;
+  private disposePromise: Promise<void> | null = null;
+  /** 主 frame 导航后旧 uid 一律失效。 */
+  private readonly onFrameNavigated = (frame: Frame): void => {
+    if (frame === this.page.mainFrame()) this.snapshots.invalidate();
+  };
+  private readonly onPageClosed = (): void => {
+    this.onClose?.();
+  };
+  /** 按需读取伪元素盒模型的 CDP 会话（与 target 无关）。 */
   private styleCdp: CDPSession | null = null;
 
   constructor(options: McpPageOptions) {
@@ -146,113 +167,45 @@ export class McpPage {
     this.frontend = options.frontend;
     this.viewport = options.viewport;
     this.device = options.device;
-    this.deviceProfile = options.deviceProfile;
-    this.theme = options.theme;
-    this.density = options.density;
+    this.overrides = {
+      viewport: null,
+      theme: options.theme,
+      density: options.density,
+      colorScheme: null,
+      reducedMotion: null,
+    };
     this.allowInsecure = options.allowInsecure;
+    this.pathPolicy = options.pathPolicy ?? new PathPolicy();
+    this.snapshots = new SnapshotStore(options.allocateSnapshotId);
+    this.onClose = options.onClose;
+    this.driver = createPageDriver({
+      page: options.page,
+      target: options.target,
+      electronMode: options.electronMode,
+      electronApp: options.electronApp ?? null,
+      viewport: options.viewport,
+      deviceProfile: options.deviceProfile,
+    });
     this.consoleCollector = new ConsoleCollector(options.page);
+    options.page.on('framenavigated', this.onFrameNavigated);
+    options.page.on('close', this.onPageClosed);
   }
 
-  /** 初始化 browser 页面的 CDP 设备模拟（并在会话中开启 focus emulation 以稳定动画/rAF）。 */
-  async initializeBrowser(): Promise<void> {
-    await this.applyDeviceMetrics(this.viewport);
+  /** target 级初始化：browser 设备模拟 / electron focus emulation。 */
+  async initialize(): Promise<void> {
+    await this.driver.initialize();
   }
 
-  /** 为桌面端页面开启 CDP 聚焦模拟，避免窗口失焦/被遮挡时节流 rAF 与动画。 */
-  async initializeElectronFocus(): Promise<void> {
-    if (this.focusCdp) return;
-    try {
-      const session = await this.page.context().newCDPSession(this.page);
-      this.focusCdp = session;
-      await session.send('Emulation.setFocusEmulationEnabled', { enabled: true });
-    } catch {
-      // Electron/CDP 版本不支持时忽略，不影响页面打开。
-      await this.focusCdp?.detach().catch(() => undefined);
-      this.focusCdp = null;
-    }
-  }
-
-  private async ensureDeviceCdp(): Promise<CDPSession> {
-    if (!this.deviceCdp) {
-      const session = await this.page.context().newCDPSession(this.page);
-      this.deviceCdp = session;
-      try {
-        // 有头窗口被遮挡或在后台时，浏览器可能节流 rAF/动画；模拟聚焦让动画测量稳定。
-        await session.send('Emulation.setFocusEmulationEnabled', { enabled: true });
-      } catch {
-        // 旧版 Chromium 不支持时忽略，不影响页面打开。
-      }
-    }
-    return this.deviceCdp;
-  }
-
-  private async applyDeviceMetrics(viewport: Viewport): Promise<void> {
-    const session = await this.ensureDeviceCdp();
-    const profile = this.deviceProfile;
-    if (profile) {
-      await session.send('Emulation.setDeviceMetricsOverride', {
-        width: viewport.width,
-        height: viewport.height,
-        deviceScaleFactor: profile.deviceScaleFactor,
-        mobile: profile.mobile,
-        screenWidth: profile.screenWidth,
-        screenHeight: profile.screenHeight,
-        screenOrientation: { type: 'portraitPrimary', angle: 0 },
-      });
-      await session.send('Emulation.setTouchEmulationEnabled', {
-        enabled: profile.hasTouch,
-        maxTouchPoints: profile.hasTouch ? 5 : 0,
-      });
-      await session.send('Emulation.setUserAgentOverride', { userAgent: profile.userAgent });
-    } else {
-      await session.send('Emulation.setDeviceMetricsOverride', {
-        width: viewport.width,
-        height: viewport.height,
-        deviceScaleFactor: 1,
-        mobile: false,
-        screenWidth: viewport.width,
-        screenHeight: viewport.height,
-        screenOrientation: { type: 'landscapePrimary', angle: 90 },
-      });
-      await session.send('Emulation.setTouchEmulationEnabled', { enabled: false });
-      await session.send('Emulation.setUserAgentOverride', { userAgent: '' });
-    }
-  }
-
-  async applyBrowserViewport(viewport: Viewport): Promise<Viewport> {
-    await this.applyDeviceMetrics(viewport);
+  /** 应用视口（driver 负责 chrome CDP / electron 窗口或 CDP），再落定并回读实际视口。 */
+  async applyViewport(viewport: Viewport): Promise<Viewport> {
+    await this.driver.applyViewport(viewport);
     await this.settle();
     this.viewport = await this.readActualViewport();
     return this.viewport;
   }
 
-  async applyAttachViewport(viewport: Viewport): Promise<void> {
-    try {
-      const dpr =
-        this.attachDpr ??
-        (await this.page.evaluate(() => {
-          const value = window.devicePixelRatio;
-          return Number.isFinite(value) && value > 0 ? value : 1;
-        }));
-      if (!this.attachCdp) this.attachCdp = await this.page.context().newCDPSession(this.page);
-      this.attachDpr = dpr;
-      await this.attachCdp.send('Emulation.setDeviceMetricsOverride', {
-        width: viewport.width,
-        height: viewport.height,
-        deviceScaleFactor: dpr,
-        mobile: false,
-        screenWidth: viewport.width,
-        screenHeight: viewport.height,
-        screenOrientation: { type: 'landscapePrimary', angle: 90 },
-      });
-      await this.attachCdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
-    } catch {
-      await this.page.setViewportSize(viewport);
-    }
-  }
-
-  async setViewportSize(viewport: Viewport): Promise<void> {
-    await this.page.setViewportSize(viewport);
+  async bringToFront(): Promise<void> {
+    await this.driver.bringToFront();
   }
 
   async readActualViewport(): Promise<Viewport> {
@@ -294,30 +247,56 @@ export class McpPage {
     }
   }
 
-  async applyInitialAppearance(theme: ThemeMode | null, density: Density | null): Promise<void> {
-    if (theme) {
-      await this.page.evaluate(applyTheme, theme);
-      await this.page.evaluate(settle);
-      this.theme = theme;
-    }
-    if (density) {
-      await this.page.evaluate(applyDensity, density);
-      await this.page.evaluate(settle);
-      this.density = density;
-    }
-    if (!this.theme || !this.density) {
+  /** 首次 override 前记录页面现状（viewport / theme / density），整组替换清除时回退到它。 */
+  private async ensureBaseline(): Promise<void> {
+    if (this.baseline) return;
+    let theme: ThemeMode | null = null;
+    let density: Density | null = null;
+    try {
       const appearance = await this.page.evaluate(readAppearance);
-      this.theme = this.theme ?? parseAppearanceTheme(appearance.themeMode);
-      this.density = this.density ?? parseAppearanceDensity(appearance.uiDensity);
+      theme = parseAppearanceTheme(appearance.themeMode);
+      density = parseAppearanceDensity(appearance.uiDensity);
+    } catch {
+      // 读不到现状时留空，回退时使用默认值。
+    }
+    this.baseline = { viewport: { ...this.viewport }, theme, density };
+  }
+
+  async applyInitialAppearance(theme: ThemeMode | null, density: Density | null): Promise<void> {
+    await this.ensureBaseline();
+    // 只记录调用方显式给出的 override；null 表示“不覆盖”，不再把读到的现状写回状态。
+    if (theme !== null) this.overrides.theme = theme;
+    if (density !== null) this.overrides.density = density;
+    await this.applyAppearanceOverrides();
+  }
+
+  /** 重新应用已请求的外观 override（导航后调用；没有 override 就什么都不做）。 */
+  private async applyAppearanceOverrides(): Promise<void> {
+    if (this.overrides.theme) {
+      await this.page.evaluate(applyTheme, this.overrides.theme);
+      await this.page.evaluate(settle);
+    }
+    if (this.overrides.density) {
+      await this.page.evaluate(applyDensity, this.overrides.density);
+      await this.page.evaluate(settle);
     }
   }
 
   async info(selected: boolean): Promise<PageInfo> {
     let title = '';
+    let observedTheme: ThemeMode | null = null;
+    let observedDensity: Density | null = null;
     try {
       title = await this.page.title();
     } catch {
       title = '';
+    }
+    try {
+      const appearance = await this.page.evaluate(readAppearance);
+      observedTheme = parseAppearanceTheme(appearance.themeMode);
+      observedDensity = parseAppearanceDensity(appearance.uiDensity);
+    } catch {
+      // 页面正在关闭 / 不可用时观察值留空，不影响元数据返回。
     }
     return {
       pageId: this.id,
@@ -329,8 +308,9 @@ export class McpPage {
       frontend: this.frontend,
       viewport: { ...this.viewport },
       device: this.device,
-      theme: this.theme,
-      density: this.density,
+      theme: observedTheme,
+      density: observedDensity,
+      overrides: { ...this.overrides },
       isolatedContext: this.target === 'electron' || this.contextKey === '__default__' ? null : this.contextKey,
     };
   }
@@ -365,42 +345,49 @@ export class McpPage {
       }
     }
     await this.maybeWaitForReady(timeout);
-    if (this.theme) {
-      await this.page.evaluate(applyTheme, this.theme);
-      await this.page.evaluate(settle);
-    }
-    if (this.density) {
-      await this.page.evaluate(applyDensity, this.density);
-      await this.page.evaluate(settle);
-    }
+    // 只回放调用方请求过的 override，不把打开页面时读到的现状强加回去。
+    await this.applyAppearanceOverrides();
     return type;
   }
 
-  private async targetSelector(target: Target): Promise<string> {
+  private async resolveTarget(target: Target): Promise<ResolvedTarget> {
     const hasUid = Boolean(target.uid && target.uid.trim());
     const hasSelector = Boolean(target.selector && target.selector.trim());
     if (hasUid === hasSelector) {
       throw new UserError('必须且只能提供 uid 或 selector 之一（推荐 take_snapshot 返回的 uid）', 'INVALID_TARGET');
     }
-    if (target.selector) return target.selector.trim();
-    const uid = target.uid!.trim();
-    const selector = await this.page.evaluate((id: string) => {
-      const w = window as unknown as { __sydRefSelectors?: Map<string, string> };
-      const map = w.__sydRefSelectors;
-      return map instanceof Map ? (map.get(id) ?? null) : null;
-    }, uid);
-    if (!selector) {
-      throw new UserError(`uid 不存在或页面已变化：${uid}；请重新调用 take_snapshot`, 'STALE_UID');
+    if (hasUid) {
+      const uid = target.uid!.trim();
+      const entry = await this.getSnapshotEntry(uid);
+      return { kind: 'snapshot', uid, handle: entry.handle, selector: entry.selector, label: `uid=${uid}` };
     }
-    return selector;
+    const selector = target.selector!.trim();
+    const locator = await this.resolveSelectorLocator(selector);
+    return { kind: 'selector', selector, locator, label: selector };
   }
 
-  private async resolveLocator(target: Target): Promise<Locator> {
-    const selector = await this.targetSelector(target);
-    return this.resolveSelectorLocator(selector, targetLabel(target));
+  private async getSnapshotEntry(uid: string): Promise<SnapshotEntry> {
+    const entry = this.snapshots.get(uid);
+    if (!entry) {
+      throw new UserError(`uid 不存在或快照已过期：${uid}；请重新调用 take_snapshot`, 'STALE_UID');
+    }
+    let connected = false;
+    try {
+      connected = await entry.handle.evaluate((el: Element) => el.isConnected);
+    } catch {
+      connected = false;
+    }
+    if (!connected) {
+      throw new UserError(`uid 对应元素已从页面移除：${uid}；请重新调用 take_snapshot`, 'STALE_UID');
+    }
+    return entry;
   }
 
-  private async resolveSelectorLocator(selector: string, label = selector): Promise<Locator> {
+  private async resolveElementHandle(uid: string): Promise<ElementHandle> {
+    return (await this.getSnapshotEntry(uid)).handle;
+  }
+
+  private async resolveSelectorLocator(selector: string): Promise<Locator> {
     const locator = this.page.locator(selector);
     let count = 0;
     try {
@@ -409,7 +396,7 @@ export class McpPage {
       throw new UserError(`选择器不合法：${selector}（${describeError(cause)}）`, 'INVALID_SELECTOR');
     }
     if (count === 0) {
-      throw new UserError(`找不到元素：${label}（${selector}）`, 'ELEMENT_NOT_FOUND');
+      throw new UserError(`找不到元素：${selector}`, 'ELEMENT_NOT_FOUND');
     }
     if (count > 1) {
       throw new UserError(`目标命中 ${count} 个元素：${selector}；请收窄 selector 或改用 take_snapshot 的 uid`, 'SELECTION_AMBIGUOUS');
@@ -417,13 +404,27 @@ export class McpPage {
     return locator;
   }
 
-  private async resolveElementHandle(uid: string): Promise<ElementHandle> {
-    const locator = await this.resolveLocator({ uid });
-    const handle = await locator.elementHandle({ timeout: 3_000 }).catch(() => null);
-    if (!handle) {
-      throw new UserError(`uid 对应元素已从页面移除：${uid}；请重新调用 take_snapshot`, 'STALE_UID');
+  /**
+   * uid 目标要用于必须走 CSS 选择器的路径（拖拽、伪元素 CDP）时，先确认选择器仍指向同一元素；
+   * 不一致说明 DOM 已变化，报 STALE_UID 而不是操作到别的元素。
+   */
+  private async verifiedSelector(target: ResolvedTarget): Promise<string> {
+    if (target.kind === 'selector') return target.selector;
+    if (!target.selector) {
+      throw new UserError(`uid ${target.uid} 缺少快照选择器；请重新调用 take_snapshot`, 'STALE_UID');
     }
-    return handle;
+    const same = await target.handle
+      .evaluate((el: Element, selector: string) => document.querySelector(selector) === el, target.selector)
+      .catch(() => false);
+    if (!same) {
+      throw new UserError(`页面已变化，uid ${target.uid} 已失效；请重新调用 take_snapshot`, 'STALE_UID');
+    }
+    return target.selector;
+  }
+
+  private async locatorForTarget(target: ResolvedTarget): Promise<Locator> {
+    if (target.kind === 'selector') return target.locator;
+    return this.page.locator(await this.verifiedSelector(target));
   }
 
   async buildSnapshot(args: { selector?: string | undefined; verbose?: boolean | undefined; maxElements?: number | undefined }): Promise<{
@@ -432,15 +433,60 @@ export class McpPage {
     truncated: boolean;
   }> {
     await this.page.evaluate(settle);
-    const result = await this.page.evaluate(takeSnapshot, {
+    const snapshotId = this.snapshots.allocate();
+    const resultHandle = await this.page.evaluateHandle(takeSnapshot, {
+      snapshotId,
       ...(args.selector === undefined ? {} : { selector: args.selector }),
       ...(args.verbose === undefined ? {} : { verbose: args.verbose }),
       ...(args.maxElements === undefined ? {} : { maxElements: args.maxElements }),
     });
-    if (result.error === 'SELECTOR_NOT_FOUND') {
-      throw new UserError(`take_snapshot 的 selector 找不到元素：${args.selector ?? ''}`, 'ELEMENT_NOT_FOUND');
+    const entries: SnapshotEntry[] = [];
+    let committed = false;
+    try {
+      const meta = await resultHandle.evaluate(
+        (result: { text: string; count: number; truncated: boolean; error: string | null }) => ({
+          text: result.text,
+          count: result.count,
+          truncated: result.truncated,
+          error: result.error,
+        })
+      );
+      if (meta.error === 'SELECTOR_NOT_FOUND') {
+        throw new UserError(`take_snapshot 的 selector 找不到元素：${args.selector ?? ''}`, 'ELEMENT_NOT_FOUND');
+      }
+      const selectors = await resultHandle.evaluate((result: { selectors: string[] }) => result.selectors);
+      const elementsHandle = await resultHandle.getProperty('elements');
+      try {
+        const properties = await elementsHandle.getProperties();
+        try {
+          for (let index = 0; index < meta.count; index += 1) {
+            const property = properties.get(String(index));
+            const element = property?.asElement() ?? null;
+            if (!element) {
+              throw new Error(`take_snapshot 的第 ${index + 1} 个元素无法解析为 ElementHandle`);
+            }
+            entries.push({ handle: element, selector: selectors[index] ?? null });
+          }
+        } finally {
+          // 释放数组的 length / 越界属性句柄；元素句柄本身由 SnapshotStore 持有。
+          for (const [key, property] of properties) {
+            if (!/^\d+$/.test(key) || Number(key) >= meta.count) {
+              await property.dispose().catch(() => undefined);
+            }
+          }
+        }
+      } finally {
+        await elementsHandle.dispose().catch(() => undefined);
+      }
+      this.snapshots.commit(snapshotId, entries);
+      committed = true;
+      return { text: meta.text, count: meta.count, truncated: meta.truncated };
+    } finally {
+      if (!committed) {
+        for (const entry of entries) await entry.handle.dispose().catch(() => undefined);
+      }
+      await resultHandle.dispose().catch(() => undefined);
     }
-    return { text: result.text, count: result.count, truncated: result.truncated };
   }
 
   private async snapshotAfterAction(includeSnapshot: boolean | undefined): Promise<Record<string, unknown>> {
@@ -451,28 +497,42 @@ export class McpPage {
   }
 
   async click(args: Omit<ClickArgs, 'pageId'>): Promise<Record<string, unknown>> {
-    const locator = await this.resolveLocator({ uid: args.uid, selector: args.selector });
-    await locator.click({
+    const target = await this.resolveTarget({ uid: args.uid, selector: args.selector });
+    const options = {
       button: args.button ?? 'left',
       clickCount: args.dblClick ? 2 : 1,
       ...(args.timeout === undefined ? {} : { timeout: args.timeout }),
-    });
+    };
+    if (target.kind === 'snapshot') await target.handle.click(options);
+    else await target.locator.click(options);
     await this.page.evaluate(settle);
     return this.snapshotAfterAction(args.includeSnapshot);
   }
 
   async hover(args: Omit<HoverArgs, 'pageId'>): Promise<Record<string, unknown>> {
-    const locator = await this.resolveLocator({ uid: args.uid, selector: args.selector });
-    await locator.hover(args.timeout === undefined ? {} : { timeout: args.timeout });
+    const target = await this.resolveTarget({ uid: args.uid, selector: args.selector });
+    const options = args.timeout === undefined ? {} : { timeout: args.timeout };
+    if (target.kind === 'snapshot') await target.handle.hover(options);
+    else await target.locator.hover(options);
     await this.page.evaluate(settle);
     return this.snapshotAfterAction(args.includeSnapshot);
   }
 
   async fill(args: Omit<FillArgs, 'pageId'>): Promise<Record<string, unknown>> {
-    const locator = await this.resolveLocator({ uid: args.uid, selector: args.selector });
-    const tag = await locator.evaluate((el: Element) => el.tagName.toLowerCase());
-    if (tag === 'select') await locator.selectOption(args.value, args.timeout === undefined ? {} : { timeout: args.timeout });
-    else await locator.fill(args.value, args.timeout === undefined ? {} : { timeout: args.timeout });
+    const target = await this.resolveTarget({ uid: args.uid, selector: args.selector });
+    const options = args.timeout === undefined ? {} : { timeout: args.timeout };
+    const tag =
+      target.kind === 'snapshot'
+        ? await target.handle.evaluate((el: Element) => el.tagName.toLowerCase())
+        : await target.locator.evaluate((el: Element) => el.tagName.toLowerCase());
+    if (tag === 'select') {
+      if (target.kind === 'snapshot') await target.handle.selectOption(args.value, options);
+      else await target.locator.selectOption(args.value, options);
+    } else if (target.kind === 'snapshot') {
+      await target.handle.fill(args.value, options);
+    } else {
+      await target.locator.fill(args.value, options);
+    }
     await this.page.evaluate(settle);
     return this.snapshotAfterAction(args.includeSnapshot);
   }
@@ -485,8 +545,8 @@ export class McpPage {
   }
 
   async drag(args: Omit<DragArgs, 'pageId'>): Promise<{ ok: true }> {
-    const from = await this.resolveLocator(args.from);
-    const to = await this.resolveLocator(args.to);
+    const from = await this.locatorForTarget(await this.resolveTarget(args.from));
+    const to = await this.locatorForTarget(await this.resolveTarget(args.to));
     await from.dragTo(to, args.timeout === undefined ? {} : { timeout: args.timeout });
     await this.page.evaluate(settle);
     return { ok: true };
@@ -518,17 +578,19 @@ export class McpPage {
   }
 
   async getCssStyles(args: Omit<CssStylesArgs, 'pageId'>): Promise<Record<string, unknown>> {
-    const target = { uid: args.uid, selector: args.selector };
-    const selector = await this.targetSelector(target);
-    const locator = await this.resolveSelectorLocator(selector, targetLabel(target));
+    const target = await this.resolveTarget({ uid: args.uid, selector: args.selector });
     const requested = args.computedProperties ?? [];
     const props = [...new Set([...DEFAULT_STYLE_PROPERTIES, ...requested])];
     const pseudo: Pseudo | null = args.pseudo ?? null;
-    const measured = await locator.evaluate(readElementStyles, {
+    const payload = {
       computedProperties: props,
       customProperties: args.customProperties ?? [],
       pseudo,
-    });
+    };
+    const measured =
+      target.kind === 'snapshot'
+        ? await target.handle.evaluate(readElementStyles, payload)
+        : await target.locator.evaluate(readElementStyles, payload);
     const { hostBox: measuredHostBox, hostOpacity, pseudoGenerated, ...result } = measured;
     const hostBox = measuredHostBox ?? null;
     let box = result.box;
@@ -538,7 +600,7 @@ export class McpPage {
         box = null;
         visible = false;
       } else {
-        const cdp = await this.readPseudoBox(selector, pseudo);
+        const cdp = await this.readPseudoBox(await this.verifiedSelector(target), pseudo);
         if (!cdp.found) {
           box = null;
           visible = false;
@@ -577,103 +639,65 @@ export class McpPage {
     if (!source) throw new UserError('evaluate_script 需要非空的 function 参数', 'INVALID_ARGUMENT');
     const waitStable = args.waitForStableDom !== false;
     if (waitStable) await this.page.evaluate(settle);
-    const handles: ElementHandle[] = [];
     try {
       if (format === 'script') {
         if (args.args?.length) throw new UserError('format=script 不支持 args', 'INVALID_ARGUMENT');
-        let runner: () => Promise<unknown>;
+        const expression = `(async () => {${source}\n})()`;
         try {
-          runner = new Function(`return (async () => {${source}\n})();`) as () => Promise<unknown>;
+          // 只编译不执行：语法检查在 Node，脚本本身在页面里求值。
+          new Script(expression);
         } catch (cause) {
           throw new UserError(`脚本语法错误：${describeError(cause)}`, 'INVALID_SCRIPT');
         }
-        const value = await this.page.evaluate(runner);
+        const value = await this.page.evaluate(expression);
         if (waitStable) await this.page.evaluate(settle);
         return { result: value ?? null };
       }
 
-      let fn: (...values: unknown[]) => unknown;
       try {
-        fn = new Function(`return (${source});`)() as (...values: unknown[]) => unknown;
+        new Script(`(\n${source}\n)`);
       } catch (cause) {
         throw new UserError(`函数语法错误：${describeError(cause)}`, 'INVALID_SCRIPT');
       }
-      if (typeof fn !== 'function') {
-        throw new UserError('format=function 时 function 必须是函数表达式，如 (el) => el.textContent', 'INVALID_SCRIPT');
+      // 在页面里把源码求值成函数（Node 侧不执行用户表达式），再用真实元素句柄调用。
+      const fnHandle = await this.page.evaluateHandle(`(\n${source}\n)`);
+      try {
+        const kind = await fnHandle.evaluate((fn: unknown) => typeof fn);
+        if (kind !== 'function') {
+          throw new UserError('format=function 时 function 必须是函数表达式，如 (el) => el.textContent', 'INVALID_SCRIPT');
+        }
+        const handles: ElementHandle[] = [];
+        for (const uid of args.args ?? []) handles.push(await this.resolveElementHandle(uid));
+        let value: unknown;
+        if (handles.length === 0) {
+          value = await this.page.evaluate((fn: () => unknown) => fn(), fnHandle as unknown as () => unknown);
+        } else if (handles.length === 1) {
+          value = await this.page.evaluate(
+            ([fn, arg]: [(value: unknown) => unknown, unknown]) => fn(arg),
+            [fnHandle, handles[0]] as unknown as [(value: unknown) => unknown, unknown]
+          );
+        } else {
+          value = await this.page.evaluate(
+            ([fn, values]: [(...params: unknown[]) => unknown, unknown[]]) => fn(...values),
+            [fnHandle, handles] as unknown as [(...params: unknown[]) => unknown, unknown[]]
+          );
+        }
+        if (waitStable) await this.page.evaluate(settle);
+        return { result: value ?? null };
+      } finally {
+        await fnHandle.dispose().catch(() => undefined);
       }
-      for (const uid of args.args ?? []) handles.push(await this.resolveElementHandle(uid));
-      let value: unknown;
-      if (handles.length === 0) {
-        value = await this.page.evaluate(fn as (arg?: unknown) => unknown);
-      } else if (handles.length === 1) {
-        value = await this.page.evaluate(fn as (arg?: unknown) => unknown, handles[0]);
-      } else {
-        const spread = new Function('handles', `return (${source})(...handles);`) as (values: unknown[]) => unknown;
-        value = await this.page.evaluate(spread as (arg?: unknown) => unknown, handles);
-      }
-      if (waitStable) await this.page.evaluate(settle);
-      return { result: value ?? null };
     } catch (cause) {
       if (cause instanceof UserError) throw cause;
       throw new UserError(`脚本执行失败：${describeError(cause)}`, 'SCRIPT_ERROR');
-    } finally {
-      for (const handle of handles) await handle.dispose().catch(() => undefined);
-    }
-  }
-
-  private async captureBrowserScreenshot(
-    locator: Locator | null,
-    args: { fullPage?: boolean | undefined; format: 'png' | 'jpeg'; quality?: number | undefined; omitBackground?: boolean | undefined }
-  ): Promise<Buffer> {
-    const cdp = await this.ensureDeviceCdp();
-    const params: {
-      format: 'png' | 'jpeg';
-      quality?: number;
-      clip?: { x: number; y: number; width: number; height: number; scale: number };
-      captureBeyondViewport?: boolean;
-    } = { format: args.format };
-    if (args.format === 'jpeg' && args.quality !== undefined) params.quality = args.quality;
-    if (locator) {
-      await locator.scrollIntoViewIfNeeded().catch(() => undefined);
-      const rect = await locator.evaluate((el: Element) => {
-        const r = el.getBoundingClientRect();
-        return { x: r.x + window.scrollX, y: r.y + window.scrollY, width: r.width, height: r.height };
-      });
-      if (!(rect.width > 0 && rect.height > 0)) {
-        throw new UserError('目标元素当前不可见或尺寸为 0，无法截图', 'PAGE_ACTION_FAILED');
-      }
-      params.captureBeyondViewport = true;
-      params.clip = { ...rect, scale: 1 };
-    } else if (args.fullPage) {
-      const metrics = await cdp.send('Page.getLayoutMetrics');
-      const content = metrics.cssContentSize ?? metrics.contentSize;
-      params.captureBeyondViewport = true;
-      params.clip = {
-        x: 0,
-        y: 0,
-        width: Math.max(1, Math.ceil(content.width)),
-        height: Math.max(1, Math.ceil(content.height)),
-        scale: 1,
-      };
-    }
-    const transparent = args.omitBackground === true && args.format === 'png';
-    if (transparent) {
-      await cdp.send('Emulation.setDefaultBackgroundColorOverride', { color: { r: 0, g: 0, b: 0, a: 0 } });
-    }
-    try {
-      // 直接走当前常驻 CDP 会话截图，避免 Playwright page.screenshot 重置设备/视口模拟。
-      const { data } = await cdp.send('Page.captureScreenshot', params);
-      return Buffer.from(data, 'base64');
-    } finally {
-      if (transparent) await cdp.send('Emulation.setDefaultBackgroundColorOverride', {}).catch(() => undefined);
     }
   }
 
   async takeScreenshot(args: Omit<ScreenshotArgs, 'pageId'>): Promise<ScreenshotResult> {
     const format = args.format ?? 'png';
     const hasTarget = Boolean(args.uid || args.selector);
-    const locator = hasTarget ? await this.resolveLocator({ uid: args.uid, selector: args.selector }) : null;
-    if (locator && args.fullPage) {
+    const target = hasTarget ? await this.resolveTarget({ uid: args.uid, selector: args.selector }) : null;
+    if (target && args.fullPage) {
       throw new UserError('fullPage 只适用于整页截图，不能和 uid/selector 同时使用', 'INVALID_ARGUMENT');
     }
     const quality = args.quality;
@@ -683,71 +707,92 @@ export class McpPage {
     if (format === 'png' && quality !== undefined) {
       throw new UserError('quality 只适用于 jpeg 截图', 'INVALID_ARGUMENT');
     }
-    const options: { type: 'png' | 'jpeg'; omitBackground: boolean; quality?: number } = {
-      type: format,
-      omitBackground: args.omitBackground === true,
-    };
-    if (format === 'jpeg' && quality !== undefined) options.quality = quality;
     let filePath: string | null = null;
     if (args.filePath) {
-      filePath = resolve(process.cwd(), args.filePath);
+      filePath = this.pathPolicy.resolve(args.filePath);
       mkdirSync(dirname(filePath), { recursive: true });
     }
     await this.page.evaluate(settle);
-    let buffer: Buffer;
-    if (this.target === 'browser') {
-      buffer = await this.captureBrowserScreenshot(locator, {
-        ...(args.fullPage === undefined ? {} : { fullPage: args.fullPage }),
-        format,
-        ...(quality === undefined ? {} : { quality }),
-        ...(args.omitBackground === undefined ? {} : { omitBackground: args.omitBackground }),
-      });
-    } else if (locator) {
-      buffer = await locator.screenshot(options);
-    } else {
-      buffer = await this.page.screenshot({ ...options, fullPage: args.fullPage === true });
-    }
+    const shotTarget: DriverScreenshotTarget | null =
+      target === null
+        ? null
+        : target.kind === 'snapshot'
+          ? { kind: 'snapshot', handle: target.handle }
+          : { kind: 'selector', locator: target.locator };
+    const buffer = await this.driver.screenshot(shotTarget, {
+      ...(args.fullPage === undefined ? {} : { fullPage: args.fullPage }),
+      format,
+      ...(quality === undefined ? {} : { quality }),
+      ...(args.omitBackground === undefined ? {} : { omitBackground: args.omitBackground }),
+    });
     if (filePath) writeFileSync(filePath, buffer);
     const mimeType = format === 'jpeg' ? 'image/jpeg' : 'image/png';
     return { buffer, mimeType, filePath, bytes: buffer.length };
   }
 
-  async emulate(
-    args: Omit<EmulateArgs, 'pageId'>,
-    applyViewport: (viewport: Viewport) => Promise<Viewport>
-  ): Promise<Record<string, unknown>> {
+  async emulate(args: Omit<EmulateArgs, 'pageId'>): Promise<Record<string, unknown>> {
     if (this.frontend === 'mobile' && args.density === 'compact') {
       throw new UserError('移动端没有紧凑模式，无法设置 density=compact', 'INVALID_ARGUMENT');
     }
+    await this.ensureBaseline();
+    const baseline = this.baseline!;
+    const previous = this.overrides;
+    // 整组替换：没传的字段 = 清除该 override，回退到首次 override 前的页面现状。
+    const next: EmulationOverrides = {
+      viewport: args.viewport === undefined ? null : parseViewport(args.viewport),
+      theme: args.theme ?? null,
+      density: args.density ?? null,
+      colorScheme: args.colorScheme ?? null,
+      reducedMotion: args.reducedMotion ?? null,
+    };
     const changes: string[] = [];
-    if (args.viewport !== undefined) {
-      const viewport = parseViewport(args.viewport);
-      await applyViewport(viewport);
+
+    if (next.viewport !== null) {
+      await this.applyViewport(next.viewport);
+      changes.push('viewport');
+    } else if (previous.viewport !== null) {
+      await this.applyViewport(baseline.viewport);
       changes.push('viewport');
     }
-    if (args.colorScheme !== undefined || args.reducedMotion !== undefined) {
+
+    if (
+      next.colorScheme !== null ||
+      next.reducedMotion !== null ||
+      previous.colorScheme !== null ||
+      previous.reducedMotion !== null
+    ) {
       await this.page.emulateMedia({
-        ...(args.colorScheme === undefined ? {} : { colorScheme: args.colorScheme }),
-        ...(args.reducedMotion === undefined ? {} : { reducedMotion: args.reducedMotion }),
+        colorScheme: next.colorScheme,
+        reducedMotion: next.reducedMotion,
       });
       changes.push('media');
     }
-    if (args.theme !== undefined) {
-      const themeResult = await this.page.evaluate(applyTheme, args.theme);
-      this.theme = args.theme;
+
+    if (next.theme !== null) {
+      const themeResult = await this.page.evaluate(applyTheme, next.theme);
+      if (!isRecord(themeResult)) throw new UserError('主题切换返回了意外结果', 'PAGE_ACTION_FAILED');
       changes.push('theme');
       await this.page.evaluate(settle);
-      if (!isRecord(themeResult)) throw new UserError('主题切换返回了意外结果', 'PAGE_ACTION_FAILED');
+    } else if (previous.theme !== null) {
+      await this.page.evaluate(applyTheme, baseline.theme ?? 'light');
+      changes.push('theme');
+      await this.page.evaluate(settle);
     }
-    if (args.density !== undefined) {
-      await this.page.evaluate(applyDensity, args.density);
-      this.density = args.density;
+
+    if (next.density !== null) {
+      await this.page.evaluate(applyDensity, next.density);
+      changes.push('density');
+      await this.page.evaluate(settle);
+    } else if (previous.density !== null) {
+      await this.page.evaluate(applyDensity, baseline.density ?? 'default');
       changes.push('density');
       await this.page.evaluate(settle);
     }
+
+    this.overrides = next;
     await this.page.evaluate(settle);
     const appearance = await this.page.evaluate(readAppearance);
-    return { ok: true, pageId: this.id, changes, appearance };
+    return { ok: true, pageId: this.id, changes, appearance, overrides: { ...next } };
   }
 
   async waitFor(args: Omit<WaitForArgs, 'pageId'>): Promise<{ ok: true; matched: string | null; text: string[]; visible: boolean }> {
@@ -790,19 +835,39 @@ export class McpPage {
     };
   }
 
-  async dispose(): Promise<void> {
-    this.consoleCollector.dispose();
-    const deviceCdp = this.deviceCdp;
-    this.deviceCdp = null;
-    if (deviceCdp) await deviceCdp.detach().catch(() => undefined);
-    const attachCdp = this.attachCdp;
-    this.attachCdp = null;
-    if (attachCdp) await attachCdp.detach().catch(() => undefined);
-    const focusCdp = this.focusCdp;
-    this.focusCdp = null;
-    if (focusCdp) await focusCdp.detach().catch(() => undefined);
+  dispose(): Promise<void> {
+    if (!this.disposePromise) {
+      this.disposePromise = this.#dispose();
+    }
+    return this.disposePromise;
+  }
+
+  async #dispose(): Promise<void> {
+    let failure: unknown;
+    try {
+      this.consoleCollector.dispose();
+    } catch (error) {
+      failure = error;
+    }
+    try {
+      this.page.off('framenavigated', this.onFrameNavigated);
+    } catch (error) {
+      failure ??= error;
+    }
+    try {
+      this.page.off('close', this.onPageClosed);
+    } catch (error) {
+      failure ??= error;
+    }
+    this.snapshots.invalidate();
+    try {
+      await this.driver.dispose();
+    } catch (error) {
+      failure ??= error;
+    }
     const styleCdp = this.styleCdp;
     this.styleCdp = null;
     if (styleCdp) await styleCdp.detach().catch(() => undefined);
+    if (failure) throw failure;
   }
 }

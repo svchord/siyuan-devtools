@@ -22,8 +22,6 @@ interface SiyuanWindow extends Window {
       };
     };
   };
-  __sydRefs?: Map<string, Element>;
-  __sydRefSelectors?: Map<string, string>;
 }
 
 /** 思源前端是否已经完成启动。 */
@@ -159,6 +157,8 @@ export function readAppearance(): {
 }
 
 export interface SnapshotOptions {
+  /** 快照代次：uid 形如 `${snapshotId}_${序号}`，不同快照的 uid 不重叠。 */
+  snapshotId?: number | undefined;
   selector?: string | undefined;
   verbose?: boolean | undefined;
   maxElements?: number | undefined;
@@ -169,19 +169,24 @@ export interface SnapshotResult {
   count: number;
   truncated: boolean;
   error: string | null;
+  /** 与文本行一一对应的元素引用；只在页面内短暂存在，由 Node 侧 SnapshotStore 持有。 */
+  elements: Element[];
+  /** 与 elements 对齐的快照时 CSS 路径（仅用于 CDP 伪元素几何等必须走选择器的路径）。 */
+  selectors: string[];
 }
 
 /**
- * 生成带稳定 uid 的紧凑 DOM 快照，并把 uid → 元素 / CSS 路径登记到页面里，
- * 供后续 click / fill / get_css_styles / evaluate_script 定位。
+ * 生成紧凑 DOM 快照并给命中元素分配 uid（`${snapshotId}_${序号}`）。
+ * 元素引用与 CSS 路径随返回值交给 Node 侧 SnapshotStore 持有，页面里不留下任何全局引用表。
  *
  * 不往 DOM 上写属性，避免影响 CSS 选择器与样式测量。
  */
 export function takeSnapshot(options: SnapshotOptions): SnapshotResult {
+  const snapshotId = options.snapshotId ?? 1;
   const maxElements = options.maxElements && options.maxElements > 0 ? Math.floor(options.maxElements) : 300;
   const root = options.selector ? document.querySelector(options.selector) : document.body;
   if (!root) {
-    return { text: '', count: 0, truncated: false, error: 'SELECTOR_NOT_FOUND' };
+    return { text: '', count: 0, truncated: false, error: 'SELECTOR_NOT_FOUND', elements: [], selectors: [] };
   }
 
   const cssEscape = (value: string): string => {
@@ -315,11 +320,8 @@ export function takeSnapshot(options: SnapshotOptions): SnapshotResult {
     ? `${baseInteresting},p,pre,code,blockquote,caption,figure,figcaption,article,section`
     : baseInteresting;
 
-  const refs = new Map<string, Element>();
-  const selectors = new Map<string, string>();
-  const w = window as SiyuanWindow;
-  w.__sydRefs = refs;
-  w.__sydRefSelectors = selectors;
+  const elements: Element[] = [];
+  const selectors: string[] = [];
 
   const lines: string[] = [];
   let count = 0;
@@ -331,9 +333,9 @@ export function takeSnapshot(options: SnapshotOptions): SnapshotResult {
       return;
     }
     count += 1;
-    const uid = `e${count}`;
-    refs.set(uid, el);
-    selectors.set(uid, cssPath(el));
+    const uid = `${snapshotId}_${count}`;
+    elements.push(el);
+    selectors.push(cssPath(el));
     const role = roleFor(el);
     const name = nameFor(el);
     const flags: string[] = [];
@@ -369,7 +371,7 @@ export function takeSnapshot(options: SnapshotOptions): SnapshotResult {
   };
 
   walk(root, true);
-  return { text: lines.join('\n'), count, truncated, error: null };
+  return { text: lines.join('\n'), count, truncated, error: null, elements, selectors };
 }
 
 export interface StylePayload {

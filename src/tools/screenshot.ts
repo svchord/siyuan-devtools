@@ -1,18 +1,25 @@
 /** 页面截图。 */
 import { z } from 'zod';
 import { jsonResult } from '../McpResponse.ts';
-import { READ_ONLY } from './categories.ts';
-import { defineTool, pageIdField, targetFields, type AnyToolDefinition } from './ToolDefinition.ts';
+import { MUTATING } from './categories.ts';
+import { defineTool, pageIdField, targetFields, type AnyToolDefinition, type ResolvedArgs } from './ToolDefinition.ts';
 
-const takeScreenshot = defineTool({
+export const takeScreenshotSchema = {
   pageId: pageIdField,
   ...targetFields,
   fullPage: z.boolean().optional().describe('是否整页截图；与 uid/selector 互斥'),
   format: z.enum(['png', 'jpeg']).optional().describe('默认 png'),
   quality: z.number().int().min(0).max(100).optional().describe('jpeg 质量 0–100'),
-  filePath: z.string().min(1).optional().describe('保存路径；优先传绝对路径（相对路径基于 server cwd）'),
+  filePath: z
+    .string()
+    .min(1)
+    .optional()
+    .describe('保存路径；优先传绝对路径（相对路径基于 server cwd）。只能写入 cwd、系统临时目录或 --filesystem-root'),
   omitBackground: z.boolean().optional().describe('是否透明背景，默认 false'),
-});
+};
+export type ScreenshotArgs = ResolvedArgs<typeof takeScreenshotSchema>;
+
+const takeScreenshot = defineTool(takeScreenshotSchema);
 
 export const screenshotTools: AnyToolDefinition[] = [
   takeScreenshot({
@@ -20,19 +27,12 @@ export const screenshotTools: AnyToolDefinition[] = [
     title: 'Take screenshot',
     description:
       '截图整页或指定元素；不传 filePath 时返回 image content，传 filePath 时写入文件并只返回路径/字节数。\n\n'
-      + '优先传绝对路径（相对路径基于 server cwd）；支持 png / jpeg。',
-    annotations: READ_ONLY,
+      + '优先传绝对路径（相对路径基于 server cwd）；支持 png / jpeg。'
+      + 'filePath 只能落在 cwd、系统临时目录或 --filesystem-root 下（--allow-unrestricted-paths 可放开）。',
+    // 带 filePath 会写盘，不能标 readOnly。
+    annotations: MUTATING,
     handler: async (args, manager) => {
-      const shot = await manager.takeScreenshot({
-        pageId: args.pageId,
-        ...(args.uid === undefined ? {} : { uid: args.uid }),
-        ...(args.selector === undefined ? {} : { selector: args.selector }),
-        ...(args.fullPage === undefined ? {} : { fullPage: args.fullPage }),
-        ...(args.format === undefined ? {} : { format: args.format }),
-        ...(args.quality === undefined ? {} : { quality: args.quality }),
-        ...(args.filePath === undefined ? {} : { filePath: args.filePath }),
-        ...(args.omitBackground === undefined ? {} : { omitBackground: args.omitBackground }),
-      });
+      const shot = await manager.takeScreenshot(args);
       if (shot.filePath) {
         return jsonResult({
           ok: true,

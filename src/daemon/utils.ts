@@ -1,5 +1,6 @@
 /** daemon 运行时目录、本地 socket / named pipe、PID 文件与参数序列化。 */
 import childProcess from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -53,8 +54,194 @@ export function getPidFilePath(sessionId: string): string {
   return path.join(getRuntimeHome(sessionId), 'daemon.pid');
 }
 
+export function getLockFilePath(sessionId: string): string {
+  assertValidSessionId(sessionId);
+  return path.join(getRuntimeHome(sessionId), 'daemon.lock');
+}
+
+export interface DaemonLockHandle {
+  readonly path: string;
+  readonly token: string;
+  /** 当前日志中的首个存活 claim 是否仍属于自己。 */
+  isHeld(): boolean;
+  /** 追加自己的 release 记录；不会删除或改写其它进程的 claim。 */
+  release(): void;
+}
+
+interface DaemonLockRecord {
+  type?: 'claim' | 'release';
+  pid: number;
+  token: string;
+  startedAt: string;
+}
+
+export interface AcquireDaemonLockOptions {
+  pid?: number;
+  token?: string;
+  isProcessAlive?: (pid: number) => boolean;
+}
+
+export interface DaemonProcessRecord {
+  pid: number;
+  /** 新格式带锁 token；历史纯数字 PID 文件兼容为 null。 */
+  token: string | null;
+  startedAt?: string;
+}
+
+export function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error instanceof Error && 'code' in error && error.code === 'EPERM';
+  }
+}
+
 function isEnoent(error: unknown): boolean {
   return error instanceof Error && 'code' in error && error.code === 'ENOENT';
+}
+
+function writeAll(fd: number, content: string): void {
+  const buffer = Buffer.from(content, 'utf8');
+  let offset = 0;
+  while (offset < buffer.length) {
+    offset += fs.writeSync(fd, buffer, offset, buffer.length - offset);
+  }
+}
+
+function readRuntimeFile(filePath: string, label: string): string | null {
+  if (IS_WINDOWS) {
+    try {
+      return fs.readFileSync(filePath, 'utf8');
+    } catch (error) {
+      if (isEnoent(error)) return null;
+      throw error;
+    }
+  }
+  try {
+    assertSecureRuntimeDir(path.dirname(filePath));
+    const stats = fs.lstatSync(filePath);
+    assertOwnedPath(label, filePath, stats, 'file');
+    if ((stats.mode & (fs.constants.S_IWGRP | fs.constants.S_IWOTH)) !== 0) {
+      throw new Error(`${label} ${filePath} 权限过宽`);
+    }
+    return fs.readFileSync(filePath, 'utf8');
+  } catch (error) {
+    if (isEnoent(error)) return null;
+    throw error;
+  }
+}
+
+function appendRuntimeFile(filePath: string, content: string, label: string): void {
+  if (IS_WINDOWS) {
+    fs.appendFileSync(filePath, content, { encoding: 'utf8', mode: 0o600 });
+    return;
+  }
+  assertSecureRuntimeDir(path.dirname(filePath));
+  const fd = fs.openSync(
+    filePath,
+    fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_APPEND | fs.constants.O_NOFOLLOW,
+    0o600
+  );
+  try {
+    const stats = fs.fstatSync(fd);
+    assertOwnedPath(label, filePath, stats, 'file');
+    if ((stats.mode & (fs.constants.S_IWGRP | fs.constants.S_IWOTH)) !== 0) {
+      throw new Error(`${label} ${filePath} 权限过宽`);
+    }
+    writeAll(fd, content);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function parseLockRecord(line: string): DaemonLockRecord | null {
+  if (line.trim() === '') return null;
+  try {
+    const value = JSON.parse(line) as Partial<DaemonLockRecord>;
+    if (
+      typeof value.pid !== 'number' ||
+      !Number.isInteger(value.pid) ||
+      value.pid <= 0 ||
+      typeof value.token !== 'string' ||
+      value.token === ''
+    ) {
+      return null;
+    }
+    return {
+      type: value.type === 'release' ? 'release' : 'claim',
+      pid: value.pid,
+      token: value.token,
+      startedAt: typeof value.startedAt === 'string' ? value.startedAt : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function activeLockClaims(
+  lockPath: string,
+  isAlive: (pid: number) => boolean
+): DaemonLockRecord[] {
+  const content = readRuntimeFile(lockPath, 'daemon 锁日志');
+  if (content === null) return [];
+  const active = new Map<string, DaemonLockRecord>();
+  for (const line of content.split(/\r?\n/)) {
+    const record = parseLockRecord(line);
+    if (!record) continue;
+    if (record.type === 'release') {
+      active.delete(record.token);
+      continue;
+    }
+    if (isAlive(record.pid)) active.set(record.token, record);
+    else active.delete(record.token);
+  }
+  return [...active.values()];
+}
+
+/**
+ * 用追加式 claim 日志选主，避免“发现陈旧锁 -> unlink -> 重建”的 ABA：
+ * 竞争者只追加自己的唯一 token，再按日志顺序选首个仍存活的 claim。
+ *
+ * - 追加顺序保证后写者能看到先写者，因此同一时刻最多一个 claim 胜出；
+ * - 死进程或已 release 的记录被忽略，不需要删除任何现有文件；
+ * - 落败者追加自己的 release，后续重试不会被自己的旧 claim 阻塞。
+ */
+export function acquireDaemonLock(
+  sessionId: string,
+  options: AcquireDaemonLockOptions = {}
+): DaemonLockHandle | null {
+  assertValidSessionId(sessionId);
+  const lockPath = getLockFilePath(sessionId);
+  fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
+  if (!IS_WINDOWS) assertSecureRuntimeDir(path.dirname(lockPath));
+  const pid = options.pid ?? process.pid;
+  const token = options.token ?? randomUUID();
+  const isAlive = options.isProcessAlive ?? isProcessAlive;
+  const startedAt = new Date().toISOString();
+  const append = (record: DaemonLockRecord): void => {
+    // 前导换行同时兼容旧版没有尾随换行的单 JSON 锁文件。
+    appendRuntimeFile(lockPath, `\n${JSON.stringify(record)}\n`, 'daemon 锁日志');
+  };
+  append({ type: 'claim', pid, token, startedAt });
+  const owner = activeLockClaims(lockPath, isAlive)[0];
+  if (owner?.token !== token) {
+    append({ type: 'release', pid, token, startedAt });
+    return null;
+  }
+  let released = false;
+  const isHeld = (): boolean =>
+    !released && activeLockClaims(lockPath, isAlive)[0]?.token === token;
+  return {
+    path: lockPath,
+    token,
+    isHeld,
+    release: () => {
+      if (released) return;
+      released = true;
+      append({ type: 'release', pid, token, startedAt: new Date().toISOString() });
+    },
+  };
 }
 
 function assertOwnedPath(label: string, filePath: string, stats: fs.Stats, expectedType: 'dir' | 'file' | 'socket'): void {
@@ -92,35 +279,109 @@ export function assertSecureSocketPath(socketPath: string): void {
   assertOwnedPath('daemon socket', socketPath, stats, 'socket');
 }
 
-function readPidFile(pidFile: string): string | null {
-  if (IS_WINDOWS) {
-    try {
-      return fs.readFileSync(pidFile, 'utf-8');
-    } catch (error) {
-      if (isEnoent(error)) return null;
-      throw error;
-    }
+function parseDaemonProcessRecord(content: string): DaemonProcessRecord | null {
+  const text = content.trim();
+  if (/^\d+$/.test(text)) {
+    const pid = Number.parseInt(text, 10);
+    return Number.isSafeInteger(pid) && pid > 0 ? { pid, token: null } : null;
   }
   try {
-    assertSecureRuntimeDir(path.dirname(pidFile));
-    const stats = fs.lstatSync(pidFile);
-    assertOwnedPath('daemon PID 文件', pidFile, stats, 'file');
-    if ((stats.mode & (fs.constants.S_IWGRP | fs.constants.S_IWOTH)) !== 0) {
-      throw new Error(`daemon PID 文件 ${pidFile} 权限过宽`);
+    const value = JSON.parse(text) as Partial<DaemonProcessRecord>;
+    if (
+      typeof value.pid !== 'number' ||
+      !Number.isSafeInteger(value.pid) ||
+      value.pid <= 0 ||
+      (value.token !== null && typeof value.token !== 'string')
+    ) {
+      return null;
     }
-    return fs.readFileSync(pidFile, 'utf8');
+    return {
+      pid: value.pid,
+      token: typeof value.token === 'string' && value.token !== '' ? value.token : null,
+      ...(typeof value.startedAt === 'string' ? { startedAt: value.startedAt } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function getDaemonProcessRecord(sessionId: string): DaemonProcessRecord | null {
+  assertValidSessionId(sessionId);
+  const content = readRuntimeFile(getPidFilePath(sessionId), 'daemon PID 文件');
+  if (content === null) return null;
+  return parseDaemonProcessRecord(content);
+}
+
+export function getDaemonPid(sessionId: string): number | null {
+  return getDaemonProcessRecord(sessionId)?.pid ?? null;
+}
+
+export function isSameDaemonProcess(
+  current: DaemonProcessRecord | null,
+  observed: DaemonProcessRecord
+): boolean {
+  return current !== null && current.pid === observed.pid && current.token === observed.token;
+}
+
+/** stop 请求带 owner token 时只允许停止当前持锁 daemon；无 token 仅兼容旧客户端。 */
+export function isDaemonStopAuthorized(
+  requestedOwnerToken: string | undefined,
+  currentOwnerToken: string | null
+): boolean {
+  return (
+    requestedOwnerToken === undefined ||
+    (currentOwnerToken !== null && requestedOwnerToken === currentOwnerToken)
+  );
+}
+
+export function writeDaemonPidFile(
+  sessionId: string,
+  record: DaemonProcessRecord & { token: string }
+): void {
+  assertValidSessionId(sessionId);
+  const runtimeDir = getRuntimeHome(sessionId);
+  const pidFile = getPidFilePath(sessionId);
+  fs.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
+  if (!IS_WINDOWS) assertSecureRuntimeDir(runtimeDir);
+  const tempFile = `${pidFile}.${record.pid}.${record.token}.tmp`;
+  const payload = JSON.stringify(record);
+  try {
+    if (IS_WINDOWS) {
+      fs.writeFileSync(tempFile, payload, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    } else {
+      const fd = fs.openSync(
+        tempFile,
+        fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW,
+        0o600
+      );
+      try {
+        writeAll(fd, payload);
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+    fs.renameSync(tempFile, pidFile);
   } catch (error) {
-    if (isEnoent(error)) return null;
+    try {
+      fs.unlinkSync(tempFile);
+    } catch {
+      // ignore
+    }
     throw error;
   }
 }
 
-export function getDaemonPid(sessionId: string): number | null {
+export function removeDaemonPidFile(sessionId: string, ownerToken: string): boolean {
   assertValidSessionId(sessionId);
-  const content = readPidFile(getPidFilePath(sessionId));
-  if (content === null) return null;
-  const pid = Number.parseInt(content.trim(), 10);
-  return Number.isFinite(pid) && pid > 0 ? pid : null;
+  const current = getDaemonProcessRecord(sessionId);
+  if (current?.token !== ownerToken) return false;
+  try {
+    fs.unlinkSync(getPidFilePath(sessionId));
+    return true;
+  } catch (error) {
+    if (isEnoent(error)) return false;
+    throw error;
+  }
 }
 
 const verifiedDaemonPids = new Map<number, boolean>();

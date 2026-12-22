@@ -10,7 +10,8 @@ description: 通过 MCP 在真实思源前端（默认桌面客户端 Electron�
 ## 基本流程
 
 1. `list_pages` 查看已有页面；没有就用 `new_page` 创建。默认 `target:"electron"` + `frontend:"app"`：连接/启动桌面客户端并采纳其主窗口。要 Chrome 打开思源前端时传 `target:"browser"`：默认 `frontend:"desktop"`（1600x1000），移动端传 `target:"browser", frontend:"mobile"`（390x844 + iPhone 13 触摸/DPR/UA）。browser 默认有头显示 Chrome 窗口；本地内核未运行时自动拉起思源桌面端（可用 `workspace` 指定工作空间），显式 `url` 或 `SIYUAN_PORT` 指向的运行实例不自动拉起。需要干净 cookie/storage 时只能在 browser 模式传 `isolatedContext`。
-2. 先 `take_snapshot` 拿到可交互元素和 `uid`（格式 `[uid=e12]`）；元素很多的大页面用 `selector` 只抓子树。
+   页面级工具的 `pageId` 可省略（默认用 `select_page` 选中的页面）；`select_page` / `close_page` 必须显式给 `pageId`。
+2. 先 `take_snapshot` 拿到可交互元素和 `uid`（格式 `[uid=1_12]`）；元素很多的大页面用 `selector` 只抓子树。
 3. 用 `uid` 或唯一 `selector` 调用 `click` / `hover` / `fill` / `press_key` / `drag`。动作会自动等待字体与有限动画落定；`includeSnapshot:true` 可顺带拿新快照。
 4. 读事实优先 `get_css_styles`（computed、inline、盒模型、自定义属性、`::before`/`::after`；传 `pseudo` 时 box/visible 属于伪元素，inline 属于宿主）；更复杂的数据用 `evaluate_script`。
 5. 视觉证据用 `take_screenshot`。大图或批量截图传 `filePath`，只返回路径和字节数，避免 base64 占满上下文；不传则返回 image content。
@@ -24,14 +25,16 @@ description: 通过 MCP 在真实思源前端（默认桌面客户端 Electron�
 - `target:"electron"` 只支持 `frontend:"app"`，不接受 `url` / `device` / `isolatedContext`。`frontend:"desktop"` / `"mobile"` 未显式指定 target 时自动走 browser。
 - electron launch 的 `resize_page` / `emulate(viewport)` 调整的是桌面窗口内容尺寸（受窗口最小尺寸限制，以返回值为准）；attach 模式用 CDP 模拟视口。
 - browser 模式默认有头显示 Chrome（设 `SIYUAN_DEVTOOLS_HEADED=0` 可切回 headless）并开启 CDP focus emulation，避免页面在后台时 rAF/动画被节流；默认 URL 的思源内核不可达时会自动拉起桌面客户端，显式 `url` 或 `SIYUAN_PORT` 不可达时报 `SIYUAN_SERVER_UNAVAILABLE` 而不另起客户端。`take_screenshot` 走 CDP 截图，不会重置移动端设备模拟。
-- `uid` 每次 `take_snapshot` 都会重建；导航或 DOM 大改后旧的会报 `STALE_UID`，重新快照即可。
+- `uid` 形如 `1_12`（快照代次_序号）；每次 `take_snapshot` 换新代次，旧 uid 以及导航后、元素被移除后的 uid 都会报 `STALE_UID`，重新快照即可。
+- `take_screenshot(filePath)` 只能写 server cwd、系统临时目录或 `--filesystem-root` 下的路径（`--allow-unrestricted-paths` 可放开）；越界报 `PATH_NOT_ALLOWED`。
+- `list_pages` 的 `theme`/`density` 是现读 observed；`overrides` 是完整 emulation override 集合（requested）。`emulate` 是整组替换：没传的字段会被清除并回退。
 - `selector` 必须唯一命中，否则报 `SELECTION_AMBIGUOUS`；用 `[data-type=x]`、`:nth-child()` 等收窄，优先用快照里的 `uid`。
 - 思源明暗主题由 `data-theme-mode` **和主题样式表**共同决定；只改属性无效。用 `emulate(theme)` 或 `new_page(theme)`，不要手改属性。
 - 移动端没有 `compact` 密度；不要对 `frontend:"mobile"` 调 `emulate(density:"compact")`。
 - `evaluate_script` 是任意 JS（可改 DOM、发请求），属高风险；只读需求优先 `get_css_styles` / `take_snapshot`。
 - 工具失败返回 `isError:true`，正文是 `{code,message}` JSON；按 `code` 分支处理（如 `STALE_UID`、`SELECTION_AMBIGUOUS`、`PAGE_NOT_FOUND`、`ELECTRON_ATTACH_REQUIRED`）。
-- 与 `vite-plugin-siyuan` 联调：先 `new_page` 确保思源客户端/内核已运行，再跑 `pnpm dev` 或 `vite build --watch`；watch 期间保持客户端和 daemon 存活，`sdc stop` 或 MCP 退出会一并关闭由它拉起的桌面端和内核。
-- 页面由 MCP server 进程持有；stdio 连接断开时 browser 页面会关闭，electron attach 只断开连接、不关闭用户桌面窗口。
+- 与 `vite-plugin-siyuan` 联调：先 `new_page` 确保思源客户端/内核已运行，再跑 `pnpm dev` 或 `vite build --watch`；watch 期间保持客户端和 daemon 存活。
+- 测试/验收结束后不要主动关闭可调试客户端（不要点「退出应用」或杀进程）：electron launch 的客户端在 MCP 会话期间保持运行，方便用户查看和后续轮次复用同一页面；`close_page` 只是关闭/解除跟踪单个页面（browser 页面不能关最后一个；electron 只解除 MCP 跟踪、不关闭桌面窗口）。真正回收发生在 MCP 退出或 `sdc stop`：只关闭本次 launch 拉起的客户端/页面，不影响 attach 的用户客户端。
 
 ## 资料
 

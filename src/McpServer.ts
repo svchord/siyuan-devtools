@@ -6,8 +6,10 @@ import { McpServer as SdkMcpServer } from '@modelcontextprotocol/sdk/server/mcp.
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { ServerConfig } from './config/ServerConfig.ts';
 import { McpContext } from './McpContext.ts';
+import { toolError } from './McpResponse.ts';
 import type { ToolHandler } from './ToolHandler.ts';
 import { registerTools } from './tools/tools.ts';
+import { UserError } from './utils/errors.ts';
 import { createLogger, type Logger } from './utils/logger.ts';
 import { VERSION } from './version.ts';
 
@@ -26,6 +28,7 @@ export class McpServer {
   readonly #handlers: Map<string, ToolHandler>;
   #context: McpContext | null;
   #closed = false;
+  #closePromise: Promise<void> | null = null;
 
   constructor(
     config: ServerConfig = ServerConfig.create({ env: process.env }),
@@ -47,6 +50,7 @@ export class McpServer {
   }
 
   private getContext(): McpContext {
+    if (this.#closed) throw new UserError('MCP server 已关闭', 'SERVER_CLOSED');
     if (!this.#context) this.#context = new McpContext(this.config, this.#log);
     return this.#context;
   }
@@ -61,6 +65,7 @@ export class McpServer {
     args: Record<string, unknown> = {},
     options: { signal?: AbortSignal } = {}
   ): Promise<CallToolResult> {
+    if (this.#closed) return toolError(new UserError('MCP server 已关闭', 'SERVER_CLOSED'));
     const handler = this.#handlers.get(name);
     if (!handler) {
       return { isError: true, content: [{ type: 'text', text: `工具不存在：${name}` }] };
@@ -68,10 +73,13 @@ export class McpServer {
     return handler.handle(args, this.getContext(), options);
   }
 
-  async close(): Promise<void> {
-    if (this.#closed) return;
+  close(): Promise<void> {
+    if (this.#closePromise) return this.#closePromise;
     this.#closed = true;
-    await this.server.close().catch(() => undefined);
-    if (this.#context) await this.#context.close();
+    this.#closePromise = (async () => {
+      await this.server.close().catch(() => undefined);
+      if (this.#context) await this.#context.close();
+    })();
+    return this.#closePromise;
   }
 }

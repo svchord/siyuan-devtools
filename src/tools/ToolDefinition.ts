@@ -20,6 +20,16 @@ export interface ToolCallOptions {
   signal?: AbortSignal;
 }
 
+/**
+ * ToolHandler 在调用 handler 之前会把缺省的 pageId 解析为当前选中页，
+ * 所以 handler 里看到的 pageId 一定是 number（schema 中仍为可选）。
+ */
+export type ResolvedArgs<Shape extends ZodRawShape> = z.infer<z.ZodObject<Shape>> extends infer T
+  ? T extends { pageId?: number | undefined }
+    ? Omit<T, 'pageId'> & { pageId: number }
+    : T
+  : never;
+
 export interface ToolDefinition<Shape extends ZodRawShape = ZodRawShape> {
   name: string;
   title: string;
@@ -27,7 +37,7 @@ export interface ToolDefinition<Shape extends ZodRawShape = ZodRawShape> {
   inputSchema: Shape;
   annotations: ToolAnnotations;
   concurrency: ToolConcurrency;
-  handler: (args: z.infer<z.ZodObject<Shape>>, context: McpContext, options?: ToolCallOptions) => Promise<unknown>;
+  handler: (args: ResolvedArgs<Shape>, context: McpContext, options?: ToolCallOptions) => Promise<unknown>;
 }
 
 export type AnyToolDefinition = {
@@ -67,4 +77,13 @@ export const targetObject = z.object({
   selector: z.string().min(1).optional().describe('CSS 选择器；与 uid 二选一'),
 });
 
-export const pageIdField = z.number().int().positive().describe('页面 ID，由 list_pages / new_page 返回');
+/** 页面级工具的 pageId：可省略，缺省使用 select_page 选中的页面。 */
+export const pageIdField = z
+  .number()
+  .int()
+  .positive()
+  .optional()
+  .describe('页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）');
+
+/** select_page / close_page 等生命周期工具仍需显式给出 pageId。 */
+export const requiredPageIdField = z.number().int().positive().describe('页面 ID，由 list_pages / new_page 返回');

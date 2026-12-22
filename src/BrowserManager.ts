@@ -38,8 +38,70 @@ export interface BrowserManagerOptions {
   onElectronDisconnected?: (connection: ElectronConnection) => void;
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolveDelay) => setTimeout(resolveDelay, ms));
+export interface BrowserManagerDependencies {
+  launchBrowser?: typeof chromium.launch;
+  connectOverCdp?: (url: string, options?: { timeout?: number }) => Promise<Browser>;
+  launchElectron?: typeof electron.launch;
+  findFreePort?: typeof findFreePort;
+  findRunningSiyuanProcess?: typeof findRunningSiyuanProcess;
+  resolveElectronExecutable?: typeof resolveElectronExecutable;
+  buildElectronLaunchArgs?: typeof buildElectronLaunchArgs;
+}
+
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolveDelay, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout>;
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolveDelay();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function closedError(): EnvironmentError {
+  return new EnvironmentError('浏览器管理器已关闭', 'BROWSER_MANAGER_CLOSED');
+}
+
+function isClosedError(cause: unknown): boolean {
+  return cause instanceof EnvironmentError && cause.code === 'BROWSER_MANAGER_CLOSED';
+}
+
+async function closeWithTimeout(close: () => Promise<void>, timeoutMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      close().catch(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function settleWithTimeout(promises: readonly Promise<unknown>[], timeoutMs: number): Promise<void> {
+  if (promises.length === 0) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      Promise.allSettled(promises).then(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 export class BrowserManager {
@@ -47,19 +109,41 @@ export class BrowserManager {
   private browserPromise: Promise<Browser> | null = null;
   private electron: ElectronConnection | null = null;
   private electronPromise: Promise<ElectronConnection> | null = null;
+  private readonly electronConnections = new Set<ElectronConnection>();
+  private readonly disconnectedElectrons = new WeakSet<ElectronConnection>();
+  private readonly closedElectrons = new WeakSet<ElectronConnection>();
   private readonly contexts = new Map<string, BrowserContext>();
+  private readonly pendingContexts = new Set<Promise<BrowserContext>>();
+  private readonly closeController = new AbortController();
+  private closePromise: Promise<void> | null = null;
+  private closed = false;
   private readonly config: ServerConfig;
   private readonly log: (message: string) => void;
   private readonly options: BrowserManagerOptions;
+  private readonly dependencies: Required<BrowserManagerDependencies>;
 
   constructor(
     config: ServerConfig = ServerConfig.create({ env: process.env }),
     log: (message: string) => void = () => undefined,
-    options: BrowserManagerOptions = {}
+    options: BrowserManagerOptions = {},
+    dependencies: BrowserManagerDependencies = {}
   ) {
     this.config = config;
     this.log = log;
     this.options = options;
+    this.dependencies = {
+      launchBrowser:
+        dependencies.launchBrowser ?? ((launchOptions) => chromium.launch(launchOptions)),
+      connectOverCdp:
+        dependencies.connectOverCdp ??
+        ((url, connectOptions) => chromium.connectOverCDP(url, connectOptions)),
+      launchElectron:
+        dependencies.launchElectron ?? ((launchOptions) => electron.launch(launchOptions)),
+      findFreePort: dependencies.findFreePort ?? findFreePort,
+      findRunningSiyuanProcess: dependencies.findRunningSiyuanProcess ?? findRunningSiyuanProcess,
+      resolveElectronExecutable: dependencies.resolveElectronExecutable ?? resolveElectronExecutable,
+      buildElectronLaunchArgs: dependencies.buildElectronLaunchArgs ?? buildElectronLaunchArgs,
+    };
   }
 
   get electronConnection(): ElectronConnection | null {
@@ -70,18 +154,28 @@ export class BrowserManager {
     return this.browser;
   }
 
+  private assertOpen(): void {
+    if (this.closed) throw closedError();
+  }
+
   async ensureBrowser(): Promise<Browser> {
+    this.assertOpen();
     if (this.browser && this.browser.isConnected()) return this.browser;
     if (this.browserPromise) return this.browserPromise;
     const headless = this.config.headless;
     const channel = this.config.browserChannel;
     this.log(`Launching Chrome (channel=${channel}, headless=${headless})`);
-    this.browserPromise = chromium
-      .launch({ channel, headless })
-      .then((browser) => {
+    let pending!: Promise<Browser>;
+    pending = (async () => {
+      try {
+        const browser = await this.dependencies.launchBrowser({ channel, headless });
+        if (this.closed) {
+          await browser.close().catch(() => undefined);
+          throw closedError();
+        }
         this.browser = browser;
         this.log(`Chrome launched (channel=${channel})`);
-        browser.on('disconnected', () => {
+        browser.once('disconnected', () => {
           if (this.browser !== browser) return;
           this.browser = null;
           this.browserPromise = null;
@@ -89,24 +183,41 @@ export class BrowserManager {
           this.options.onBrowserDisconnected?.();
         });
         return browser;
-      })
-      .catch((cause: unknown) => {
-        this.browserPromise = null;
+      } catch (cause: unknown) {
+        if (isClosedError(cause)) throw cause;
+        if (this.closed) throw closedError();
         this.log(`Chrome launch failed: ${describeError(cause)}`);
         throw new EnvironmentError(
           `无法启动 Chrome（channel=${channel}）：${describeError(cause)}；确认已安装 Chrome，或设置 --browser-channel / SIYUAN_DEVTOOLS_BROWSER_CHANNEL`,
           'BROWSER_LAUNCH_FAILED'
         );
-      });
-    return this.browserPromise;
+      } finally {
+        if (this.browserPromise === pending) this.browserPromise = null;
+      }
+    })();
+    this.browserPromise = pending;
+    return pending;
   }
 
   async getContext(name: string | null): Promise<{ context: BrowserContext; key: string }> {
+    this.assertOpen();
     const key = name ?? '__default__';
     const existing = this.contexts.get(key);
     if (existing) return { context: existing, key };
     const browser = await this.ensureBrowser();
-    const context = await browser.newContext({ viewport: DESKTOP_VIEWPORT, locale: 'zh-CN' });
+    this.assertOpen();
+    const contextPromise = browser.newContext({ viewport: DESKTOP_VIEWPORT, locale: 'zh-CN' });
+    this.pendingContexts.add(contextPromise);
+    let context: BrowserContext;
+    try {
+      context = await contextPromise;
+    } finally {
+      this.pendingContexts.delete(contextPromise);
+    }
+    if (this.closed) {
+      await context.close().catch(() => undefined);
+      throw closedError();
+    }
     this.contexts.set(key, context);
     return { context, key };
   }
@@ -121,21 +232,73 @@ export class BrowserManager {
   }
 
   async waitForAppPages(conn: ElectronConnection, timeout: number): Promise<Page[]> {
+    this.assertOpen();
     const deadline = Date.now() + timeout;
     for (;;) {
-      const appPages = this.electronPagesList(conn).filter(
-        (page) => !page.isClosed() && isSiyuanAppUrl(page.url())
-      );
-      if (appPages.length > 0) return appPages;
+      this.assertOpen();
+      if (this.disconnectedElectrons.has(conn)) return [];
+      let appPages: Page[] = [];
+      try {
+        appPages = this.electronPagesList(conn).filter(
+          (page) => !page.isClosed() && isSiyuanAppUrl(page.url())
+        );
+      } catch {
+        return [];
+      }
+      if (
+        appPages.length > 0 &&
+        !this.disconnectedElectrons.has(conn) &&
+        !this.closedElectrons.has(conn) &&
+        this.isElectronConnectionAlive(conn)
+      ) {
+        return appPages;
+      }
+      if (appPages.length > 0) return [];
       if (Date.now() >= deadline) return [];
-      await delay(200);
+      await delay(200, this.closeController.signal);
     }
   }
 
   private clearElectron(conn: ElectronConnection): void {
+    this.electronConnections.delete(conn);
+    this.disconnectedElectrons.add(conn);
+    this.closedElectrons.add(conn);
     if (this.electron !== conn) return;
     this.electron = null;
     this.options.onElectronDisconnected?.(conn);
+  }
+
+  private registerElectronConnection(conn: ElectronConnection): void {
+    this.electronConnections.add(conn);
+    if (conn.mode === 'launch') {
+      conn.app.once('close', () => this.clearElectron(conn));
+    } else {
+      conn.browser.once('disconnected', () => this.clearElectron(conn));
+    }
+  }
+
+  private isElectronConnectionAlive(conn: ElectronConnection): boolean {
+    if (this.disconnectedElectrons.has(conn) || this.closedElectrons.has(conn)) return false;
+    if (conn.mode === 'attach') return conn.browser.isConnected();
+    try {
+      const child = conn.app.process();
+      return child.exitCode === null && !child.killed;
+    } catch {
+      // 某些 fake/旧版 ElectronApplication 不暴露 process()，由 close 监听兜底。
+      return true;
+    }
+  }
+
+  private async closeElectronConnection(conn: ElectronConnection): Promise<void> {
+    if (this.closedElectrons.has(conn)) return;
+    this.closedElectrons.add(conn);
+    this.electronConnections.delete(conn);
+    this.disconnectedElectrons.add(conn);
+    if (conn.mode === 'launch') {
+      await closeWithTimeout(() => conn.app.close(), 5_000);
+    } else {
+      await closeWithTimeout(() => conn.browser.close(), 5_000);
+    }
   }
 
   private async attachElectron(
@@ -144,10 +307,11 @@ export class BrowserManager {
   ): Promise<ElectronConnection | null> {
     let browser: Browser;
     try {
-      browser = await chromium.connectOverCDP(endpoint.url, {
+      browser = await this.dependencies.connectOverCdp(endpoint.url, {
         timeout: Math.min(Math.max(timeout, 2_000), 10_000),
       });
     } catch (cause) {
+      if (this.closed) throw closedError();
       if (endpoint.explicit) {
         throw new EnvironmentError(
           `无法连接桌面客户端调试端口 ${endpoint.url}：${describeError(cause)}`,
@@ -156,38 +320,59 @@ export class BrowserManager {
       }
       return null;
     }
-    const conn: ElectronConnection = { mode: 'attach', browser, endpoint: endpoint.url };
-    const wait = endpoint.explicit ? Math.min(timeout, 5_000) : Math.min(timeout, 1_500);
-    const pages = await this.waitForAppPages(conn, wait);
-    if (pages.length === 0) {
+    if (this.closed) {
       await browser.close().catch(() => undefined);
-      if (endpoint.explicit) {
+      throw closedError();
+    }
+    const conn: ElectronConnection = { mode: 'attach', browser, endpoint: endpoint.url };
+    this.registerElectronConnection(conn);
+    try {
+      const wait = endpoint.explicit ? Math.min(timeout, 5_000) : Math.min(timeout, 1_500);
+      const pages = await this.waitForAppPages(conn, wait);
+      if (pages.length > 0) return conn;
+      if (endpoint.explicit && !this.closed) {
         throw new EnvironmentError(
           `调试地址 ${endpoint.url} 上没有找到 SiYuan 桌面窗口（/stage/build/app/）`,
           'ELECTRON_ATTACH_FAILED'
         );
       }
+      await this.closeElectronConnection(conn);
+      if (this.closed) throw closedError();
       return null;
+    } catch (cause) {
+      await this.closeElectronConnection(conn);
+      throw cause;
     }
-    browser.on('disconnected', () => this.clearElectron(conn));
-    return conn;
   }
 
   private async launchElectron(workspace: string | undefined, timeout: number): Promise<ElectronConnection> {
-    const executablePath = resolveElectronExecutable({
+    const executablePath = this.dependencies.resolveElectronExecutable({
       ...(this.config.electronExecutablePath ? { executablePath: this.config.electronExecutablePath } : {}),
     });
-    const port = await findFreePort().catch(() => 0);
+    const port = await this.dependencies.findFreePort().catch(() => 0);
+    this.assertOpen();
     // 未显式指定工作空间时不传 --workspace，让思源复用其上次使用的工作空间与配置。
-    const args = buildElectronLaunchArgs({
+    const args = this.dependencies.buildElectronLaunchArgs({
       ...(workspace === undefined ? {} : { workspace }),
       ...(port ? { port } : {}),
     });
     this.log(`Launching SiYuan desktop: ${executablePath} ${args.join(' ')}`);
     let app: ElectronApplication;
     try {
-      app = await electron.launch({ executablePath, args, timeout: Math.max(timeout, 1_000) });
+      // ELECTRON_RUN_AS_NODE=1（常见于 Electron 宿主终端）会让 Electron 退化成 Node 运行并报 bad option。
+      const launchEnv: Record<string, string> = {};
+      for (const [key, value] of Object.entries(process.env)) {
+        if (value !== undefined) launchEnv[key] = value;
+      }
+      delete launchEnv.ELECTRON_RUN_AS_NODE;
+      app = await this.dependencies.launchElectron({
+        executablePath,
+        args,
+        timeout: Math.max(timeout, 1_000),
+        env: launchEnv,
+      });
     } catch (cause) {
+      if (this.closed) throw closedError();
       const detail = `${describeError(cause)} ${String((cause as { log?: unknown } | null)?.log ?? '')}`;
       if (/single instance/i.test(detail)) {
         this.log('Electron launch blocked by single-instance lock');
@@ -199,43 +384,82 @@ export class BrowserManager {
       this.log(`Electron launch failed: ${describeError(cause)}`);
       throw new EnvironmentError(`启动 SiYuan 桌面客户端失败：${describeError(cause)}`, 'ELECTRON_LAUNCH_FAILED');
     }
-    const conn: ElectronConnection = { mode: 'launch', app, executablePath };
-    const pages = await this.waitForAppPages(conn, timeout);
-    if (pages.length === 0) {
+    if (this.closed) {
       await app.close().catch(() => undefined);
-      throw new EnvironmentError(
-        'SiYuan 桌面客户端已启动，但未出现 /stage/build/app/ 主窗口；若是首次运行，请先打开思源选择工作空间，或通过 workspace 参数指定工作空间',
-        'ELECTRON_LAUNCH_FAILED'
-      );
+      throw closedError();
     }
-    app.on('close', () => this.clearElectron(conn));
-    return conn;
+    const conn: ElectronConnection = { mode: 'launch', app, executablePath };
+    this.registerElectronConnection(conn);
+    try {
+      const pages = await this.waitForAppPages(conn, timeout);
+      if (pages.length > 0) return conn;
+      if (!this.closed) {
+        throw new EnvironmentError(
+          'SiYuan 桌面客户端已启动，但未出现 /stage/build/app/ 主窗口；若是首次运行，请先打开思源选择工作空间，或通过 workspace 参数指定工作空间',
+          'ELECTRON_LAUNCH_FAILED'
+        );
+      }
+      throw closedError();
+    } catch (cause) {
+      await this.closeElectronConnection(conn);
+      throw cause;
+    }
   }
 
   async ensureElectron(workspace: string | undefined, timeout: number): Promise<ElectronConnection> {
-    if (this.electron) return this.electron;
+    this.assertOpen();
+    if (this.electron) {
+      if (this.isElectronConnectionAlive(this.electron)) return this.electron;
+      this.clearElectron(this.electron);
+    }
     if (this.electronPromise) return this.electronPromise;
-    this.electronPromise = (async () => {
-      const endpoint = this.config.electronEndpoint;
-      const attached = await this.attachElectron(endpoint, timeout);
-      if (attached) {
-        this.electron = attached;
-        return attached;
+    let pending!: Promise<ElectronConnection>;
+    pending = (async () => {
+      try {
+        const endpoint = this.config.electronEndpoint;
+        const attached = await this.attachElectron(endpoint, timeout);
+        if (this.closed) {
+          if (attached) await this.closeElectronConnection(attached);
+          throw closedError();
+        }
+        if (attached) {
+          if (!this.isElectronConnectionAlive(attached)) {
+            await this.closeElectronConnection(attached);
+            throw new EnvironmentError(
+              '桌面客户端调试连接在窗口就绪后已断开',
+              'ELECTRON_ATTACH_FAILED'
+            );
+          }
+          this.electron = attached;
+          return attached;
+        }
+        if (this.dependencies.findRunningSiyuanProcess()) {
+          throw new EnvironmentError(
+            '检测到 SiYuan 桌面客户端正在运行，但它没有开启远程调试端口。请用 SiYuan --remote-debugging-port=9222 重启客户端，或关闭它后让 MCP 启动桌面客户端，或改用 target:"browser"。',
+            'ELECTRON_ATTACH_REQUIRED'
+          );
+        }
+        const effectiveWorkspace = workspace ?? this.config.workspace ?? undefined;
+        const launched = await this.launchElectron(effectiveWorkspace, timeout);
+        if (this.closed) {
+          await this.closeElectronConnection(launched);
+          throw closedError();
+        }
+        if (!this.isElectronConnectionAlive(launched)) {
+          await this.closeElectronConnection(launched);
+          throw new EnvironmentError(
+            'SiYuan 桌面客户端在窗口就绪后已退出',
+            'ELECTRON_LAUNCH_FAILED'
+          );
+        }
+        this.electron = launched;
+        return launched;
+      } finally {
+        if (this.electronPromise === pending) this.electronPromise = null;
       }
-      if (findRunningSiyuanProcess()) {
-        throw new EnvironmentError(
-          '检测到 SiYuan 桌面客户端正在运行，但它没有开启远程调试端口。请用 SiYuan --remote-debugging-port=9222 重启客户端，或关闭它后让 MCP 启动桌面客户端，或改用 target:"browser"。',
-          'ELECTRON_ATTACH_REQUIRED'
-        );
-      }
-      const effectiveWorkspace = workspace ?? this.config.workspace ?? undefined;
-      const launched = await this.launchElectron(effectiveWorkspace, timeout);
-      this.electron = launched;
-      return launched;
-    })().finally(() => {
-      this.electronPromise = null;
-    });
-    return this.electronPromise;
+    })();
+    this.electronPromise = pending;
+    return pending;
   }
 
   async isUrlReachable(url: string, timeoutMs = 2_000): Promise<boolean> {
@@ -297,26 +521,31 @@ export class BrowserManager {
     await context.close().catch(() => undefined);
   }
 
-  async close(): Promise<void> {
-    for (const context of this.contexts.values()) {
-      await context.close().catch(() => undefined);
-    }
-    this.contexts.clear();
-    const conn = this.electron;
-    this.electron = null;
-    this.electronPromise = null;
-    if (conn) {
-      if (conn.mode === 'launch') {
-        await Promise.race([conn.app.close().catch(() => undefined), delay(5_000)]);
-      } else {
-        await conn.browser.close().catch(() => undefined);
+  close(): Promise<void> {
+    if (this.closePromise) return this.closePromise;
+    this.closePromise = (async () => {
+      this.closed = true;
+      if (!this.closeController.signal.aborted) this.closeController.abort(closedError());
+      const contexts = [...this.contexts.values()];
+      this.contexts.clear();
+      const connections = [...this.electronConnections];
+      const pending: Promise<unknown>[] = [];
+      if (this.browserPromise) pending.push(this.browserPromise.then(() => undefined));
+      if (this.electronPromise) pending.push(this.electronPromise.then(() => undefined));
+      for (const contextPromise of this.pendingContexts) {
+        pending.push(contextPromise.then(() => undefined));
       }
-    }
-    if (this.browser) {
+      this.electron = null;
+      this.electronPromise = null;
+      this.electronConnections.clear();
       const browser = this.browser;
       this.browser = null;
       this.browserPromise = null;
-      await browser.close().catch(() => undefined);
-    }
+      await Promise.allSettled(contexts.map((context) => context.close()));
+      await Promise.allSettled(connections.map((connection) => this.closeElectronConnection(connection)));
+      await settleWithTimeout(pending, 5_000);
+      if (browser) await closeWithTimeout(() => browser.close(), 5_000);
+    })();
+    return this.closePromise;
   }
 }

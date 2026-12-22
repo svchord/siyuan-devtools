@@ -236,3 +236,23 @@ describe('ConfigParser', () => {
     }
   });
 });
+describe('ServerConfig 输出路径策略', () => {
+  it('默认受限；env 与 CLI 可开启 / 追加根目录', () => {
+    const def = ServerConfig.create({ env: {} });
+    expect(def.allowUnrestrictedPaths).toBe(false);
+    expect(def.filesystemRoot).toBeNull();
+
+    const fromEnv = ServerConfig.create({
+      env: { SIYUAN_DEVTOOLS_ALLOW_UNRESTRICTED_PATHS: '1', SIYUAN_DEVTOOLS_FILESYSTEM_ROOT: '/tmp/shots' },
+    });
+    expect(fromEnv.allowUnrestrictedPaths).toBe(true);
+    expect(fromEnv.filesystemRoot).toBe('/tmp/shots');
+
+    const fromCli = ServerConfig.create({
+      env: { SIYUAN_DEVTOOLS_ALLOW_UNRESTRICTED_PATHS: '1' },
+      cliArgs: { allowUnrestrictedPaths: false, filesystemRoot: '/tmp/other' },
+    });
+    expect(fromCli.allowUnrestrictedPaths).toBe(false);
+    expect(fromCli.filesystemRoot).toBe('/tmp/other');
+  });
+});

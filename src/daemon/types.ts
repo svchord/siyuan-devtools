@@ -1,6 +1,6 @@
 /** 本地 daemon 协议类型：CLI 与后台 MCP 进程之间通过本地 socket 交换 JSON。 */
 export type DaemonMessage =
-  | { method: 'stop' }
+  | { method: 'stop'; ownerToken?: string }
   | { method: 'status' }
   | { method: 'invoke_tool'; tool: string; args?: Record<string, unknown> };
 
@@ -17,5 +17,7 @@ export interface DaemonStatusResult {
   socketPath: string;
   startDate: string;
   version: string;
+  /** 工具 zod schema 指纹：CLI 调用前比对，防止旧 daemon 静默丢弃新字段。 */
+  toolSchemaHash: string;
   args: string[];
 }

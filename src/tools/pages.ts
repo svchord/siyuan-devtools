@@ -1,11 +1,17 @@
 /** 页面生命周期、导航与等待。 */
 import { z } from 'zod';
 import { MUTATING, READ_ONLY } from './categories.ts';
-import { defineTool, pageIdField, type AnyToolDefinition } from './ToolDefinition.ts';
+import {
+  defineTool,
+  pageIdField,
+  requiredPageIdField,
+  type AnyToolDefinition,
+  type ResolvedArgs,
+} from './ToolDefinition.ts';
 
 const noArgs = defineTool({});
 
-const newPage = defineTool({
+export const newPageSchema = {
   target: z
     .enum(['electron', 'browser'])
     .optional()
@@ -41,30 +47,37 @@ const newPage = defineTool({
     .optional()
     .describe('electron launch 或 browser 自动拉起桌面端时指定工作空间路径；不传则复用思源上次工作空间（保留主题与插件配置）'),
   timeout: z.number().int().positive().optional().describe('导航/启动与就绪等待超时 ms，默认 20000'),
-});
+};
+export type NewPageArgs = ResolvedArgs<typeof newPageSchema>;
 
 const selectPage = defineTool({
-  pageId: pageIdField,
+  pageId: requiredPageIdField,
   bringToFront: z.boolean().optional().describe('是否带到前台，默认 false'),
 });
 
 const closePage = defineTool({
-  pageId: pageIdField,
+  pageId: requiredPageIdField,
 });
 
-const navigatePage = defineTool({
+export const navigatePageSchema = {
   pageId: pageIdField,
   type: z.enum(['url', 'back', 'forward', 'reload']).optional().describe('不传时：有 url 按 url，否则按 reload'),
   url: z.string().min(1).optional().describe('type=url 时的目标 http/https URL'),
   timeout: z.number().int().positive().optional().describe('超时 ms，默认 30000'),
-});
+};
+export type NavigateArgs = ResolvedArgs<typeof navigatePageSchema>;
 
-const waitFor = defineTool({
+export const waitForSchema = {
   pageId: pageIdField,
   text: z.array(z.string().min(1)).min(1).describe('要等待的文本列表，任一命中即可'),
   visible: z.boolean().optional().describe('是否要求元素可见，默认 false'),
   timeout: z.number().int().positive().optional().describe('超时 ms，默认 10000'),
-});
+};
+export type WaitForArgs = ResolvedArgs<typeof waitForSchema>;
+
+const newPage = defineTool(newPageSchema);
+const navigatePage = defineTool(navigatePageSchema);
+const waitFor = defineTool(waitForSchema);
 
 export const pageTools: AnyToolDefinition[] = [
   noArgs({
@@ -83,20 +96,7 @@ export const pageTools: AnyToolDefinition[] = [
       '打开调试目标：默认 electron（连接/启动思源桌面端）；target=browser 用 Chrome 打开思源前端，内核未运行时自动拉起桌面端。\n\n'
       + 'frontend=desktop/mobile 未指定 target 时自动走 browser；electron 仅支持 app 且不接受 url/device/isolatedContext。',
     annotations: MUTATING,
-    handler: async (args, manager) => ({
-      page: await manager.newPage({
-        ...(args.target === undefined ? {} : { target: args.target }),
-        ...(args.url === undefined ? {} : { url: args.url }),
-        ...(args.frontend === undefined ? {} : { frontend: args.frontend }),
-        ...(args.viewport === undefined ? {} : { viewport: args.viewport }),
-        ...(args.device === undefined ? {} : { device: args.device }),
-        ...(args.theme === undefined ? {} : { theme: args.theme }),
-        ...(args.density === undefined ? {} : { density: args.density }),
-        ...(args.isolatedContext === undefined ? {} : { isolatedContext: args.isolatedContext }),
-        ...(args.workspace === undefined ? {} : { workspace: args.workspace }),
-        ...(args.timeout === undefined ? {} : { timeout: args.timeout }),
-      }),
-    }),
+    handler: async (args, manager) => ({ page: await manager.newPage(args) }),
   }),
 
   selectPage({
@@ -124,17 +124,10 @@ export const pageTools: AnyToolDefinition[] = [
     name: 'navigate_page',
     title: 'Navigate page',
     description:
-      '导航页面（url/back/forward/reload），完成后等待思源前端就绪并恢复该页的 theme 与 density。\n\n'
-      + 'type=url 需要 url；back / forward / reload 不需要 url。',
+      '导航页面（url/back/forward/reload），完成后等待思源前端就绪并回放该页显式请求的 theme/density override。\n\n'
+      + 'type=url 需要 url；back / forward / reload 不需要 url。pageId 省略时使用当前选中页。',
     annotations: MUTATING,
-    handler: async (args, manager) => ({
-      page: await manager.navigatePage({
-        pageId: args.pageId,
-        ...(args.type === undefined ? {} : { type: args.type }),
-        ...(args.url === undefined ? {} : { url: args.url }),
-        ...(args.timeout === undefined ? {} : { timeout: args.timeout }),
-      }),
-    }),
+    handler: async (args, manager) => ({ page: await manager.navigatePage(args) }),
   }),
 
   waitFor({
@@ -142,12 +135,6 @@ export const pageTools: AnyToolDefinition[] = [
     title: 'Wait for text',
     description: '等待页面文本出现；visible=true 时要求包含该文本的元素可见。',
     annotations: READ_ONLY,
-    handler: async (args, manager) =>
-      manager.waitFor({
-        pageId: args.pageId,
-        text: args.text,
-        ...(args.visible === undefined ? {} : { visible: args.visible }),
-        ...(args.timeout === undefined ? {} : { timeout: args.timeout }),
-      }),
+    handler: async (args, manager) => manager.waitFor(args),
   }),
 ];

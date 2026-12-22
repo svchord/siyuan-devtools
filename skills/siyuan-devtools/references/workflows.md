@@ -93,6 +93,6 @@
 1. 先调用 `new_page`（默认 electron）打开思源客户端，确保内核在运行，再启动项目的 `pnpm dev`。
 2. watch 期间保持客户端和 MCP/daemon 存活：`sdc stop` 或 MCP 退出会关闭由它拉起的桌面端和内核。
 3. 用 `take_snapshot` / `get_css_styles` / `take_screenshot` 验收构建结果；产物变化由插件广播 `reloadUI`。
-4. 结束时先停止 watch，再关闭客户端或执行 `sdc stop`。
+4. 验收结束后停止 watch 即可，**不要手动退出可调试的思源客户端**（不要点「退出应用」或杀进程）：保持其运行方便用户检查，也方便后续轮次继续用 `list_pages` 复用同一页面。需要释放时才执行 `sdc stop` 或让 MCP 退出（只回收它 launch 的桌面端和内核；attach 的用户客户端不会被关闭）。
 
 已有手动启动的普通思源客户端时内核也已就绪；若接着用 devtools 的 electron 模式检查界面，仍需按硬规则处理远程调试端口。

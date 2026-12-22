@@ -53,7 +53,7 @@ API Token 只用于外部 HTTP API，siyuan-devtools 通过 CDP 操作页面，�
 | 读取与调试 | `get_css_styles`、`evaluate_script`、`take_screenshot`、`list_console_messages` |
 | 环境 | `emulate`、`resize_page` |
 
-元素目标支持两种写法（二选一）：`take_snapshot` 返回的 `uid`（推荐），或唯一命中的 CSS `selector`。完整参数见 `skills/siyuan-devtools/references/tools.md`。
+元素目标支持两种写法（二选一）：`take_snapshot` 返回的 `uid`（推荐），或唯一命中的 CSS `selector`。页面级工具的 `pageId` 可省略，缺省使用 `select_page` 选中的当前页面（`select_page` / `close_page` 仍需显式 `pageId`）。完整参数见 `skills/siyuan-devtools/references/tools.md`。
 
 ## CLI 参数
 
@@ -71,6 +71,8 @@ API Token 只用于外部 HTTP API，siyuan-devtools 通过 CDP 操作页面，�
 | `--electron-port <port>` / `--electron-cdp-url <url>` | 连接已有桌面端的调试端口 / CDP 地址（CLI URL 优先于端口） |
 | `--browser-channel <name>` | Playwright Chromium channel（默认 `chrome`） |
 | `--allow-insecure` | 允许非 loopback 的明文 HTTP URL |
+| `--allow-unrestricted-paths` | 允许 `take_screenshot` 的 `filePath` 写入任意路径（默认只允许 cwd、系统临时目录与 `--filesystem-root`） |
+| `--filesystem-root <dir>` | 追加允许 `take_screenshot` 写入的根目录 |
 | `--log-file <file>` | 将诊断日志追加写入文件（stdout 仍只保留 JSON-RPC） |
 | `--config <file>` | JSON 配置文件路径；文件字段使用同名 camelCase 键（如 `logFile`） |
 
@@ -103,6 +105,8 @@ API Token 只用于外部 HTTP API，siyuan-devtools 通过 CDP 操作页面，�
 | `SIYUAN_DEVTOOLS_HEADED` | 有头（显示窗口） | 设为 `0` / `false` / `no` / `off` 时浏览器改用 headless；`--headless` / `--no-headless` 优先 |
 | `SIYUAN_DEVTOOLS_BROWSER_CHANNEL` | `chrome` | Playwright 浏览器 channel（`--browser-channel` 优先） |
 | `SIYUAN_DEVTOOLS_ALLOW_INSECURE` | 未设置 | 设为 `1` 允许非 loopback 的明文 HTTP URL（`--allow-insecure` 优先） |
+| `SIYUAN_DEVTOOLS_ALLOW_UNRESTRICTED_PATHS` | 未设置 | 设为 `1` 允许 `take_screenshot` 的 `filePath` 写入任意路径 |
+| `SIYUAN_DEVTOOLS_FILESYSTEM_ROOT` | 未设置 | 追加允许 `take_screenshot` 写入的根目录 |
 | `SIYUAN_DEVTOOLS_LOG_FILE` | 未设置 | 诊断日志文件（`--log-file` 优先） |
 | `SIYUAN_DEVTOOLS_CONFIG` | 未设置 | JSON 配置文件路径（`--config` 优先） |
 | `SIYUAN_DEVTOOLS_SESSION_ID` | 未设置 | daemon CLI 的默认会话 ID（`--session-id` 优先） |
@@ -126,7 +130,7 @@ sdc new_page --target browser --frontend mobile
 sdc click --pageId 1 --selector '.protyle-wysiwyg'
 sdc fill --pageId 1 --selector 'input' --value '- hello'
 sdc take_screenshot --pageId 1 --filePath ./shot.png
-sdc drag --pageId 1 --from '{"uid":"e1"}' --to '{"selector":".target"}'
+sdc drag --pageId 1 --from '{"uid":"1_1"}' --to '{"selector":".target"}'
 sdc stop                                                            # 停止 daemon 并释放浏览器/桌面端
 ```
 
@@ -169,18 +173,20 @@ src/index.ts                 createSiyuanMcpServer / stdio 启动、日志与退
 src/McpServer.ts             MCP Server 包装：SDK server、懒加载 McpContext、工具处理器注册与 close
 src/BrowserManager.ts        Chrome 启动、Electron 附加/拉起、隔离上下文与连接关闭
 src/McpContext.ts            页面注册表、选中页、页面操作委托与任务队列入口
-src/McpPage.ts               单页状态与操作：console 收集、设备模拟、快照、交互、截图、等待
+src/McpPage.ts               单页状态与操作：console 收集、快照、交互、外观 override、等待（target 差异走 PageDriver）
+src/drivers/PageDriver.ts    页面级 target 差异的唯一落点：Chrome CDP 设备模拟/截图；Electron launch/attach 的视口、截图、聚焦与 bringToFront
+src/SnapshotStore.ts         Node 侧快照引用表：uid（快照代次_序号）→ 元素句柄，不把引用放页面 window
 src/collectors/PageCollector.ts  页面事件收集器（PageCollector / ConsoleCollector）
 src/McpResponse.ts           MCP 返回结果与错误码归一化
 src/ToolHandler.ts           单工具处理器：参数校验、并发队列调度、取消信号与结果归一化
 src/PageScripts.ts           在页面里执行的函数（就绪、落定、主题、快照、样式读取、等待文本）
-src/types.ts                 工具参数、页面信息与结果类型
+src/types.ts                 工具参数类型从 zod schema 推导；页面信息与结果类型
 src/tools/                   工具定义：按领域拆分为 pages / snapshot / input / css / script /
                              screenshot / emulation / console，tools.ts 聚合注册
 src/config/                  桌面端发现（electron）、目标与前端、设备、视口、URL、浏览器显示配置；
                              mcp-options / ConfigParser / ServerConfig 负责 CLI、配置文件与环境变量解析；
                              tool-cli 从工具 zod schema 动态生成 daemon CLI 参数
-src/utils/                   错误类型、TaskRunner 任务队列、诊断日志与通用工具
+src/utils/                   错误类型、TaskRunner 队列树（per-page queue / dispose / pause）、路径策略、诊断日志与通用工具
 src/skills/install.ts        skill 安装/校验
 src/version.ts               包根目录与版本号
 tests/smoke/                 构建产物 Vitest 冒烟（pnpm run test:smoke）

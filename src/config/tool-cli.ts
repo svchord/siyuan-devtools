@@ -61,7 +61,7 @@ function parseJsonObjectOption(name: string): (value: unknown) => unknown {
     } catch {
       // 下面统一抛出可读错误。
     }
-    throw new Error(`--${name} 需要 JSON 对象，例如 '{"uid":"e1"}'`);
+    throw new Error(`--${name} 需要 JSON 对象，例如 '{"uid":"1_1"}'`);
   };
 }
 

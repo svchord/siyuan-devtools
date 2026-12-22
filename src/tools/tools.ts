@@ -1,5 +1,6 @@
 /** 工具注册表：聚合各领域工具，并注册到 MCP Server。 */
 import type { McpServer as SdkMcpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { z } from 'zod';
 import type { McpContext } from '../McpContext.ts';
 import { ToolHandler } from '../ToolHandler.ts';
 import { consoleTools } from './console.ts';
@@ -39,7 +40,8 @@ export function registerTools(
       {
         title: tool.title,
         description: tool.description,
-        inputSchema: tool.inputSchema,
+        // 与 ToolHandler 一致使用 strict schema：SDK 校验阶段也拒绝未知字段。
+        inputSchema: z.object(tool.inputSchema).strict(),
         annotations: tool.annotations,
       },
       async (args, extra) => {

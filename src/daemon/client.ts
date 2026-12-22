@@ -15,11 +15,12 @@ import {
   assertSecureRuntimeDir,
   assertSecureSocketPath,
   assertValidSessionId,
-  getDaemonPid,
-  getPidFilePath,
+  getDaemonProcessRecord,
   getRuntimeHome,
   getSocketPath,
   isDaemonRunning,
+  isProcessAlive,
+  isSameDaemonProcess,
 } from './utils.ts';
 
 const FILE_TIMEOUT = 10_000;
@@ -51,23 +52,6 @@ async function waitFor(
   }
   if (check()) return;
   throw new Error(timeoutMessage);
-}
-
-async function waitForFile(
-  filePath: string,
-  getStartupError?: () => Error | undefined
-): Promise<void> {
-  await waitFor(
-    () => {
-      try {
-        return fs.statSync(filePath).size > 0;
-      } catch {
-        return false;
-      }
-    },
-    `Timeout: daemon PID file ${filePath} 未在 ${FILE_TIMEOUT}ms 内出现`,
-    getStartupError
-  );
 }
 
 async function waitForDaemonReady(
@@ -102,19 +86,12 @@ export async function startDaemon(mcpArgs: string[] = [], sessionId = ''): Promi
     return;
   }
 
-  const pidFilePath = getPidFilePath(sessionId);
   const runtimeDir = getRuntimeHome(sessionId);
   fs.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
   try {
     assertSecureRuntimeDir(runtimeDir);
   } catch (error) {
     if (IS_WINDOWS) throw error;
-  }
-  if (fs.existsSync(pidFilePath)) {
-    if (!IS_WINDOWS && fs.lstatSync(pidFilePath).isSymbolicLink()) {
-      throw new Error(`拒绝删除符号链接 PID 文件：${pidFilePath}`);
-    }
-    fs.unlinkSync(pidFilePath);
   }
 
   const child = spawn(process.execPath, [DAEMON_SCRIPT_PATH, ...mcpArgs], {
@@ -128,6 +105,9 @@ export async function startDaemon(mcpArgs: string[] = [], sessionId = ''): Promi
 
   let startupError: Error | undefined;
   const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+    // exit 0 表示 daemon 发现另一个 daemon 已持锁并主动让位（并发启动的落败者）：
+    // 不当作启动失败，继续等赢家就绪即可。
+    if (code === 0 && signal === null) return;
     startupError = new Error(
       `Daemon 在就绪前退出（${signal ? `signal ${signal}` : `exit code ${code}`}，脚本 ${DAEMON_SCRIPT_PATH}）`
     );
@@ -138,17 +118,7 @@ export async function startDaemon(mcpArgs: string[] = [], sessionId = ''): Promi
   };
   child.once('error', onError);
   try {
-    await waitForFile(pidFilePath, () => startupError);
     await waitForDaemonReady(sessionId, () => startupError);
-  } catch (error) {
-    if (startupError) {
-      try {
-        fs.unlinkSync(pidFilePath);
-      } catch {
-        // ignore
-      }
-    }
-    throw error;
   } finally {
     child.off('exit', onExit);
     child.off('error', onError);
@@ -219,56 +189,79 @@ export async function sendCommand(
   });
 }
 
-function removePidFileSafely(pidFilePath: string): void {
-  try {
-    if (!IS_WINDOWS) assertSecureRuntimeDir(path.dirname(pidFilePath));
-  } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return;
-    throw error;
-  }
-  try {
-    fs.unlinkSync(pidFilePath);
-  } catch {
-    // ignore
-  }
-}
-
 export async function stopDaemon(sessionId: string): Promise<void> {
   assertValidSessionId(sessionId);
   if (!isDaemonRunning(sessionId)) return;
-  const pid = getDaemonPid(sessionId);
-  const pidFilePath = getPidFilePath(sessionId);
-  try {
-    await sendCommand({ method: 'stop' }, sessionId, 5_000);
-  } catch {
-    if (pid !== null) {
-      try {
-        process.kill(pid, 'SIGTERM');
-      } catch {
-        // ignore
-      }
+  const observed = getDaemonProcessRecord(sessionId);
+  if (!observed) return;
+  const stillSameProcess = (): boolean => {
+    if (!isProcessAlive(observed.pid)) return false;
+    try {
+      return isSameDaemonProcess(getDaemonProcessRecord(sessionId), observed);
+    } catch {
+      return false;
+    }
+  };
+  let requestedStop = false;
+  if (observed.token !== null) {
+    try {
+      const response = await sendCommand(
+        { method: 'stop', ownerToken: observed.token },
+        sessionId,
+        5_000
+      );
+      requestedStop = response.success;
+    } catch {
+      requestedStop = false;
+    }
+  }
+  if (!requestedStop && stillSameProcess()) {
+    try {
+      process.kill(observed.pid, 'SIGTERM');
+    } catch {
+      // ignore
     }
   }
   try {
     await waitFor(
-      () => !isDaemonRunning(sessionId),
-      `Timeout: daemon (pid ${pid ?? 'unknown'}) 未在 ${FILE_TIMEOUT}ms 内退出`
+      () => !stillSameProcess(),
+      `Timeout: daemon (pid ${observed.pid}) 未在 ${FILE_TIMEOUT}ms 内退出`
     );
   } catch (error) {
-    if (pid !== null) {
+    if (stillSameProcess()) {
       try {
-        process.kill(pid, 'SIGKILL');
+        process.kill(observed.pid, 'SIGKILL');
       } catch (killError) {
         if (!(killError instanceof Error && 'code' in killError && killError.code === 'ESRCH')) {
-          throw new Error(`停止 daemon 失败（pid ${pid}）：${errorMessage(killError)}`);
+          throw new Error(`停止 daemon 失败（pid ${observed.pid}）：${errorMessage(killError)}`);
         }
       }
     }
-    removePidFileSafely(pidFilePath);
-    if (isDaemonRunning(sessionId)) throw error;
+    try {
+      await waitFor(
+        () => !stillSameProcess(),
+        `Timeout: daemon (pid ${observed.pid}) 在 SIGKILL 后仍未退出`
+      );
+    } catch {
+      if (stillSameProcess()) throw error;
+    }
     return;
   }
-  removePidFileSafely(pidFilePath);
+}
+
+export async function verifyDaemonSchema(sessionId: string, expected: string): Promise<string | undefined> {
+  if (!isDaemonRunning(sessionId)) return undefined;
+  try {
+    const response = await sendCommand({ method: 'status' }, sessionId);
+    if (!response.success || !response.result) return undefined;
+    const data = JSON.parse(response.result) as DaemonStatusResult;
+    if (data.toolSchemaHash !== expected) {
+      return `Daemon tool schema (${data.toolSchemaHash ?? 'unknown'}) does not match CLI tool schema (${expected}). Run 'sdc start' to restart the daemon.`;
+    }
+  } catch {
+    // 检查失败不阻断调用（与版本检查一致）。
+  }
+  return undefined;
 }
 
 export async function verifyDaemonVersion(

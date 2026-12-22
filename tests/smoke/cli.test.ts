@@ -4,12 +4,20 @@
  *
  * 可用 SIYUAN_DEVTOOLS_CLI_BIN 指定待测入口。
  */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+  getDaemonProcessRecord,
+  getRuntimeHome,
+  getSocketPath,
+  isProcessAlive,
+  writeDaemonPidFile,
+} from '../../src/daemon/utils.ts';
 
 const root = resolve(import.meta.dirname, '..', '..');
 const bin = process.env.SIYUAN_DEVTOOLS_CLI_BIN ?? join(root, 'dist', 'bin', 'siyuan-devtools-cli.js');
@@ -30,6 +38,40 @@ describe('CLI built artifact', () => {
       cwd: tempDir,
       encoding: 'utf8',
       timeout,
+    });
+  }
+
+  function sendRawDaemonCommand(
+    socketPath: string,
+    command: Record<string, unknown>
+  ): Promise<Record<string, unknown>> {
+    return new Promise((resolveCommand, rejectCommand) => {
+      const socket = net.createConnection({ path: socketPath });
+      let buffer = '';
+      const timer = setTimeout(() => {
+        socket.destroy();
+        rejectCommand(new Error('raw daemon command timed out'));
+      }, 5_000);
+      socket.setEncoding('utf8');
+      socket.on('connect', () => {
+        socket.write(`${JSON.stringify(command)}\n`);
+      });
+      socket.on('data', (chunk: string) => {
+        buffer += chunk;
+        const newline = buffer.indexOf('\n');
+        if (newline === -1) return;
+        clearTimeout(timer);
+        try {
+          resolveCommand(JSON.parse(buffer.slice(0, newline)) as Record<string, unknown>);
+        } catch (error) {
+          rejectCommand(error);
+        }
+        socket.end();
+      });
+      socket.on('error', (error) => {
+        clearTimeout(timer);
+        rejectCommand(error);
+      });
     });
   }
 
@@ -69,6 +111,37 @@ describe('CLI built artifact', () => {
     }
   }, 30_000);
 
+  it('并发自动启动同一 session 只留一个可用 daemon', async () => {
+    const sessionId = randomUUID();
+    const runAsync = (args: string[]) =>
+      new Promise<{ status: number | null; stdout: string; stderr: string }>((resolveRun) => {
+        const child = spawn(process.execPath, [bin, ...args], { cwd: tempDir });
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (chunk) => (stdout += chunk));
+        child.stderr.on('data', (chunk) => (stderr += chunk));
+        const timer = setTimeout(() => child.kill(), 25_000);
+        child.on('close', (code) => {
+          clearTimeout(timer);
+          resolveRun({ status: code, stdout, stderr });
+        });
+      });
+    try {
+      const [a, b] = await Promise.all([
+        runAsync(['list_pages', '--session-id', sessionId]),
+        runAsync(['list_pages', '--session-id', sessionId]),
+      ]);
+      expect(a.status, a.stderr).toBe(0);
+      expect(b.status, b.stderr).toBe(0);
+      expect(a.stdout.trim()).toBe('{"pages":[]}');
+      expect(b.stdout.trim()).toBe('{"pages":[]}');
+      const status = run(['status', '--session-id', sessionId]);
+      expect(status.stdout).toContain('daemon is running.');
+    } finally {
+      run(['stop', '--session-id', sessionId]);
+    }
+  }, 45_000);
+
   it('start 支持启动参数并可重启同一会话', () => {
     const sessionId = randomUUID();
     try {
@@ -87,6 +160,86 @@ describe('CLI built artifact', () => {
       run(['stop', '--session-id', sessionId]);
     }
   }, 40_000);
+
+  it('daemon stop 校验 owner token，清理时不删除替换后的 PID 文件', async () => {
+    const sessionId = randomUUID();
+    const runtimeHome = getRuntimeHome(sessionId);
+    let originalPid: number | null = null;
+    let originalToken: string | null = null;
+    try {
+      const started = run(['start', '--session-id', sessionId, '--target', 'browser']);
+      expect(started.status, started.stderr).toBe(0);
+      const original = getDaemonProcessRecord(sessionId);
+      expect(original?.token).toBeTypeOf('string');
+      if (!original || original.token === null) throw new Error('daemon owner token missing');
+      originalPid = original.pid;
+      originalToken = original.token;
+
+      const rejected = await sendRawDaemonCommand(getSocketPath(sessionId), {
+        method: 'stop',
+        ownerToken: 'wrong-owner',
+      });
+      expect(rejected).toMatchObject({
+        success: false,
+        error: 'Daemon owner mismatch',
+      });
+      expect(run(['status', '--session-id', sessionId]).stdout).toContain(
+        'daemon is running.'
+      );
+
+      writeDaemonPidFile(sessionId, {
+        pid: original.pid,
+        token: 'replacement-owner',
+        startedAt: new Date().toISOString(),
+      });
+      const accepted = await sendRawDaemonCommand(getSocketPath(sessionId), {
+        method: 'stop',
+        ownerToken: original.token,
+      });
+      expect(accepted).toMatchObject({ success: true });
+      await vi.waitFor(() => expect(isProcessAlive(original.pid)).toBe(false), {
+        timeout: 5_000,
+        interval: 50,
+      });
+      expect(getDaemonProcessRecord(sessionId)).toMatchObject({
+        pid: original.pid,
+        token: 'replacement-owner',
+      });
+    } finally {
+      if (originalPid !== null && originalToken !== null) {
+        try {
+          writeDaemonPidFile(sessionId, {
+            pid: originalPid,
+            token: originalToken,
+            startedAt: new Date().toISOString(),
+          });
+        } catch {
+          // ignore
+        }
+      }
+      if (originalPid !== null && isProcessAlive(originalPid)) {
+        try {
+          process.kill(originalPid, 'SIGKILL');
+        } catch {
+          // ignore
+        }
+        try {
+          await vi.waitFor(() => expect(isProcessAlive(originalPid!)).toBe(false), {
+            timeout: 2_000,
+            interval: 50,
+          });
+        } catch {
+          // ignore
+        }
+      }
+      run(['stop', '--session-id', sessionId]);
+      try {
+        rmSync(runtimeHome, { recursive: true, force: true });
+      } catch {
+        // ignore
+      }
+    }
+  }, 30_000);
 
   it('工具参数错误返回非零并输出结构化错误 JSON', () => {
     const sessionId = randomUUID();

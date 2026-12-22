@@ -36,6 +36,8 @@ export class ServerConfig {
   readonly electronExecutablePath: string | null;
   readonly browserChannel: string;
   readonly allowInsecure: boolean;
+  readonly allowUnrestrictedPaths: boolean;
+  readonly filesystemRoot: string | null;
   readonly logFile: string | null;
   readonly configPath: string | null;
 
@@ -51,6 +53,8 @@ export class ServerConfig {
     electronExecutablePath: string | null;
     browserChannel: string;
     allowInsecure: boolean;
+    allowUnrestrictedPaths: boolean;
+    filesystemRoot: string | null;
     logFile: string | null;
     configPath: string | null;
   }) {
@@ -65,6 +69,8 @@ export class ServerConfig {
     this.electronExecutablePath = values.electronExecutablePath;
     this.browserChannel = values.browserChannel;
     this.allowInsecure = values.allowInsecure;
+    this.allowUnrestrictedPaths = values.allowUnrestrictedPaths;
+    this.filesystemRoot = values.filesystemRoot;
     this.logFile = values.logFile;
     this.configPath = values.configPath;
   }
@@ -82,6 +88,10 @@ export class ServerConfig {
 
     const rawAllowInsecure = pick('allowInsecure');
     const allowInsecure = rawAllowInsecure ?? env.SIYUAN_DEVTOOLS_ALLOW_INSECURE === '1';
+    const rawAllowUnrestrictedPaths = pick('allowUnrestrictedPaths');
+    const allowUnrestrictedPaths =
+      rawAllowUnrestrictedPaths ?? env.SIYUAN_DEVTOOLS_ALLOW_UNRESTRICTED_PATHS === '1';
+    const filesystemRoot = trimToNull(pick('filesystemRoot') ?? env.SIYUAN_DEVTOOLS_FILESYSTEM_ROOT);
 
     const rawHeadless = pick('headless');
     const headless = rawHeadless ?? !isBrowserHeaded(env);
@@ -134,6 +144,8 @@ export class ServerConfig {
       electronExecutablePath,
       browserChannel,
       allowInsecure,
+      allowUnrestrictedPaths,
+      filesystemRoot,
       logFile,
       configPath,
     });
