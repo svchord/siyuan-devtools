@@ -13,10 +13,10 @@ description: 通过 MCP 在真实思源前端（默认桌面客户端 Electron�
    页面级工具的 `pageId` 可省略（默认用 `select_page` 选中的页面）；`select_page` / `close_page` 必须显式给 `pageId`。
 2. 先 `take_snapshot` 拿到可交互元素和 `uid`（格式 `[uid=1_12]`）；元素很多的大页面用 `selector` 只抓子树。
 3. 用 `uid` 或唯一 `selector` 调用 `click` / `hover` / `fill` / `press_key` / `drag`。动作后会自动做短暂 DOM 稳定等待（`includeSnapshot:true` 时再视觉落定并附新快照）；有事件时结果会附带 `navigation` / `openedPages` / `dialogs` / `consoleErrors`，没发生就不出现。popup/`window.open` 新页面会自动注册，不必先手动 `new_page`。
-4. 读事实优先 `get_css_styles`（computed、inline、盒模型、自定义属性、`::before`/`::after`；传 `pseudo` 时 box/visible 属于伪元素，inline 属于宿主）；更复杂的数据用 `evaluate_script`。
+4. 读事实优先 `get_css_styles`（computed、inline、盒模型、自定义属性、`::before`/`::after`；传 `pseudo` 时 box/visible 属于伪元素，inline 属于宿主）；传 `includeMatchedRules` / `includeInherited` 可看 CSS 文件来源、行号、声明是否 `active` 与变量解析后的值（分页，默认过滤 UA 规则）；更复杂的数据用 `evaluate_script`。
 5. 视觉证据用 `take_screenshot`。大图或批量截图传 `filePath`，只返回路径和字节数，避免 base64 占满上下文；不传则返回 image content，但超过约 2 MB 会自动保存到临时文件并返回 `autoSaved:true` 与路径。
 6. `emulate` 切换 `viewport`、思源 `theme`（light/dark）、`density`（default/compact）、`colorScheme`、`reducedMotion`。应用后会回读校验实际主题/密度，失败报 `PAGE_ACTION_FAILED` 并回滚，overrides 只在成功时提交。desktop ↔ mobile 前端切换请用 `new_page(target:"browser", frontend:...)` 新开页面。
-7. 页面报错用 `list_console_messages`；自动发现的新页面不抢占当前选中页。关闭用 `close_page`：browser 页面不能关最后一个；electron 的 `close_page` 只解除 MCP 跟踪、不会关闭桌面窗口，也不会被自动发现重新注册。
+7. 页面报错用 `list_console_messages` + `get_console_message`（稳定 id、完整文本/位置/堆栈/参数摘要）；网络请求用 `list_network_requests` + `get_network_request`（失败过滤、请求/响应头、响应体预览或 `filePath`）；自动发现的新页面不抢占当前选中页。关闭用 `close_page`：browser 页面不能关最后一个；electron 的 `close_page` 只解除 MCP 跟踪、不会关闭桌面窗口，也不会被自动发现重新注册。
 
 ## 硬规则
 

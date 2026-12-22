@@ -8,6 +8,7 @@
    - `computedProperties:["border-top-width","gap"]`
    - `customProperties:["--b3-theme-background","--b3-font-size"]`
    - `pseudo:"before"`（`computed`/`customProperties`/`box`/`visible` 读伪元素，`inline` 仍是宿主元素）
+   - `includeMatchedRules:true`（看 CSS 来源文件、行号、声明是否 `active` 与变量解析后的 `resolved` 值），需要看继承链再加 `includeInherited:true`，用 `pageSize`/`pageIdx` 分页；默认过滤 user-agent 规则
 
 例：检查菜单项颜色
 
@@ -80,8 +81,9 @@
 
 1. `new_page` / `navigate_page` 后执行操作；
 2. 先看动作结果是否已经附带 `consoleErrors`；popup / Electron 新窗口会自动注册，可用动作返回的 `openedPages` 或 `list_pages` 找到 `pageId`；
-3. `list_console_messages`（可加 `types:["error","warning"]`）查看错误；
-4. 需要详细堆栈/计算时用 `evaluate_script` / `get_css_styles`。
+3. `list_console_messages`（可加 `types:["error","warning"]`）看摘要和稳定 `id`，再用 `get_console_message` 按 `id` 读取完整文本、位置、参数摘要与堆栈；
+4. 插件资源 404、主题 CSS 加载失败或思源 API 请求异常：`list_network_requests` 按 `resourceTypes` / `methods` / `onlyFailed` / `urlContains` 过滤，再用 `get_network_request` 看请求/响应头、POST 数据和响应体；超大响应体返回 `preview` 与 `filePath`；
+5. 需要详细堆栈/计算时用 `evaluate_script` / `get_css_styles`。
 
 ## 6. 截图交付
 

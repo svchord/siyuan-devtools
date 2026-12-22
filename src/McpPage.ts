@@ -7,6 +7,8 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { BrowserContext, ElectronApplication, ElementHandle, Frame, JSHandle, Locator, Page } from 'playwright-core';
 import { Script } from 'node:vm';
+import { defaultArtifactStore } from './ArtifactStore.ts';
+import { NetworkCollector } from './collectors/NetworkCollector.ts';
 import { ConsoleCollector } from './collectors/PageCollector.ts';
 import type { DeviceProfile } from './config/device.ts';
 import type { TargetKind } from './config/target.ts';
@@ -39,8 +41,11 @@ import type {
   EmulationOverrides,
   EvaluateScriptArgs,
   FillArgs,
+  GetConsoleMessageArgs,
+  GetNetworkRequestArgs,
   HoverArgs,
   NavigateArgs,
+  NetworkRequestsArgs,
   PageInfo,
   OperationOptions,
   PressKeyArgs,
@@ -99,6 +104,7 @@ export class McpPage {
     return this.appearance.overrides;
   }
   readonly consoleCollector: ConsoleCollector;
+  readonly networkCollector: NetworkCollector;
   private readonly allowInsecure: boolean;
   private readonly pathPolicy: PathPolicy;
   /** 页面级 target 差异全部收在 driver 里（Chrome / Electron）。 */
@@ -161,6 +167,7 @@ export class McpPage {
       },
     });
     this.consoleCollector = new ConsoleCollector(options.page);
+    this.networkCollector = new NetworkCollector(options.page);
     this.setupPromise = Promise.resolve();
     this.setupSettled = true;
     this.actionRunner = new PageActionRunner(options.page, {
@@ -658,12 +665,87 @@ export class McpPage {
     const messages: ConsoleMessage[] = this.consoleCollector.getData();
     const filtered = types?.length ? messages.filter((message) => types.includes(message.type)) : messages;
     const start = pageIdx * pageSize;
+    // 列表只返回紧凑摘要；完整文本、参数摘要与堆栈通过 get_console_message 读取。
+    const summary = filtered.slice(start, start + pageSize).map((message) => ({
+      id: message.id,
+      type: message.type,
+      text: message.text.length > 500 ? `${message.text.slice(0, 500)}…` : message.text,
+      url: message.url,
+      line: message.line,
+      column: message.column,
+      timestamp: message.timestamp,
+    }));
     return {
-      messages: filtered.slice(start, start + pageSize),
+      messages: summary,
       total: filtered.length,
       pageIdx,
       pageSize,
     };
+  }
+
+  async getConsoleMessage(
+    args: Omit<GetConsoleMessageArgs, 'pageId'>,
+    options: OperationOptions = {}
+  ): Promise<Record<string, unknown>> {
+    options.signal?.throwIfAborted();
+    if (!Number.isInteger(args.id) || args.id < 1) {
+      throw new UserError(`id 必须是正整数：${args.id}`, 'INVALID_ARGUMENT');
+    }
+    const message = this.consoleCollector.getById(args.id);
+    if (!message) {
+      const ids = this.consoleCollector.getData().map((item) => item.id);
+      const hint =
+        ids.length > 0
+          ? `当前保留 ${ids.length} 条消息，最近 id: ${ids.slice(-10).join(', ')}`
+          : '当前没有保留的消息（可能已被导航清空）';
+      throw new UserError(`未找到 console 消息 id=${args.id}；${hint}`, 'CONSOLE_MESSAGE_NOT_FOUND');
+    }
+    options.signal?.throwIfAborted();
+    return { ok: true, pageId: this.id, message };
+  }
+
+  async listNetworkRequests(
+    args: Omit<NetworkRequestsArgs, 'pageId'>,
+    options: OperationOptions = {}
+  ): Promise<Record<string, unknown>> {
+    options.signal?.throwIfAborted();
+    const pageIdx = args.pageIdx ?? 0;
+    const pageSize = args.pageSize ?? 20;
+    if (!Number.isInteger(pageIdx) || pageIdx < 0) {
+      throw new UserError(`pageIdx 必须是非负整数：${pageIdx}`, 'INVALID_ARGUMENT');
+    }
+    if (!Number.isInteger(pageSize) || pageSize < 1) {
+      throw new UserError(`pageSize 必须是正整数：${pageSize}`, 'INVALID_ARGUMENT');
+    }
+    const result = this.networkCollector.list({
+      ...(args.resourceTypes ? { resourceTypes: args.resourceTypes } : {}),
+      ...(args.methods ? { methods: args.methods } : {}),
+      ...(args.onlyFailed !== undefined ? { onlyFailed: args.onlyFailed } : {}),
+      ...(args.urlContains ? { urlContains: args.urlContains } : {}),
+      pageIdx,
+      pageSize,
+    });
+    options.signal?.throwIfAborted();
+    return { ...result };
+  }
+
+  async getNetworkRequest(
+    args: Omit<GetNetworkRequestArgs, 'pageId'>,
+    options: OperationOptions = {}
+  ): Promise<Record<string, unknown>> {
+    options.signal?.throwIfAborted();
+    if (!Number.isInteger(args.id) || args.id < 1) {
+      throw new UserError(`id 必须是正整数：${args.id}`, 'INVALID_ARGUMENT');
+    }
+    const request = await this.networkCollector.getDetail(args.id, defaultArtifactStore);
+    if (!request) {
+      throw new UserError(
+        `未找到网络请求 id=${args.id}；先调用 list_network_requests 获取当前保留的 id`,
+        'NETWORK_REQUEST_NOT_FOUND'
+      );
+    }
+    options.signal?.throwIfAborted();
+    return { ok: true, pageId: this.id, request };
   }
 
   dispose(): Promise<void> {
@@ -675,10 +757,12 @@ export class McpPage {
 
   async #dispose(): Promise<void> {
     let failure: unknown;
-    try {
-      this.consoleCollector.dispose();
-    } catch (error) {
-      failure = error;
+    for (const collector of [this.consoleCollector, this.networkCollector]) {
+      try {
+        collector.dispose();
+      } catch (error) {
+        failure ??= error;
+      }
     }
     try {
       this.page.off('framenavigated', this.onFrameNavigated);

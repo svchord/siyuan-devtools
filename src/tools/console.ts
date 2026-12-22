@@ -14,7 +14,14 @@ export const listConsoleMessagesSchema = {
 };
 export type ConsoleArgs = ResolvedArgs<typeof listConsoleMessagesSchema>;
 
+export const getConsoleMessageSchema = {
+  pageId: pageIdField,
+  id: z.number().int().positive().describe('list_console_messages 返回的消息 id'),
+};
+export type GetConsoleMessageArgs = ResolvedArgs<typeof getConsoleMessageSchema>;
+
 const listConsoleMessages = definePageTool(listConsoleMessagesSchema);
+const getConsoleMessage = definePageTool(getConsoleMessageSchema);
 
 export const consoleTools: AnyToolDefinition[] = [
   listConsoleMessages({
@@ -24,5 +31,15 @@ export const consoleTools: AnyToolDefinition[] = [
     annotations: READ_ONLY,
     concurrency: 'page',
     handler: async ({ page, params, signal }) => page.listConsoleMessages(params, signal ? { signal } : {}),
+  }),
+  getConsoleMessage({
+    name: 'get_console_message',
+    title: 'Get console message',
+    description:
+      '读取单条控制台消息的完整详情：完整文本、源码位置、参数摘要与堆栈。\n\n'
+      + '先用 list_console_messages 获取稳定 id；消息在主 frame 导航后会清空，id 不会重置。',
+    annotations: READ_ONLY,
+    concurrency: 'page',
+    handler: async ({ page, params, signal }) => page.getConsoleMessage(params, signal ? { signal } : {}),
   }),
 ];

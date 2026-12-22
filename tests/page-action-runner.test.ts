@@ -15,17 +15,27 @@ function fakeActionPage() {
 }
 
 const consoleError: ConsoleMessage = {
+  id: 1,
   type: 'error',
   text: 'Failed to load plugin resource',
   url: 'https://example.test/app.js',
   line: 12,
+  column: 4,
+  timestamp: 1_700_000_000_000,
+  stack: null,
+  args: [],
 };
 
 const consoleWarning: ConsoleMessage = {
+  id: 2,
   type: 'warning',
   text: 'warn',
   url: null,
   line: null,
+  column: null,
+  timestamp: 1_700_000_000_001,
+  stack: null,
+  args: [],
 };
 
 describe('PageActionRunner', () => {

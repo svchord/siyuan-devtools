@@ -33,10 +33,13 @@
 
 | 工具 | 参数 | 说明 |
 |---|---|---|
-| `get_css_styles` | `pageId`, `uid?` / `selector?`, `computedProperties?`, `customProperties?`, `pseudo?` | 返回 `computed`、`inline`、`customProperties`、`missingCustomProperties`、`box`、`visible`；传 `pseudo` 时 `computed`/`customProperties`/`box`/`visible` 属于伪元素（未渲染时 `box:null`、`visible:false`），`tag`/`id`/`className`/`inline` 始终属于宿主元素 |
+| `get_css_styles` | `pageId`, `uid?` / `selector?`, `computedProperties?`, `customProperties?`, `pseudo?`, `includeMatchedRules?`, `includeInherited?`, `includeUserAgentRules?`, `pageSize?`, `pageIdx?` | 返回 `computed`、`inline`、`customProperties`、`missingCustomProperties`、`box`、`visible`；传 `pseudo` 时 `computed`/`customProperties`/`box`/`visible` 属于伪元素（未渲染时 `box:null`、`visible:false`），`tag`/`id`/`className`/`inline` 始终属于宿主元素。传 `includeMatchedRules` 返回 `matchedRules`（`{selector,source,url?,line,origin,media?,declarations:[{property,value,important?,active,resolved?}]}`）与 `matchedRulesTotal`；传 `includeInherited` 返回带 `inheritedDepth` 的 `inheritedRules` 与 `inheritedRulesTotal`（传 `pseudo` 时从宿主开始）。规则按 `pageSize?`（默认 10）/`pageIdx?`（默认 0）分页；默认过滤 user-agent 规则，`includeUserAgentRules:true` 保留 |
 | `evaluate_script` | `pageId`, `function`, `format?` (`function`/`script`), `args?`, `waitForStableDom?` | `format:function`（默认）时 `function` 是函数表达式，`args` 是 uid 数组并作为参数传入；`format:script` 时是 async 脚本体，需 `return` |
 | `take_screenshot` | `pageId`, `uid?` / `selector?`, `fullPage?`, `format?` (`png`/`jpeg`), `quality?`, `filePath?`, `omitBackground?` | 传了 `filePath` 只返回 `{ok,pageId,filePath,mimeType,bytes}`；不传 `filePath` 时返回 image content + `structuredContent`，但超过约 2 MB 的大图会自动保存到 `os.tmpdir()/siyuan-devtools-artifacts` 并返回 `{ok,pageId,filePath,mimeType,bytes,autoSaved:true}`（不内联 base64）。`filePath` 只能写入 cwd、系统临时目录或 `--filesystem-root`（`--allow-unrestricted-paths` 可放开），否则报 `PATH_NOT_ALLOWED` |
-| `list_console_messages` | `pageId`, `types?`, `pageSize?`, `pageIdx?` | 返回自上次导航以来的 console/pageerror 消息 |
+| `list_console_messages` | `pageId`, `types?`, `pageSize?`, `pageIdx?` | 返回自上次导航以来的 console/pageerror 消息摘要（`id`、`type`、`text`（超长截断）、`url`、`line`、`column`、`timestamp`）；主 frame 导航会清空消息但 `id` 继续单调递增 |
+| `get_console_message` | `pageId`, `id` | 返回 `{ok,pageId,message}`：单条消息完整文本、位置、参数摘要 `args` 与堆栈 `stack`；未知 id 报 `CONSOLE_MESSAGE_NOT_FOUND` |
+| `list_network_requests` | `pageId`, `resourceTypes?`, `methods?`, `onlyFailed?`, `urlContains?`, `pageSize?`, `pageIdx?` | 列出最近 300 条网络请求摘要（跨导航保留，含 `id`/`method`/`url`/`resourceType`/`status`/`ok`/`failed`/`failure`/`mimeType`/`size`/`startedAt`/`durationMs`/`finished`）；`onlyFailed` 包含网络错误与 HTTP 4xx/5xx |
+| `get_network_request` | `pageId`, `id` | 返回 `{ok,pageId,request}`：请求/响应头、POST 数据、重定向来源与 `body`；文本响应体不超过约 8 KB 时内联 `text`，超过时保存到 `os.tmpdir()/siyuan-devtools-artifacts` 并返回 `preview`、`truncated:true` 与 `filePath`；二进制响应体返回摘要与 `filePath`；未知 id 报 `NETWORK_REQUEST_NOT_FOUND` |
 
 ## 环境模拟
 
@@ -56,6 +59,7 @@
 - `ELEMENT_NOT_FOUND`：selector / snapshot 根找不到元素。
 - `READY_TIMEOUT`：思源前端在超时时间内未就绪。
 - `WAIT_TIMEOUT`：`wait_for` 超时。
+- `CONSOLE_MESSAGE_NOT_FOUND` / `NETWORK_REQUEST_NOT_FOUND`：详情工具收到未知或已被清空的 id；重新调用对应列表工具获取当前保留的 id。
 - `BROWSER_LAUNCH_FAILED`：Chrome 启动失败（检查安装与 `SIYUAN_DEVTOOLS_BROWSER_CHANNEL`）。
 - `SIYUAN_SERVER_UNAVAILABLE`：browser 模式无法连接或拉起思源内核（显式 `url`/`SIYUAN_PORT` 不可达，或拉起桌面端后仍无法访问前端服务）。
 - `ELECTRON_NOT_FOUND`：找不到思源桌面可执行文件；安装桌面端或设置 `SIYUAN_DEVTOOLS_ELECTRON_PATH`。

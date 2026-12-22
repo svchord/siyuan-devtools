@@ -1,6 +1,6 @@
 /**
  * 本地端到端冒烟：通过真实 stdio 启动 dist/bin/siyuan-devtools-mcp.js，先对运行中的思源执行真实页面检查，
- * 再导航到本地夹具页，遍历全部 18 个工具并覆盖 wait_for 超时、伪元素几何、零高弹窗快照等回归场景。
+ * 再导航到本地夹具页，遍历全部 21 个工具并覆盖 wait_for 超时、伪元素几何、零高弹窗快照等回归场景。
  *
  * 加 --fixture-only（或 SIYUAN_DEVTOOLS_SMOKE_FIXTURE_ONLY=1）时直接打开本地夹具页，不依赖思源客户端/内核，
  * 可供远程 CI 运行真实 Chrome 的全工具回归。
@@ -39,6 +39,7 @@ function fixtureHtml(second = false) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Fixture</title>
+<link rel="stylesheet" href="/fixture.css">
 <style>
   body { margin: 0; font-family: sans-serif; }
   #switch-host { position: relative; width: 40px; height: 24px; margin: 20px; background: #ddd; }
@@ -64,6 +65,8 @@ function fixtureHtml(second = false) {
 <a id="next-link" href="/second.html">下一页</a>
 <script>
   console.log('fixture-console');
+  console.error(new Error('fixture-console-error'));
+  fetch('/api/ping').then((response) => response.json()).then((data) => { window.__ping = data.pong; }).catch(() => {});
   window.__keyCount = 0;
   window.addEventListener('keydown', (event) => {
     if (event.key === 'k') window.__keyCount += 1;
@@ -156,6 +159,21 @@ const server = createServer((request, response) => {
     response.end(fixtureHtml(true));
     return;
   }
+  if (path === '/fixture.css') {
+    response.writeHead(200, { 'content-type': 'text/css; charset=utf-8' });
+    response.end('/* fixture stylesheet */\n#hover-target { color: rgb(1, 2, 3); }\n');
+    return;
+  }
+  if (path === '/api/ping') {
+    response.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+    response.end('{"pong":true}');
+    return;
+  }
+  if (path === '/api/large') {
+    response.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+    response.end(JSON.stringify({ data: 'x'.repeat(12_000) }));
+    return;
+  }
   response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
   response.end('not found');
 });
@@ -173,7 +191,7 @@ try {
   const listed = await client.listTools();
   const toolNames = listed.tools.map((tool) => tool.name);
   console.log('tools:', listed.tools.length);
-  assert.equal(listed.tools.length, 18);
+  assert.equal(listed.tools.length, 21);
 
   assert.deepEqual(await jsonStructured('list_pages'), { pages: [] });
 
@@ -470,10 +488,88 @@ try {
   assert.equal(typeof fixtureSnapshot.structuredContent.count, 'number');
 
   const fixtureConsole = await json('list_console_messages', { pageId, types: ['log'], pageSize: 20 });
+  const logMessage = fixtureConsole.messages.find((message) => message.text.includes('fixture-console'));
+  assert.ok(logMessage, 'list_console_messages should include fixture console log');
+  assert.equal(typeof logMessage.id, 'number');
+  const logDetail = await json('get_console_message', { pageId, id: logMessage.id });
+  assert.equal(logDetail.message.text, 'fixture-console');
+  assert.equal(typeof logDetail.message.timestamp, 'number');
+  const fixtureErrors = await json('list_console_messages', { pageId, types: ['error'], pageSize: 20 });
+  const errorMessage = fixtureErrors.messages.find((message) => message.text.includes('fixture-console-error'));
+  assert.ok(errorMessage, 'list_console_messages should include fixture console error');
+  const errorDetail = await json('get_console_message', { pageId, id: errorMessage.id });
+  assert.match(errorDetail.message.stack ?? '', /fixture-console-error/);
+
+  // 匹配规则与来源：夹具内联样式里的 #switch-host::after 规则应可定位并标记 active/resolved。
+  const matchedRules = await json('get_css_styles', {
+    pageId,
+    selector: '#switch-host',
+    pseudo: 'after',
+    computedProperties: ['width', 'height'],
+    includeMatchedRules: true,
+    pageSize: 20,
+  });
   assert.ok(
-    fixtureConsole.messages.some((message) => message.text.includes('fixture-console')),
-    'list_console_messages should include fixture console log'
+    matchedRules.matchedRules.some(
+      (rule) => rule.selector.includes('#switch-host::after') && rule.declarations.some((decl) => decl.property === 'width' && decl.active === true)
+    ),
+    'get_css_styles includeMatchedRules should locate active pseudo rule'
   );
+  const inheritedRules = await json('get_css_styles', {
+    pageId,
+    selector: '#switch-host',
+    includeMatchedRules: true,
+    includeInherited: true,
+    pageSize: 50,
+  });
+  assert.ok(Array.isArray(inheritedRules.inheritedRules), 'includeInherited should return inheritedRules');
+  const externalStyles = await json('get_css_styles', {
+    pageId,
+    selector: '#hover-target',
+    includeMatchedRules: true,
+    pageSize: 20,
+  });
+  const externalRule = externalStyles.matchedRules.find((rule) => rule.selector === '#hover-target');
+  assert.ok(externalRule, 'matchedRules should include external stylesheet rule');
+  assert.equal(externalRule.source, 'fixture.css');
+  assert.equal(externalRule.line, 2);
+  assert.ok(externalRule.url.endsWith('/fixture.css'));
+  assert.ok(
+    externalRule.declarations.some(
+      (decl) => decl.property === 'color' && decl.active === true && decl.resolved === 'rgb(1, 2, 3)'
+    ),
+    'external rule color should be active and resolved'
+  );
+
+  // 网络列表与详情：小响应体内联，大响应体摘要 + 文件引用。
+  const pingResult = await json('evaluate_script', {
+    pageId,
+    format: 'script',
+    function: "const response = await fetch('/api/ping?smoke=1'); return await response.json();",
+  });
+  assert.equal(pingResult.result.pong, true);
+  const pingList = await json('list_network_requests', { pageId, urlContains: '/api/ping?smoke=1' });
+  assert.equal(pingList.total, 1);
+  const pingSummary = pingList.requests[0];
+  assert.equal(pingSummary.status, 200);
+  const pingDetail = await json('get_network_request', { pageId, id: pingSummary.id });
+  assert.equal(pingDetail.request.status, 200);
+  assert.equal(pingDetail.request.ok, true);
+  assert.match(pingDetail.request.body.text, /"pong":true/);
+
+  const largeResult = await json('evaluate_script', {
+    pageId,
+    format: 'script',
+    function: "const response = await fetch('/api/large?smoke=1'); return (await response.text()).length;",
+  });
+  assert.ok(largeResult.result > 12000);
+  const largeList = await json('list_network_requests', { pageId, urlContains: '/api/large?smoke=1' });
+  assert.equal(largeList.total, 1);
+  const largeDetail = await json('get_network_request', { pageId, id: largeList.requests[0].id });
+  assert.equal(largeDetail.request.body.truncated, true);
+  assert.ok(largeDetail.request.body.preview.startsWith('{"data":"xxxx'));
+  assert.ok(statSync(largeDetail.request.body.filePath).size > 12000);
+  rmSync(largeDetail.request.body.filePath, { force: true });
 
   // url + back + forward 导航
   const second = await json('navigate_page', { pageId, type: 'url', url: secondUrl });

@@ -12,7 +12,7 @@ describe('工具并发策略', () => {
   });
 
   it('普通页面工具默认按页串行（concurrency=page）', () => {
-    for (const name of ['click', 'hover', 'fill', 'press_key', 'drag', 'get_css_styles', 'take_snapshot', 'take_screenshot', 'navigate_page', 'wait_for', 'list_console_messages']) {
+    for (const name of ['click', 'hover', 'fill', 'press_key', 'drag', 'get_css_styles', 'take_snapshot', 'take_screenshot', 'navigate_page', 'wait_for', 'list_console_messages', 'get_console_message', 'list_network_requests', 'get_network_request']) {
       expect(byName.get(name)).toMatchObject({ kind: 'page', concurrency: 'page' });
     }
   });

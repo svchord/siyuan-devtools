@@ -4,7 +4,12 @@ export { applyDensity, applyTheme, readAppearance } from './appearance.ts';
 export { ready, settle, waitForDomStable } from './readiness.ts';
 export { takeSnapshot } from './snapshot.ts';
 export type { SnapshotOptions, SnapshotResult } from './snapshot.ts';
-export { readElementStyles } from './styles.ts';
-export type { ElementStyleMeasurement, ElementStyleResult, StylePayload } from './styles.ts';
+export { readComputedProperties, readElementStyles } from './styles.ts';
+export type {
+  ComputedPropertiesPayload,
+  ElementStyleMeasurement,
+  ElementStyleResult,
+  StylePayload,
+} from './styles.ts';
 export { textPresent } from './text.ts';
 export type { WaitForPayload } from './text.ts';

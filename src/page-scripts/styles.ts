@@ -12,6 +12,23 @@ export interface StylePayload {
   pseudo: Pseudo | null;
 }
 
+export interface ComputedPropertiesPayload {
+  properties: string[];
+  pseudo: Pseudo | null;
+}
+
+/** 读取一批属性的 computed value；用于解析匹配规则里 var() 等声明最终落在元素上的值。 */
+export function readComputedProperties(el: Element, payload: ComputedPropertiesPayload): Record<string, string> {
+  const pseudoArg = payload.pseudo ? (`::${payload.pseudo}` as '::before' | '::after') : null;
+  const cs = getComputedStyle(el, pseudoArg);
+  const result: Record<string, string> = {};
+  for (const prop of payload.properties) {
+    const value = cs.getPropertyValue(prop).trim();
+    if (value) result[prop] = value;
+  }
+  return result;
+}
+
 export interface ElementStyleResult {
   tag: string;
   id: string | null;

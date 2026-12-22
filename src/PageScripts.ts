@@ -10,10 +10,12 @@ export {
   settle,
   waitForDomStable,
   takeSnapshot,
+  readComputedProperties,
   readElementStyles,
   textPresent,
 } from './page-scripts/index.ts';
 export type {
+  ComputedPropertiesPayload,
   Density,
   ElementStyleMeasurement,
   ElementStyleResult,

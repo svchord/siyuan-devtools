@@ -50,7 +50,7 @@ API Token 只用于外部 HTTP API，siyuan-devtools 通过 CDP 操作页面，�
 |---|---|
 | 页面 | `list_pages`、`new_page`、`select_page`、`close_page`、`navigate_page`、`wait_for` |
 | 快照与交互 | `take_snapshot`、`click`、`hover`、`fill`、`press_key`、`drag` |
-| 读取与调试 | `get_css_styles`、`evaluate_script`、`take_screenshot`、`list_console_messages` |
+| 读取与调试 | `get_css_styles`、`evaluate_script`、`take_screenshot`、`list_console_messages`、`get_console_message`、`list_network_requests`、`get_network_request` |
 | 环境 | `emulate`、`resize_page` |
 
 元素目标支持两种写法（二选一）：`take_snapshot` 返回的 `uid`（推荐），或唯一命中的 CSS `selector`。页面级工具的 `pageId` 可省略，缺省使用 `select_page` 选中的当前页面（`select_page` / `close_page` 仍需显式 `pageId`）。完整参数见 `skills/siyuan-devtools/references/tools.md`。
@@ -62,6 +62,8 @@ API Token 只用于外部 HTTP API，siyuan-devtools 通过 CDP 操作页面，�
 - **外观一致性**：`emulate` 应用后回读页面实际主题/密度校验，不匹配或主题样式表加载失败会报 `PAGE_ACTION_FAILED` 并尽力回滚已应用部分，overrides 只在全部成功后提交；移动端 `density=compact` 在 `new_page` 与 `emulate` 均报 `INVALID_ARGUMENT`。
 - **结构化输出**：MCP 工具结果是 `content` + `structuredContent`（对象结果同时写入结构化字段，`take_snapshot` 正文保持快照文本并在 `structuredContent` 中附 `snapshot`/`count`/`truncated`）；错误统一为 `{code,message}` JSON文本。
 - **重资产**：`take_screenshot` 未传 `filePath` 且图片超过约 2 MB 时不再内联 base64，而是保存到 `os.tmpdir()/siyuan-devtools-artifacts` 并返回 `{ok:true,filePath,mimeType,bytes,autoSaved:true}`；旧临时文件在后续保存时按 24 小时过期清理。
+- **CSS 来源排查**：`get_css_styles` 默认保持紧凑结果；传 `includeMatchedRules` / `includeInherited` 时通过 CDP 返回匹配规则、来源文件与行号、声明 `active`/`resolved`，按 `pageSize`/`pageIdx` 分页并默认过滤 user-agent 规则（`includeUserAgentRules:true` 可保留）。
+- **控制台与网络**：采用列表 + 详情模式。`list_console_messages` 返回带稳定 `id` 的摘要，`get_console_message` 读取完整文本、位置、参数摘要与堆栈（主 frame 导航清空消息但不重置 id）；`list_network_requests` 返回最近 300 条请求摘要并支持按资源类型/方法/失败/URL 过滤，`get_network_request` 返回请求与响应头、POST 数据与响应体；文本响应体超过约 8 KB 或二进制响应会保存到 `os.tmpdir()/siyuan-devtools-artifacts` 并返回摘要、预览与 `filePath`。
 
 ## CLI 参数
 
@@ -166,10 +168,10 @@ sdc install --skills                            # 等价短命令
 pnpm install
 pnpm run check                            # type-check + vitest（源码/协议测试）
 pnpm run test:smoke                       # 先 build，再跑构建产物冒烟（MCP 握手 + CLI）
-pnpm run test:e2e                         # 无需思源客户端：本地夹具 + 真实 Chrome 遍历全部 18 个工具
+pnpm run test:e2e                         # 无需思源客户端：本地夹具 + 真实 Chrome 遍历全部 21 个工具
 node scripts/electron-smoke.mjs           # 桌面端 launch 冒烟（需先关闭已有客户端）
 node scripts/electron-attach-smoke.mjs    # 桌面端 attach 冒烟（自带临时客户端）
-node scripts/mcp-smoke.mjs                # browser 模式全量工具回归（遍历全部 18 个工具 + 回归夹具）
+node scripts/mcp-smoke.mjs                # browser 模式全量工具回归（遍历全部 21 个工具 + 回归夹具）
 ```
 
 结构：

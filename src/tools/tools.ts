@@ -7,6 +7,7 @@ import { consoleTools } from './console.ts';
 import { cssTools } from './css.ts';
 import { emulationTools } from './emulation.ts';
 import { inputTools } from './input.ts';
+import { networkTools } from './network.ts';
 import { pageTools } from './pages.ts';
 import { screenshotTools } from './screenshot.ts';
 import { scriptTools } from './script.ts';
@@ -22,6 +23,7 @@ export const ALL_TOOLS: AnyToolDefinition[] = [
   ...screenshotTools,
   ...emulationTools,
   ...consoleTools,
+  ...networkTools,
 ];
 
 export function createToolHandlers(tools: AnyToolDefinition[] = ALL_TOOLS): Map<string, ToolHandler> {

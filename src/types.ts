@@ -13,7 +13,8 @@ export type { CssStylesArgs } from './tools/css.ts';
 export type { EvaluateScriptArgs } from './tools/script.ts';
 export type { ScreenshotArgs } from './tools/screenshot.ts';
 export type { EmulateArgs } from './tools/emulation.ts';
-export type { ConsoleArgs } from './tools/console.ts';
+export type { ConsoleArgs, GetConsoleMessageArgs } from './tools/console.ts';
+export type { NetworkRequestsArgs, GetNetworkRequestArgs } from './tools/network.ts';
 export type { SnapshotArgs } from './tools/snapshot.ts';
 
 export interface Target {
@@ -22,10 +23,66 @@ export interface Target {
 }
 
 export interface ConsoleMessage {
+  /** 页面生命周期内单调递增的稳定 ID。 */
+  id: number;
   type: 'log' | 'debug' | 'info' | 'error' | 'warning';
   text: string;
   url: string | null;
   line: number | null;
+  column: number | null;
+  /** 消息到达 Node 侧时的 Unix 毫秒时间戳。 */
+  timestamp: number;
+  /** pageerror 或 Error 参数的堆栈；拿不到时为 null。 */
+  stack: string | null;
+  /** 参数摘要（字符串/原始值/对象的截断字符串）。 */
+  args: string[];
+}
+
+export interface ConsoleMessageSummary {
+  id: number;
+  type: ConsoleMessage['type'];
+  text: string;
+  url: string | null;
+  line: number | null;
+  column: number | null;
+  timestamp: number;
+}
+
+export interface NetworkRequestSummary {
+  id: number;
+  method: string;
+  url: string;
+  resourceType: string;
+  status: number | null;
+  statusText: string | null;
+  /** HTTP 2xx 且没有网络失败。 */
+  ok: boolean;
+  /** 网络失败或 HTTP 4xx/5xx。 */
+  failed: boolean;
+  failure: string | null;
+  mimeType: string | null;
+  size: number | null;
+  startedAt: string;
+  durationMs: number | null;
+  finished: boolean;
+}
+
+export interface NetworkResponseBody {
+  size: number;
+  mimeType: string | null;
+  text?: string;
+  preview?: string;
+  truncated?: boolean;
+  filePath?: string;
+}
+
+export interface NetworkRequestDetail extends NetworkRequestSummary {
+  redirectedFromId: number | null;
+  requestHeaders: Record<string, string>;
+  responseHeaders: Record<string, string>;
+  postData: string | null;
+  body: NetworkResponseBody | null;
+  bodyError?: string;
 }
 
 export type ElectronMode = 'launch' | 'attach';
