@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.0](https://github.com/svchord/siyuan-devtools/compare/v0.5.3...v0.6.0) (2026-12-22)
+
+
+### Features
+
+* add CSS rule sources and console/network inspection tools ([a39d9f4](https://github.com/svchord/siyuan-devtools/commit/a39d9f4ae8942f7e711839f3a2ab039649755bd3))
+* add dialog handling, semantic targeting, accessibility snapshot and performance metrics ([243b20d](https://github.com/svchord/siyuan-devtools/commit/243b20d6aa4e1476927be268fd9873583857959a))
+
 ## [0.5.3](https://github.com/svchord/siyuan-devtools/compare/v0.5.2...v0.5.3) (2026-12-18)
 
 
