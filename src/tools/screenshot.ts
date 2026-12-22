@@ -1,8 +1,9 @@
 /** 页面截图。 */
 import { z } from 'zod';
+import { DEFAULT_INLINE_IMAGE_BYTES, defaultArtifactStore } from '../ArtifactStore.ts';
 import { jsonResult } from '../McpResponse.ts';
 import { MUTATING } from './categories.ts';
-import { defineTool, pageIdField, targetFields, type AnyToolDefinition, type ResolvedArgs } from './ToolDefinition.ts';
+import { definePageTool, pageIdField, targetFields, type AnyToolDefinition, type ResolvedArgs } from './ToolDefinition.ts';
 
 export const takeScreenshotSchema = {
   pageId: pageIdField,
@@ -19,7 +20,7 @@ export const takeScreenshotSchema = {
 };
 export type ScreenshotArgs = ResolvedArgs<typeof takeScreenshotSchema>;
 
-const takeScreenshot = defineTool(takeScreenshotSchema);
+const takeScreenshot = definePageTool(takeScreenshotSchema);
 
 export const screenshotTools: AnyToolDefinition[] = [
   takeScreenshot({
@@ -31,21 +32,40 @@ export const screenshotTools: AnyToolDefinition[] = [
       + 'filePath 只能落在 cwd、系统临时目录或 --filesystem-root 下（--allow-unrestricted-paths 可放开）。',
     // 带 filePath 会写盘，不能标 readOnly。
     annotations: MUTATING,
-    handler: async (args, manager) => {
-      const shot = await manager.takeScreenshot(args);
+    concurrency: 'page',
+    handler: async ({ page, params, signal }) => {
+      const shot = await page.takeScreenshot(params, signal ? { signal } : {});
       if (shot.filePath) {
         return jsonResult({
           ok: true,
+          pageId: params.pageId,
           filePath: shot.filePath,
           mimeType: shot.mimeType,
           bytes: shot.bytes,
         });
       }
+      if (shot.bytes > DEFAULT_INLINE_IMAGE_BYTES) {
+        // 大图不内联 base64：保存为受管临时文件，只返回路径/类型/大小。
+        const saved = await defaultArtifactStore.saveBuffer(shot.buffer, {
+          extension: shot.mimeType === 'image/jpeg' ? '.jpeg' : '.png',
+          prefix: 'screenshot',
+        });
+        return jsonResult({
+          ok: true,
+          pageId: params.pageId,
+          filePath: saved.filePath,
+          mimeType: shot.mimeType,
+          bytes: shot.bytes,
+          autoSaved: true,
+        });
+      }
+      const meta = { ok: true, pageId: params.pageId, mimeType: shot.mimeType, bytes: shot.bytes };
       return {
         content: [
           { type: 'image', data: shot.buffer.toString('base64'), mimeType: shot.mimeType },
-          { type: 'text', text: JSON.stringify({ ok: true, mimeType: shot.mimeType, bytes: shot.bytes }) },
+          { type: 'text', text: JSON.stringify(meta) },
         ],
+        structuredContent: meta,
       };
     },
   }),

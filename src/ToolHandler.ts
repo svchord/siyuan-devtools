@@ -1,6 +1,7 @@
 /**
  * 单个工具的调用处理器：参考 Chrome DevTools MCP 的 ToolHandler，
- * 负责参数校验、按工具声明的队列并发策略调度、取消信号与结果/错误归一化。
+ * 负责参数校验、工具类型路由（上下文工具 / 页面工具）、按显式声明的并发策略调度、
+ * 页面解析与注入、取消信号传递与结果/错误归一化。
  */
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
@@ -35,37 +36,41 @@ export class ToolHandler {
     const signal = options.signal;
     if (signal?.aborted) return toolError(new UserError('请求已取消', 'CANCELLED'));
 
-    const parsed = this.#schema.safeParse(rawArgs);
+    // MCP 协议路径上 SDK 已用同一份 strict schema 校验过，复用结果避免 transform 执行两次。
+    const parsed = options.validated
+      ? ({ success: true, data: rawArgs } as const)
+      : this.#schema.safeParse(rawArgs);
     if (!parsed.success) {
-      return {
-        isError: true,
-        content: [{ type: 'text', text: formatValidationError(this.tool.name, parsed.error) }],
-      };
+      return toolError(new UserError(formatValidationError(this.tool.name, parsed.error), 'INVALID_ARGUMENT'));
     }
     const args = parsed.data as Record<string, unknown>;
 
-    // 页面工具的 pageId 可省略：解析为当前选中页（ToolHandler 保证 handler 里 pageId 一定是 number）。
-    if ('pageId' in this.tool.inputSchema && args.pageId === undefined) {
-      const selected = context.getSelectedPageId();
-      if (selected === null) {
-        return toolError(new UserError('当前没有选中页面；先调用 new_page，或显式传 pageId', 'PAGE_NOT_FOUND'));
-      }
-      args.pageId = selected;
-    }
-
     const execute = async (): Promise<CallToolResult> => {
       signal?.throwIfAborted();
-      const value = await this.tool.handler(args, context, signal ? { signal } : {});
+      const value =
+        this.tool.kind === 'page'
+          ? await this.#invokePageTool(args, context, options)
+          : await this.tool.handler(args, context, signal ? { signal } : {});
       signal?.throwIfAborted();
       if (isCallToolResult(value)) return value;
       return jsonResult(value);
     };
 
-    const pageId = typeof args.pageId === 'number' ? args.pageId : undefined;
+    const explicitPageId = typeof args.pageId === 'number' ? args.pageId : undefined;
     try {
-      if (this.tool.concurrency === 'none') return await execute();
+      if (this.tool.concurrency === 'none') {
+        const execution = execute();
+        return signal ? await raceWithSignal(execution, signal) : await execution;
+      }
+      // 页面工具：
+      // - 显式 pageId + concurrency=page：进入对应页面队列，不同页面可并行；
+      // - 显式 pageId + concurrency=exclusive：进入上下文独占队列；
+      // - 省略 pageId：进入上下文队列，获得执行权后再解析当前选中页，避免与 select_page 竞态。
+      // 上下文工具一律进入上下文队列（concurrency=none 除外）。
       const queue =
-        this.tool.concurrency === 'page' && pageId !== undefined ? context.pageTaskQueue(pageId) : context.taskQueue;
+        this.tool.kind === 'page' && this.tool.concurrency === 'page' && explicitPageId !== undefined
+          ? context.pageTaskQueue(explicitPageId)
+          : context.taskQueue;
       const guard = await queue.scheduleTask(signal);
       // 取消只让调用方不再等待；已经开始的工作继续占住队列，直到执行完才释放 guard。
       const execution = execute().finally(() => guard.release());
@@ -74,5 +79,26 @@ export class ToolHandler {
       if (signal?.aborted) return toolError(new UserError('请求已取消', 'CANCELLED'));
       return toolError(cause);
     }
+  }
+
+  async #invokePageTool(
+    args: Record<string, unknown>,
+    context: McpContext,
+    options: ToolCallOptions
+  ): Promise<unknown> {
+    const explicit = typeof args.pageId === 'number' ? args.pageId : undefined;
+    const pageId = explicit ?? context.getSelectedPageId();
+    if (pageId === null) {
+      throw new UserError('当前没有选中页面；先调用 new_page，或显式传 pageId', 'PAGE_NOT_FOUND');
+    }
+    const page = context.getPage(pageId);
+    // 自动发现的新页面在后台初始化（设备模拟/就绪等待）；首次工具调用前先等它完成。
+    await page.waitSetup?.();
+    const params = explicit === pageId ? args : { ...args, pageId };
+    return await this.tool.handler({
+      page,
+      params,
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
   }
 }

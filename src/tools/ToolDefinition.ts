@@ -1,6 +1,7 @@
 /** 工具定义元数据与公共 schema（参考 Chrome DevTools MCP 的 src/tools/ 组织）。 */
 import { z, type ZodRawShape } from 'zod';
 import type { McpContext } from '../McpContext.ts';
+import type { McpPage } from '../McpPage.ts';
 
 export type ToolAnnotations = {
   readOnlyHint?: boolean;
@@ -10,18 +11,20 @@ export type ToolAnnotations = {
 
 /**
  * 工具调用使用的任务队列，语义与 Chrome DevTools MCP 对齐：
- * - exclusive：全局队列，等待所有页面任务并独占执行（页面注册表/生命周期操作）
- * - page：按 pageId 串行，不同页面可并行
- * - none：不进入队列
+ * - exclusive：全局队列，等待所有页面任务并独占执行（页面注册表/生命周期/共享资源操作）
+ * - page：按 pageId 串行，不同页面可并行；省略 pageId 时走上下文队列并在获得执行权后解析选中页
+ * - none：不进入队列（只用于确认无竞态的独立读取）
  */
 export type ToolConcurrency = 'exclusive' | 'page' | 'none';
 
 export interface ToolCallOptions {
   signal?: AbortSignal;
+  /** 协议路径（MCP SDK）已按同一份 strict schema 校验并解析过参数，避免重复执行 transform。 */
+  validated?: boolean;
 }
 
 /**
- * ToolHandler 在调用 handler 之前会把缺省的 pageId 解析为当前选中页，
+ * ToolHandler 在调用页面工具之前会把缺省的 pageId 解析为当前选中页（获得执行权之后），
  * 所以 handler 里看到的 pageId 一定是 number（schema 中仍为可选）。
  */
 export type ResolvedArgs<Shape extends ZodRawShape> = z.infer<z.ZodObject<Shape>> extends infer T
@@ -30,17 +33,40 @@ export type ResolvedArgs<Shape extends ZodRawShape> = z.infer<z.ZodObject<Shape>
     : T
   : never;
 
-export interface ToolDefinition<Shape extends ZodRawShape = ZodRawShape> {
+export interface PageToolContext<Args> {
+  /** 已解析并注入的目标页面；调用期间仍持有对应队列，目标不会在操作中途切换。 */
+  page: McpPage;
+  /** 校验并解析后的参数；pageId 已补全为 number。 */
+  params: Args;
+  signal?: AbortSignal;
+}
+
+interface ToolMetadata<Shape extends ZodRawShape> {
   name: string;
   title: string;
   description: string;
   inputSchema: Shape;
   annotations: ToolAnnotations;
+  /** 并发策略需要每个工具显式声明，不由 schema 推断。 */
   concurrency: ToolConcurrency;
+}
+
+export interface ContextToolDefinition<Shape extends ZodRawShape = ZodRawShape> extends ToolMetadata<Shape> {
+  kind: 'context';
   handler: (args: ResolvedArgs<Shape>, context: McpContext, options?: ToolCallOptions) => Promise<unknown>;
 }
 
+export interface PageToolDefinition<Shape extends ZodRawShape = ZodRawShape> extends ToolMetadata<Shape> {
+  kind: 'page';
+  handler: (context: PageToolContext<ResolvedArgs<Shape>>) => Promise<unknown>;
+}
+
+export type ToolDefinition<Shape extends ZodRawShape = ZodRawShape> =
+  | ContextToolDefinition<Shape>
+  | PageToolDefinition<Shape>;
+
 export type AnyToolDefinition = {
+  kind: 'context' | 'page';
   name: string;
   title: string;
   description: string;
@@ -48,22 +74,39 @@ export type AnyToolDefinition = {
   annotations: ToolAnnotations;
   concurrency: ToolConcurrency;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  handler: (args: any, context: McpContext, options?: ToolCallOptions) => Promise<unknown>;
+  handler: (...args: any[]) => Promise<unknown>;
 };
 
-type InputToolDefinition<Shape extends ZodRawShape> = Omit<
-  ToolDefinition<Shape>,
-  'inputSchema' | 'concurrency'
+type InputContextToolDefinition<Shape extends ZodRawShape> = Omit<
+  ContextToolDefinition<Shape>,
+  'inputSchema' | 'kind'
+>;
+type InputPageToolDefinition<Shape extends ZodRawShape> = Omit<
+  PageToolDefinition<Shape>,
+  'inputSchema' | 'kind' | 'concurrency'
 > & {
+  /** 页面工具默认按页串行；会竞争共享窗口/全局状态时显式声明为 exclusive。 */
   concurrency?: ToolConcurrency;
 };
 
-/** 先传 inputSchema，返回的工厂函数让 handler 的 args 获得精确推断。 */
+/** 上下文/生命周期工具：handler 直接拿到 McpContext。 */
 export function defineTool<Shape extends ZodRawShape>(inputSchema: Shape) {
-  return (definition: InputToolDefinition<Shape>): ToolDefinition<Shape> => ({
+  return (definition: InputContextToolDefinition<Shape>): ContextToolDefinition<Shape> => ({
     ...definition,
+    kind: 'context',
     inputSchema,
-    concurrency: definition.concurrency ?? ('pageId' in inputSchema ? 'page' : 'exclusive'),
+  });
+}
+
+type PageInputSchema = ZodRawShape & { pageId: typeof pageIdField };
+
+/** 页面工具：ToolHandler 统一解析 pageId、排队并注入已解析的 McpPage。 */
+export function definePageTool<Shape extends PageInputSchema>(inputSchema: Shape) {
+  return (definition: InputPageToolDefinition<Shape>): PageToolDefinition<Shape> => ({
+    ...definition,
+    kind: 'page',
+    inputSchema,
+    concurrency: definition.concurrency ?? 'page',
   });
 }
 

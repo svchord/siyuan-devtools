@@ -24,8 +24,7 @@ import {
   startDaemon,
   stopDaemon,
   stripTerminalEscapes,
-  verifyDaemonSchema,
-  verifyDaemonVersion,
+  verifyDaemonStatus,
 } from './daemon/client.ts';
 import type { DaemonStatusResult } from './daemon/types.ts';
 import {
@@ -237,9 +236,9 @@ export async function runCli(
           if (!isDaemonRunning(sessionId)) {
             await startDaemon([], sessionId);
           }
-          const schemaMismatch = await verifyDaemonSchema(sessionId, TOOL_SCHEMA_HASH);
-          if (schemaMismatch) {
-            console.error('Error:', schemaMismatch);
+          const daemonStatus = await verifyDaemonStatus(sessionId, TOOL_SCHEMA_HASH, VERSION);
+          if (daemonStatus.schemaError) {
+            console.error('Error:', daemonStatus.schemaError);
             exitCode = 1;
             return;
           }
@@ -258,8 +257,7 @@ export async function runCli(
           } else {
             console.error('Error:', stripTerminalEscapes(String(response.error ?? 'unknown error')));
           }
-          const warning = await verifyDaemonVersion(sessionId, VERSION);
-          if (warning) console.warn(warning);
+          if (daemonStatus.versionWarning) console.warn(daemonStatus.versionWarning);
           if (!response.success || toolFailed) exitCode = 1;
         } catch (cause) {
           console.error('Error:', errorMessage(cause));

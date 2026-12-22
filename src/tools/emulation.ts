@@ -1,7 +1,7 @@
 /** 视口与外观模拟。 */
 import { z } from 'zod';
 import { MUTATING } from './categories.ts';
-import { defineTool, pageIdField, type AnyToolDefinition, type ResolvedArgs } from './ToolDefinition.ts';
+import { definePageTool, pageIdField, type AnyToolDefinition, type ResolvedArgs } from './ToolDefinition.ts';
 
 export const emulateSchema = {
   pageId: pageIdField,
@@ -18,9 +18,10 @@ export const resizePageSchema = {
   width: z.number().int().positive().describe('宽度 px'),
   height: z.number().int().positive().describe('高度 px'),
 };
+export type ResizePageArgs = ResolvedArgs<typeof resizePageSchema>;
 
-const emulate = defineTool(emulateSchema);
-const resizePage = defineTool(resizePageSchema);
+const emulate = definePageTool(emulateSchema);
+const resizePage = definePageTool(resizePageSchema);
 
 export const emulationTools: AnyToolDefinition[] = [
   emulate({
@@ -33,7 +34,9 @@ export const emulationTools: AnyToolDefinition[] = [
       + 'electron launch 模式调整桌面窗口内容尺寸（受最小尺寸限制，以返回的 appearance.viewport 为准）；attach 模式与 browser 模式用 CDP 模拟视口。'
       + '切换前端 desktop/mobile 请用 new_page(target:"browser", frontend:...)。',
     annotations: MUTATING,
-    handler: async (args, manager) => manager.emulate(args),
+    // 视口模拟在 Electron 下会改真实窗口尺寸，与其它页面操作互斥。
+    concurrency: 'exclusive',
+    handler: async ({ page, params, signal }) => page.emulate(params, signal ? { signal } : {}),
   }),
 
   resizePage({
@@ -43,6 +46,8 @@ export const emulationTools: AnyToolDefinition[] = [
       '把页面视口调整为指定宽高（CSS 像素），不改变 DPR、触摸和 UA。\n\n'
       + 'electron launch 模式改桌面窗口内容尺寸（返回实际尺寸），attach/browser 模式用 CDP 模拟。',
     annotations: MUTATING,
-    handler: async (args, manager) => manager.resizePage(args.pageId, args.width, args.height),
+    concurrency: 'exclusive',
+    handler: async ({ page, params, signal }) =>
+      page.resize(params.width, params.height, signal ? { signal } : {}),
   }),
 ];

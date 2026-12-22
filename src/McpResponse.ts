@@ -3,15 +3,27 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { EnvironmentError, UserError, describeError } from './utils/errors.ts';
 import { isRecord, stripAnsi } from './utils/util.ts';
 
-/** 紧凑 JSON 文本结果（不给模型额外排版，省 token）。 */
+/** 紧凑 JSON 文本结果（不给模型额外排版，省 token）；对象同时写入 structuredContent。 */
 export function jsonResult(data: unknown): CallToolResult {
   const value = data === undefined ? null : data;
-  return { content: [{ type: 'text', text: JSON.stringify(value) ?? 'null' }] };
+  const text = JSON.stringify(value) ?? 'null';
+  if (isRecord(value)) {
+    return { content: [{ type: 'text', text }], structuredContent: value };
+  }
+  return { content: [{ type: 'text', text }] };
 }
 
 /** 纯文本结果。 */
 export function textResult(text: string): CallToolResult {
   return { content: [{ type: 'text', text }] };
+}
+
+/** 文本正文 + 结构化数据（如 take_snapshot：正文是快照文本，structuredContent 便于 CLI json 使用）。 */
+export function textWithStructuredResult(
+  text: string,
+  structuredContent: Record<string, unknown>
+): CallToolResult {
+  return { content: [{ type: 'text', text }], structuredContent };
 }
 
 /** 把 Playwright / 内部异常映射成稳定错误码。 */
@@ -39,4 +51,3 @@ export function toolError(cause: unknown): CallToolResult {
 export function isCallToolResult(value: unknown): value is CallToolResult {
   return isRecord(value) && Array.isArray(value.content);
 }
-

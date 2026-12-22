@@ -3,7 +3,13 @@ import { describe, expect, it } from 'vitest';
 import type { BrowserContext, Page } from 'playwright-core';
 import { McpPage } from '../src/McpPage.ts';
 
-function setup() {
+interface SetupBehavior {
+  theme?: 'ok' | 'fail' | 'stale';
+  density?: 'ok' | 'ignore';
+  frontend?: 'app' | 'desktop' | 'mobile';
+}
+
+function setup(behavior: SetupBehavior = {}) {
   const applied: string[] = [];
   const state = { themeMode: 'light', uiDensity: 'default' };
   const page = {
@@ -31,12 +37,13 @@ function setup() {
       }
       if (name === 'applyTheme') {
         applied.push(`theme:${String(arg)}`);
-        state.themeMode = String(arg);
+        if (behavior.theme === 'fail') return { ok: false, failures: ['切换超时'] };
+        if (behavior.theme !== 'stale') state.themeMode = String(arg);
         return { ok: true };
       }
       if (name === 'applyDensity') {
         applied.push(`density:${String(arg)}`);
-        state.uiDensity = String(arg);
+        if (behavior.density !== 'ignore') state.uiDensity = String(arg);
         return { ok: true };
       }
       return undefined;
@@ -49,7 +56,7 @@ function setup() {
     contextKey: '__default__',
     target: 'browser',
     electronMode: null,
-    frontend: 'app',
+    frontend: behavior.frontend ?? 'app',
     viewport: { width: 1280, height: 800 },
     device: null,
     deviceProfile: null,
@@ -119,5 +126,34 @@ describe('emulate 整组替换', () => {
     expect(state.uiDensity).toBe('default');
     expect(applied).toContain('density:default');
     expect(mcpPage.overrides.colorScheme).toBeNull();
+  });
+
+  it('主题切换失败时报 PAGE_ACTION_FAILED，不提交新 override 并回滚已应用部分', async () => {
+    const { mcpPage, applied } = setup({ theme: 'fail' });
+    await expect(mcpPage.emulate({ theme: 'dark', density: 'compact' })).rejects.toMatchObject({
+      code: 'PAGE_ACTION_FAILED',
+      message: expect.stringContaining('切换主题失败'),
+    });
+    expect(mcpPage.overrides).toEqual(EMPTY_OVERRIDES);
+    // 失败后回滚：尝试把主题恢复为 baseline，而不是留下半应用状态。
+    expect(applied).toEqual(['theme:dark', 'theme:light']);
+  });
+
+  it('应用后现读外观与期望不一致时报错并回滚', async () => {
+    const { mcpPage, applied } = setup({ theme: 'stale' });
+    await expect(mcpPage.emulate({ theme: 'dark' })).rejects.toMatchObject({
+      code: 'PAGE_ACTION_FAILED',
+      message: expect.stringContaining('外观校验失败'),
+    });
+    expect(mcpPage.overrides).toEqual(EMPTY_OVERRIDES);
+    expect(applied).toEqual(['theme:dark', 'theme:light']);
+  });
+
+  it('移动端禁用 density=compact', async () => {
+    const { mcpPage, applied } = setup({ frontend: 'mobile' });
+    await expect(mcpPage.emulate({ density: 'compact' })).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT',
+    });
+    expect(applied).toEqual([]);
   });
 });

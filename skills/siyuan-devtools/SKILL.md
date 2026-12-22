@@ -12,11 +12,11 @@ description: 通过 MCP 在真实思源前端（默认桌面客户端 Electron�
 1. `list_pages` 查看已有页面；没有就用 `new_page` 创建。默认 `target:"electron"` + `frontend:"app"`：连接/启动桌面客户端并采纳其主窗口。要 Chrome 打开思源前端时传 `target:"browser"`：默认 `frontend:"desktop"`（1600x1000），移动端传 `target:"browser", frontend:"mobile"`（390x844 + iPhone 13 触摸/DPR/UA）。browser 默认有头显示 Chrome 窗口；本地内核未运行时自动拉起思源桌面端（可用 `workspace` 指定工作空间），显式 `url` 或 `SIYUAN_PORT` 指向的运行实例不自动拉起。需要干净 cookie/storage 时只能在 browser 模式传 `isolatedContext`。
    页面级工具的 `pageId` 可省略（默认用 `select_page` 选中的页面）；`select_page` / `close_page` 必须显式给 `pageId`。
 2. 先 `take_snapshot` 拿到可交互元素和 `uid`（格式 `[uid=1_12]`）；元素很多的大页面用 `selector` 只抓子树。
-3. 用 `uid` 或唯一 `selector` 调用 `click` / `hover` / `fill` / `press_key` / `drag`。动作会自动等待字体与有限动画落定；`includeSnapshot:true` 可顺带拿新快照。
+3. 用 `uid` 或唯一 `selector` 调用 `click` / `hover` / `fill` / `press_key` / `drag`。动作后会自动做短暂 DOM 稳定等待（`includeSnapshot:true` 时再视觉落定并附新快照）；有事件时结果会附带 `navigation` / `openedPages` / `dialogs` / `consoleErrors`，没发生就不出现。popup/`window.open` 新页面会自动注册，不必先手动 `new_page`。
 4. 读事实优先 `get_css_styles`（computed、inline、盒模型、自定义属性、`::before`/`::after`；传 `pseudo` 时 box/visible 属于伪元素，inline 属于宿主）；更复杂的数据用 `evaluate_script`。
-5. 视觉证据用 `take_screenshot`。大图或批量截图传 `filePath`，只返回路径和字节数，避免 base64 占满上下文；不传则返回 image content。
-6. `emulate` 切换 `viewport`、思源 `theme`（light/dark）、`density`（default/compact）、`colorScheme`、`reducedMotion`。desktop ↔ mobile 前端切换请用 `new_page(target:"browser", frontend:...)` 新开页面。
-7. 页面报错用 `list_console_messages`；关闭用 `close_page`：browser 页面不能关最后一个；electron 的 `close_page` 只解除 MCP 跟踪、不会关闭桌面窗口。
+5. 视觉证据用 `take_screenshot`。大图或批量截图传 `filePath`，只返回路径和字节数，避免 base64 占满上下文；不传则返回 image content，但超过约 2 MB 会自动保存到临时文件并返回 `autoSaved:true` 与路径。
+6. `emulate` 切换 `viewport`、思源 `theme`（light/dark）、`density`（default/compact）、`colorScheme`、`reducedMotion`。应用后会回读校验实际主题/密度，失败报 `PAGE_ACTION_FAILED` 并回滚，overrides 只在成功时提交。desktop ↔ mobile 前端切换请用 `new_page(target:"browser", frontend:...)` 新开页面。
+7. 页面报错用 `list_console_messages`；自动发现的新页面不抢占当前选中页。关闭用 `close_page`：browser 页面不能关最后一个；electron 的 `close_page` 只解除 MCP 跟踪、不会关闭桌面窗口，也不会被自动发现重新注册。
 
 ## 硬规则
 
@@ -30,9 +30,10 @@ description: 通过 MCP 在真实思源前端（默认桌面客户端 Electron�
 - `list_pages` 的 `theme`/`density` 是现读 observed；`overrides` 是完整 emulation override 集合（requested）。`emulate` 是整组替换：没传的字段会被清除并回退。
 - `selector` 必须唯一命中，否则报 `SELECTION_AMBIGUOUS`；用 `[data-type=x]`、`:nth-child()` 等收窄，优先用快照里的 `uid`。
 - 思源明暗主题由 `data-theme-mode` **和主题样式表**共同决定；只改属性无效。用 `emulate(theme)` 或 `new_page(theme)`，不要手改属性。
-- 移动端没有 `compact` 密度；不要对 `frontend:"mobile"` 调 `emulate(density:"compact")`。
+- 移动端没有 `compact` 密度；`new_page(frontend:"mobile", density:"compact")` 与 `emulate(density:"compact")` 都会报 `INVALID_ARGUMENT`。
 - `evaluate_script` 是任意 JS（可改 DOM、发请求），属高风险；只读需求优先 `get_css_styles` / `take_snapshot`。
-- 工具失败返回 `isError:true`，正文是 `{code,message}` JSON；按 `code` 分支处理（如 `STALE_UID`、`SELECTION_AMBIGUOUS`、`PAGE_NOT_FOUND`、`ELECTRON_ATTACH_REQUIRED`）。
+- 工具失败返回 `isError:true`，正文是 `{code,message}` JSON；按 `code` 分支处理（如 `STALE_UID`、`SELECTION_AMBIGUOUS`、`PAGE_NOT_FOUND`、`PAGE_ACTION_FAILED`、`ELECTRON_ATTACH_REQUIRED`）。对象结果同时通过 MCP `structuredContent` 返回；CLI `--output-format json` 直接输出该对象。
+- Electron attach 模式下不同 daemon 会话可能连接同一个真实客户端与工作空间，实际窗口和数据是共享的。
 - 与 `vite-plugin-siyuan` 联调：先 `new_page` 确保思源客户端/内核已运行，再跑 `pnpm dev` 或 `vite build --watch`；watch 期间保持客户端和 daemon 存活。
 - 测试/验收结束后不要主动关闭可调试客户端（不要点「退出应用」或杀进程）：electron launch 的客户端在 MCP 会话期间保持运行，方便用户查看和后续轮次复用同一页面；`close_page` 只是关闭/解除跟踪单个页面（browser 页面不能关最后一个；electron 只解除 MCP 跟踪、不关闭桌面窗口）。真正回收发生在 MCP 退出或 `sdc stop`：只关闭本次 launch 拉起的客户端/页面，不影响 attach 的用户客户端。
 

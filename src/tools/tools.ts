@@ -46,7 +46,12 @@ export function registerTools(
       },
       async (args, extra) => {
         const signal = (extra as { signal?: AbortSignal } | undefined)?.signal;
-        return handler.handle(args as Record<string, unknown>, getContext(), signal ? { signal } : {});
+        // SDK 已按同一 strict schema 校验并解析参数，这里复用结果，不再让 transform 执行第二次。
+        return handler.handle(
+          args as Record<string, unknown>,
+          getContext(),
+          signal ? { signal, validated: true } : { validated: true }
+        );
       }
     );
   }

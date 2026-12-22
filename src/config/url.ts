@@ -74,14 +74,19 @@ export function parseFrontend(value: string | undefined, fallback: Frontend = 'd
   return value;
 }
 
+/** 从思源前端 URL 识别前端类型；不是标准入口时返回 null。 */
+export function detectFrontendFromUrl(raw: string): Frontend | null {
+  try {
+    const match = /\/stage\/build\/(app|desktop|mobile)\/(?:index\.html)?$/.exec(new URL(raw).pathname);
+    return match ? (match[1] as Frontend) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** 判断 URL 是否为 SiYuan 标准前端入口（含桌面客户端的 app 前端）。 */
 export function isSiyuanFrontendUrl(raw: string): boolean {
-  try {
-    const pathname = new URL(raw).pathname;
-    return /\/stage\/build\/(?:app|desktop|mobile)\/(?:index\.html)?$/.test(pathname);
-  } catch {
-    return false;
-  }
+  return detectFrontendFromUrl(raw) !== null;
 }
 
 /** 判断 URL 是否为桌面客户端主窗口（/stage/build/app/）。 */

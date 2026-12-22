@@ -2,6 +2,7 @@
 import { z } from 'zod';
 import { MUTATING, READ_ONLY } from './categories.ts';
 import {
+  definePageTool,
   defineTool,
   pageIdField,
   requiredPageIdField,
@@ -76,8 +77,8 @@ export const waitForSchema = {
 export type WaitForArgs = ResolvedArgs<typeof waitForSchema>;
 
 const newPage = defineTool(newPageSchema);
-const navigatePage = defineTool(navigatePageSchema);
-const waitFor = defineTool(waitForSchema);
+const navigatePage = definePageTool(navigatePageSchema);
+const waitFor = definePageTool(waitForSchema);
 
 export const pageTools: AnyToolDefinition[] = [
   noArgs({
@@ -86,6 +87,7 @@ export const pageTools: AnyToolDefinition[] = [
     description:
       '列出当前 MCP 会话跟踪的页面及 pageId、URL、target、前端类型、视口、主题、密度；不会启动浏览器或桌面客户端。',
     annotations: READ_ONLY,
+    concurrency: 'exclusive',
     handler: async (_args, manager) => ({ pages: await manager.listPages() }),
   }),
 
@@ -96,6 +98,7 @@ export const pageTools: AnyToolDefinition[] = [
       '打开调试目标：默认 electron（连接/启动思源桌面端）；target=browser 用 Chrome 打开思源前端，内核未运行时自动拉起桌面端。\n\n'
       + 'frontend=desktop/mobile 未指定 target 时自动走 browser；electron 仅支持 app 且不接受 url/device/isolatedContext。',
     annotations: MUTATING,
+    concurrency: 'exclusive',
     handler: async (args, manager) => ({ page: await manager.newPage(args) }),
   }),
 
@@ -127,7 +130,11 @@ export const pageTools: AnyToolDefinition[] = [
       '导航页面（url/back/forward/reload），完成后等待思源前端就绪并回放该页显式请求的 theme/density override。\n\n'
       + 'type=url 需要 url；back / forward / reload 不需要 url。pageId 省略时使用当前选中页。',
     annotations: MUTATING,
-    handler: async (args, manager) => ({ page: await manager.navigatePage(args) }),
+    concurrency: 'page',
+    handler: async ({ page, params, signal }) => {
+      const navigationType = await page.navigate(params, signal ? { signal } : {});
+      return { page: { ...(await page.info()), navigationType } };
+    },
   }),
 
   waitFor({
@@ -135,6 +142,7 @@ export const pageTools: AnyToolDefinition[] = [
     title: 'Wait for text',
     description: '等待页面文本出现；visible=true 时要求包含该文本的元素可见。',
     annotations: READ_ONLY,
-    handler: async (args, manager) => manager.waitFor(args),
+    concurrency: 'page',
+    handler: async ({ page, params, signal }) => page.waitFor(params, signal ? { signal } : {}),
   }),
 ];

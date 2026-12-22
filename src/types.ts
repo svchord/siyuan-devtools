@@ -30,6 +30,11 @@ export interface ConsoleMessage {
 
 export type ElectronMode = 'launch' | 'attach';
 
+/** 页面级操作的公共选项；signal 中止时，支持取消的等待会立即停止。 */
+export interface OperationOptions {
+  signal?: AbortSignal;
+}
+
 export interface EmulationOverrides {
   viewport: Viewport | null;
   theme: ThemeMode | null;

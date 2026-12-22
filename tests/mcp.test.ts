@@ -129,33 +129,62 @@ describe('MCP server', () => {
     expect(textOf(selectNoId)).toContain('Input validation error');
   });
 
-  it('省略 pageId 时 ToolHandler 路由到当前选中页，显式 pageId 优先', async () => {
+  it('省略 pageId 时走上下文队列并在获得执行权后解析选中页，显式 pageId 走页面队列', async () => {
     const { ToolHandler } = await import('../src/ToolHandler.ts');
     const { ALL_TOOLS } = await import('../src/tools/tools.ts');
     const snapshotTool = ALL_TOOLS.find((tool) => tool.name === 'take_snapshot')!;
-    const seen: unknown[] = [];
+    const events: string[] = [];
     const queues: number[] = [];
+    let selected = 7;
+    let contextScheduled = 0;
     const stub = {
-      getSelectedPageId: () => 7,
+      taskQueue: {
+        scheduleTask: async () => {
+          contextScheduled += 1;
+          events.push(`context-acquired:${selected}`);
+          return { release() { events.push('context-released'); } };
+        },
+      },
+      getSelectedPageId: () => {
+        events.push(`selected-read:${selected}`);
+        return selected;
+      },
       pageTaskQueue: (pageId: number) => {
         queues.push(pageId);
-        return { scheduleTask: async () => ({ release() {} }) };
+        return {
+          scheduleTask: async () => {
+            events.push(`page-acquired:${pageId}`);
+            return { release() { events.push(`page-released:${pageId}`); } };
+          },
+        };
       },
-      takeSnapshot: async (args: unknown) => {
-        seen.push(args);
-        return { text: '', count: 0, truncated: false };
-      },
+      getPage: (pageId: number) => ({
+        id: pageId,
+        buildSnapshot: async (params: unknown) => {
+          events.push(`snapshot:${pageId}:${(params as { pageId: number }).pageId}`);
+          return { text: '', count: 0, truncated: false };
+        },
+      }),
     };
     const handler = new ToolHandler(snapshotTool);
     const result = await handler.handle({}, stub as never);
     expect(result.isError).not.toBe(true);
-    expect(queues).toEqual([7]);
-    expect(seen).toEqual([{ pageId: 7 }]);
+    // 省略 pageId 不猜页面队列：先拿到上下文队列执行权，再读取选中页并调用它。
+    expect(contextScheduled).toBe(1);
+    expect(queues).toEqual([]);
+    expect(events).toEqual([
+      'context-acquired:7',
+      'selected-read:7',
+      'snapshot:7:7',
+      'context-released',
+    ]);
 
+    events.length = 0;
+    selected = 8;
     const explicit = await handler.handle({ pageId: 9 }, stub as never);
     expect(explicit.isError).not.toBe(true);
-    expect(queues).toEqual([7, 9]);
-    expect(seen[1]).toEqual({ pageId: 9 });
+    expect(queues).toEqual([9]);
+    expect(events).toEqual(['page-acquired:9', 'snapshot:9:9', 'page-released:9']);
   });
 
   it('take_screenshot 对不存在页面返回错误而不是崩溃', async () => {

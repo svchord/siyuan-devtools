@@ -1,7 +1,7 @@
 /** 在页面中执行脚本。 */
 import { z } from 'zod';
 import { RISKY } from './categories.ts';
-import { defineTool, pageIdField, type AnyToolDefinition, type ResolvedArgs } from './ToolDefinition.ts';
+import { definePageTool, pageIdField, type AnyToolDefinition, type ResolvedArgs } from './ToolDefinition.ts';
 
 export const evaluateScriptSchema = {
   pageId: pageIdField,
@@ -15,7 +15,7 @@ export const evaluateScriptSchema = {
 };
 export type EvaluateScriptArgs = ResolvedArgs<typeof evaluateScriptSchema>;
 
-const evaluateScript = defineTool(evaluateScriptSchema);
+const evaluateScript = definePageTool(evaluateScriptSchema);
 
 export const scriptTools: AnyToolDefinition[] = [
   evaluateScript({
@@ -25,6 +25,8 @@ export const scriptTools: AnyToolDefinition[] = [
       '在页面里执行 JavaScript 并返回 JSON 可序列化结果；format=function 时 function 是函数表达式。\n\n'
       + 'args 传 take_snapshot 的 uid 数组作为函数参数；format=script 时 function 是 async 脚本体，需显式 return。任意 JS 可改 DOM/发请求，谨慎使用。',
     annotations: RISKY,
-    handler: async (args, manager) => manager.evaluateScript(args),
+    // 任意脚本可能触发全局副作用、修改主题/窗口状态，与其它页面操作互斥执行。
+    concurrency: 'exclusive',
+    handler: async ({ page, params, signal }) => page.evaluateScript(params, signal ? { signal } : {}),
   }),
 ];

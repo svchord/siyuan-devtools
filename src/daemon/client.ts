@@ -249,37 +249,33 @@ export async function stopDaemon(sessionId: string): Promise<void> {
   }
 }
 
-export async function verifyDaemonSchema(sessionId: string, expected: string): Promise<string | undefined> {
-  if (!isDaemonRunning(sessionId)) return undefined;
-  try {
-    const response = await sendCommand({ method: 'status' }, sessionId);
-    if (!response.success || !response.result) return undefined;
-    const data = JSON.parse(response.result) as DaemonStatusResult;
-    if (data.toolSchemaHash !== expected) {
-      return `Daemon tool schema (${data.toolSchemaHash ?? 'unknown'}) does not match CLI tool schema (${expected}). Run 'sdc start' to restart the daemon.`;
-    }
-  } catch {
-    // 检查失败不阻断调用（与版本检查一致）。
-  }
-  return undefined;
-}
-
-export async function verifyDaemonVersion(
+/**
+ * 一次 status 同时检查 daemon 的版本与工具 schema：
+ * - schemaError：工具 schema 不一致，调用方应阻断本次工具调用；
+ * - versionWarning：仅版本不一致，调用失败时给出升级提示。
+ */
+export async function verifyDaemonStatus(
   sessionId: string,
+  expectedSchemaHash: string,
   cliVersion: string
-): Promise<string | undefined> {
-  if (!isDaemonRunning(sessionId)) return undefined;
+): Promise<{ schemaError?: string; versionWarning?: string }> {
+  if (!isDaemonRunning(sessionId)) return {};
   try {
     const response = await sendCommand({ method: 'status' }, sessionId);
-    if (!response.success || !response.result) return undefined;
+    if (!response.success || !response.result) return {};
     const data = JSON.parse(response.result) as DaemonStatusResult;
-    if (data.version && data.version !== cliVersion) {
-      return `Warning: Daemon server version (${data.version}) does not match CLI version (${cliVersion}). Run 'sdc start' to update and restart the daemon.`;
+    const result: { schemaError?: string; versionWarning?: string } = {};
+    if (data.toolSchemaHash !== expectedSchemaHash) {
+      result.schemaError = `Daemon tool schema (${data.toolSchemaHash ?? 'unknown'}) does not match CLI tool schema (${expectedSchemaHash}). Run 'sdc start' to restart the daemon.`;
     }
+    if (data.version && data.version !== cliVersion) {
+      result.versionWarning = `Warning: Daemon server version (${data.version}) does not match CLI version (${cliVersion}). Run 'sdc start' to update and restart the daemon.`;
+    }
+    return result;
   } catch {
-    // 版本检查失败不阻断工具调用。
+    // 检查失败不阻断调用。
+    return {};
   }
-  return undefined;
 }
 
 export function stripTerminalEscapes(text: string): string {
@@ -296,12 +292,20 @@ export async function handleResponse(
   format: 'json' | 'md'
 ): Promise<string> {
   if (response.isError) {
-    if (format === 'md') {
-      return response.content
-        .flatMap((item) => (item.type === 'text' ? [item.text] : []))
-        .join(' ');
+    const text = response.content
+      .flatMap((item) => (item.type === 'text' ? [item.text] : []))
+      .join(' ');
+    if (format === 'md') return text;
+    // JSON 输出优先返回结构化错误对象（{code,message}），无法解析时退回纯文本包装。
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return JSON.stringify(parsed);
+      }
+    } catch {
+      // ignore
     }
-    return JSON.stringify(response.content);
+    return JSON.stringify({ message: text });
   }
   const chunks: string[] = [];
   const images: Array<{ filePath: string; mimeType: string }> = [];
@@ -314,8 +318,8 @@ export async function handleResponse(
       else if (content.mimeType === 'image/webp') extension = '.webp';
       const data = Buffer.from(content.data, 'base64');
       const filePath = getTempFilePath(`${randomUUID()}${extension}`);
-      fs.mkdirSync(path.dirname(filePath), { recursive: true });
-      fs.writeFileSync(filePath, data);
+      await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
+      await fs.promises.writeFile(filePath, data);
       images.push({ filePath, mimeType: content.mimeType });
       chunks.push(`Saved to ${filePath}.`);
     } else {

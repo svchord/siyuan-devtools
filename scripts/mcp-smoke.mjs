@@ -129,6 +129,13 @@ async function json(name, args = {}) {
   return JSON.parse(textOf(await call(name, args)));
 }
 
+async function jsonStructured(name, args = {}) {
+  const result = await call(name, args);
+  const parsed = JSON.parse(textOf(result));
+  assert.deepEqual(result.structuredContent, parsed, `${name} structuredContent should mirror JSON text`);
+  return parsed;
+}
+
 async function expectError(name, args, expectedCode) {
   const result = await rawCall(name, args);
   assert.equal(result.isError, true, `${name} should fail with ${expectedCode}`);
@@ -168,7 +175,7 @@ try {
   console.log('tools:', listed.tools.length);
   assert.equal(listed.tools.length, 18);
 
-  assert.deepEqual(await json('list_pages'), { pages: [] });
+  assert.deepEqual(await jsonStructured('list_pages'), { pages: [] });
 
   let pageId = 0;
   if (!fixtureOnly) {
@@ -359,7 +366,7 @@ try {
   assert.equal(keyCount.result, 1);
 
   // 点击打开零高包装层里的 fixed 弹窗；includeSnapshot 应直接返回弹窗内容。
-  const clicked = await json('click', { pageId, selector: '#open-dialog', includeSnapshot: true });
+  const clicked = await jsonStructured('click', { pageId, selector: '#open-dialog', includeSnapshot: true });
   assert.equal(clicked.ok, true);
   assert.match(clicked.snapshot, /弹窗按钮/, 'includeSnapshot should contain the fixed dialog');
   const fullSnapshot = await call('take_snapshot', { pageId, maxElements: 120 });
@@ -445,7 +452,9 @@ try {
   assert.equal(resized.viewport.height, 768);
 
   const fixtureShotPath = join(tempDir, 'fixture.png');
-  const fixtureShot = await json('take_screenshot', { pageId, filePath: fixtureShotPath });
+  const fixtureShot = await jsonStructured('take_screenshot', { pageId, filePath: fixtureShotPath });
+  assert.equal(fixtureShot.ok, true);
+  assert.equal(fixtureShot.pageId, pageId);
   assert.ok(statSync(fixtureShotPath).size > 0);
   // filePath 只能写入 cwd / 系统临时目录 / --filesystem-root。
   await expectError('take_screenshot', { pageId, filePath: join(homedir(), 'syd-path-policy-probe.png') }, 'PATH_NOT_ALLOWED');
@@ -454,6 +463,11 @@ try {
     fixtureInlineShot.content.some((item) => item.type === 'image' && item.data.length > 0),
     'fixture inline screenshot should return image content'
   );
+  assert.equal(fixtureInlineShot.structuredContent.ok, true);
+  assert.equal(fixtureInlineShot.structuredContent.pageId, pageId);
+  const fixtureSnapshot = await call('take_snapshot', { pageId, selector: '#modal-panel', maxElements: 20 });
+  assert.equal(typeof fixtureSnapshot.structuredContent.snapshot, 'string');
+  assert.equal(typeof fixtureSnapshot.structuredContent.count, 'number');
 
   const fixtureConsole = await json('list_console_messages', { pageId, types: ['log'], pageSize: 20 });
   assert.ok(

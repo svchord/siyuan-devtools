@@ -82,7 +82,7 @@ function fakeBrowserManager(pages: Page[] = []) {
       detach: vi.fn(async () => undefined),
     })),
   } as unknown as BrowserContext;
-  const app = {} as ElectronApplication;
+  const app = new EventEmitter() as unknown as ElectronApplication;
   const connection: ElectronConnection = {
     mode: 'launch',
     app,
@@ -266,5 +266,69 @@ describe('McpContext lifecycle', () => {
 
     await expect(context.close()).resolves.toBeUndefined();
     expect(fake.stub.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('browser context 出现新页面时自动注册，不抢占当前选中页', async () => {
+    const first = fakePage({ url: DESKTOP_URL });
+    const second = fakePage({ url: APP_URL });
+    const browserContext = Object.assign(new EventEmitter(), {
+      newPage: vi.fn(async () => first.page),
+      close: vi.fn(async () => undefined),
+      newCDPSession: vi.fn(async () => ({
+        send: vi.fn(async () => undefined),
+        detach: vi.fn(async () => undefined),
+      })),
+    });
+    const fake = fakeBrowserManager([first.page]);
+    fake.stub.getContext.mockImplementation(async (name: string | null) => ({
+      context: browserContext as unknown as BrowserContext,
+      key: name ?? '__default__',
+    }));
+    const context = createContext(fake.manager);
+    await context.newPage({ target: 'browser', frontend: 'desktop', url: DESKTOP_URL });
+
+    browserContext.emit('page', second.page);
+    await vi.waitFor(async () => {
+      expect(await context.listPages()).toHaveLength(2);
+    });
+    const pages = await context.listPages();
+    expect(pages.map((page) => page.pageId)).toEqual([1, 2]);
+    expect(pages[0]?.selected).toBe(true);
+    expect(pages[1]?.selected).toBe(false);
+    expect(pages[1]?.frontend).toBe('app');
+    await context.close();
+  });
+
+  it('Electron launch 模式出现新窗口时自动采纳；close_page 解除跟踪后不再自动注册回来', async () => {
+    const first = fakePage({ url: APP_URL });
+    const second = fakePage({ url: APP_URL });
+    const fake = fakeBrowserManager([first.page]);
+    const appEmitter = fake.connection.app as unknown as EventEmitter;
+    const context = createContext(fake.manager);
+    await context.newPage({ target: 'electron' });
+
+    appEmitter.emit('window', second.page);
+    await vi.waitFor(async () => {
+      expect(await context.listPages()).toHaveLength(2);
+    });
+
+    // electron close_page 只解除 MCP 跟踪，不关闭真实窗口。
+    await context.closePage(1);
+    expect(first.close).not.toHaveBeenCalled();
+    expect((await context.listPages()).map((page) => page.pageId)).toEqual([2]);
+
+    appEmitter.emit('window', first.page);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect((await context.listPages()).map((page) => page.pageId)).toEqual([2]);
+    await context.close();
+  });
+
+  it('移动端 new_page 拒绝 density=compact', async () => {
+    const fake = fakeBrowserManager();
+    const context = createContext(fake.manager);
+    await expect(
+      context.newPage({ target: 'browser', frontend: 'mobile', density: 'compact' })
+    ).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await context.close();
   });
 });

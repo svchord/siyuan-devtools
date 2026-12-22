@@ -10,6 +10,7 @@ const HASH_PATTERN = /^[0-9a-f]{16}$/;
 /** 最小 fake 工具定义，默认字段均可被单个用例覆盖。 */
 function fakeTool(overrides: Partial<AnyToolDefinition> = {}): AnyToolDefinition {
   return {
+    kind: 'context',
     name: 'fake_tool',
     title: 'Fake Tool',
     description: 'fake tool for schema hash tests',

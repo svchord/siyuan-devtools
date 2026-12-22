@@ -1,5 +1,6 @@
 /** 从工具 zod schema 动态生成 CLI 参数定义与参数提取逻辑。 */
 import type { Options } from 'yargs';
+import { z } from 'zod';
 import type { AnyToolDefinition } from '../tools/ToolDefinition.ts';
 
 export type CliOptionKind = 'text' | 'number' | 'boolean' | 'enum' | 'array' | 'object';
@@ -15,41 +16,19 @@ export interface ToolCliSpec {
   args: ToolCliOption[];
 }
 
-interface ZodDefLike {
+interface JsonSchemaProperty {
   type?: string;
-  innerType?: unknown;
-  element?: unknown;
+  description?: string;
+  enum?: readonly unknown[];
 }
 
-function zodDef(field: unknown): ZodDefLike | undefined {
-  return (field as { _zod?: { def?: ZodDefLike } } | null)?._zod?.def;
-}
-
-function descriptionOf(field: unknown): string | undefined {
-  const value = (field as { description?: unknown } | null)?.description;
-  return typeof value === 'string' && value.trim() ? value : undefined;
-}
-
-function unwrapZod(field: unknown): { schema: unknown; description: string } {
-  let current = field;
-  let description = descriptionOf(current);
-  for (let depth = 0; depth < 8; depth++) {
-    const def = zodDef(current);
-    if (
-      def?.type !== 'optional' &&
-      def?.type !== 'nullable' &&
-      def?.type !== 'default' &&
-      def?.type !== 'prefault' &&
-      def?.type !== 'readonly' &&
-      def?.type !== 'nonoptional'
-    ) {
-      break;
-    }
-    if (def.innerType === undefined) break;
-    current = def.innerType;
-    description ??= descriptionOf(current);
-  }
-  return { schema: current, description: description ?? '' };
+/** 使用 zod 公开的 toJSONSchema 生成输入 JSON Schema，不依赖 zod 内部结构。 */
+function inputJsonSchemaProperties(tool: AnyToolDefinition): Record<string, JsonSchemaProperty> {
+  const json = z.toJSONSchema(z.object(tool.inputSchema), {
+    io: 'input',
+    unrepresentable: 'any',
+  }) as { properties?: Record<string, JsonSchemaProperty> };
+  return json.properties ?? {};
 }
 
 function parseJsonObjectOption(name: string): (value: unknown) => unknown {
@@ -65,29 +44,27 @@ function parseJsonObjectOption(name: string): (value: unknown) => unknown {
   };
 }
 
-function optionForField(name: string, field: unknown): ToolCliOption {
-  const { schema, description } = unwrapZod(field);
-  const def = zodDef(schema);
-  const type = def?.type ?? 'string';
+function optionForField(name: string, schema: JsonSchemaProperty): ToolCliOption {
+  const type = schema.type ?? 'string';
+  const description = schema.description?.trim();
   const option: Options = {};
   if (description) option.describe = description;
+  if (Array.isArray(schema.enum)) {
+    option.type = 'string';
+    option.choices = schema.enum.map((item) => String(item));
+    return { name, kind: 'enum', option };
+  }
   if (type === 'string') {
     option.type = 'string';
     return { name, kind: 'text', option };
   }
-  if (type === 'number' || type === 'int') {
+  if (type === 'number' || type === 'integer') {
     option.type = 'number';
     return { name, kind: 'number', option };
   }
   if (type === 'boolean') {
     option.type = 'boolean';
     return { name, kind: 'boolean', option };
-  }
-  if (type === 'enum') {
-    const raw = (schema as { options?: readonly unknown[] }).options ?? [];
-    option.type = 'string';
-    option.choices = raw.map((item) => String(item));
-    return { name, kind: 'enum', option };
   }
   if (type === 'array') {
     option.type = 'array';
@@ -106,8 +83,9 @@ function optionForField(name: string, field: unknown): ToolCliOption {
 export function buildToolCliSpec(tool: AnyToolDefinition): ToolCliSpec {
   const args: ToolCliOption[] = [];
   const options: Record<string, Options> = {};
-  for (const [name, field] of Object.entries(tool.inputSchema)) {
-    const info = optionForField(name, field);
+  const properties = inputJsonSchemaProperties(tool);
+  for (const name of Object.keys(tool.inputSchema)) {
+    const info = optionForField(name, properties[name] ?? {});
     args.push(info);
     options[name] = info.option;
   }

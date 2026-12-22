@@ -109,7 +109,10 @@ function stubSnapshotDom(body: FakeNode): void {
 }
 
 /** 最小 McpPage：用假的 waitForFunction 复现 Playwright “谓词返回真值才结束等待”的语义。 */
-function setupWaitPage(predicateValue: (fn: (arg: unknown) => unknown, arg: unknown) => unknown) {
+function setupWaitPage(
+  predicateValue: (fn: (arg: unknown) => unknown, arg: unknown) => unknown,
+  waitError?: Error
+) {
   const page: Record<string, unknown> = {
     on() {
       return page;
@@ -125,6 +128,7 @@ function setupWaitPage(predicateValue: (fn: (arg: unknown) => unknown, arg: unkn
     },
     evaluate: async () => true,
     waitForFunction: async (fn: (arg: unknown) => unknown, arg: unknown) => {
+      if (waitError) throw waitError;
       const value = predicateValue(fn, arg);
       if (value) {
         return { jsonValue: async () => value, dispose: async () => undefined };
@@ -211,6 +215,28 @@ describe('wait_for', () => {
       text: ['主题设置'],
       visible: false,
     });
+  });
+
+  it('页面在等待期间关闭时映射为 PAGE_CLOSED，而不是 WAIT_TIMEOUT', async () => {
+    const mcpPage = setupWaitPage(
+      () => null,
+      new Error('Target page, context or browser has been closed')
+    );
+    await expect(mcpPage.waitFor({ text: ['设置'], visible: false, timeout: 1000 })).rejects.toMatchObject({
+      code: 'PAGE_CLOSED',
+    });
+  });
+
+  it('等待被 AbortSignal 取消时保留取消错误，不伪装成超时', async () => {
+    const controller = new AbortController();
+    const abortError = new Error('aborted');
+    const mcpPage = setupWaitPage(() => {
+      controller.abort(abortError);
+      throw abortError;
+    });
+    await expect(
+      mcpPage.waitFor({ text: ['设置'], visible: false, timeout: 1000 }, { signal: controller.signal })
+    ).rejects.toThrow('aborted');
   });
 });
 

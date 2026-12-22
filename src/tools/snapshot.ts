@@ -1,8 +1,8 @@
 /** 页面 DOM 快照。 */
 import { z } from 'zod';
-import { textResult } from '../McpResponse.ts';
+import { textWithStructuredResult } from '../McpResponse.ts';
 import { READ_ONLY } from './categories.ts';
-import { defineTool, pageIdField, type AnyToolDefinition, type ResolvedArgs } from './ToolDefinition.ts';
+import { definePageTool, pageIdField, type AnyToolDefinition, type ResolvedArgs } from './ToolDefinition.ts';
 
 export const takeSnapshotSchema = {
   pageId: pageIdField,
@@ -12,7 +12,7 @@ export const takeSnapshotSchema = {
 };
 export type SnapshotArgs = ResolvedArgs<typeof takeSnapshotSchema>;
 
-const takeSnapshot = defineTool(takeSnapshotSchema);
+const takeSnapshot = definePageTool(takeSnapshotSchema);
 
 export const snapshotTools: AnyToolDefinition[] = [
   takeSnapshot({
@@ -22,10 +22,17 @@ export const snapshotTools: AnyToolDefinition[] = [
       '生成页面紧凑 DOM 快照并分配 uid（[uid=1_12]），供 click/hover/fill/get_css_styles/evaluate_script 定位。\n\n'
       + '每次 take_snapshot 分配新代次，旧 uid 或导航后、元素移除后的 uid 会报 STALE_UID，需重新 take_snapshot；可用 selector 只抓子树，避免整页快照过大。',
     annotations: READ_ONLY,
-    handler: async (args, manager) => {
-      const snapshot = await manager.takeSnapshot(args);
+    concurrency: 'page',
+    handler: async ({ page, params, signal }) => {
+      const snapshot = await page.buildSnapshot(params, signal ? { signal } : {});
       const text = snapshot.text || '(no matching visible elements)';
-      return textResult(snapshot.truncated ? `${text}\n# truncated at ${snapshot.count} elements` : text);
+      const fullText = snapshot.truncated ? `${text}\n# truncated at ${snapshot.count} elements` : text;
+      return textWithStructuredResult(fullText, {
+        pageId: params.pageId,
+        snapshot: text,
+        count: snapshot.count,
+        truncated: snapshot.truncated,
+      });
     },
   }),
 ];

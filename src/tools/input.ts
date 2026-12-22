@@ -2,7 +2,7 @@
 import { z } from 'zod';
 import { MUTATING } from './categories.ts';
 import {
-  defineTool,
+  definePageTool,
   pageIdField,
   targetFields,
   targetObject,
@@ -51,11 +51,11 @@ export const dragSchema = {
 };
 export type DragArgs = ResolvedArgs<typeof dragSchema>;
 
-const click = defineTool(clickSchema);
-const hover = defineTool(hoverSchema);
-const fill = defineTool(fillSchema);
-const pressKey = defineTool(pressKeySchema);
-const drag = defineTool(dragSchema);
+const click = definePageTool(clickSchema);
+const hover = definePageTool(hoverSchema);
+const fill = definePageTool(fillSchema);
+const pressKey = definePageTool(pressKeySchema);
+const drag = definePageTool(dragSchema);
 
 export const inputTools: AnyToolDefinition[] = [
   click({
@@ -65,7 +65,8 @@ export const inputTools: AnyToolDefinition[] = [
       '点击元素；uid 来自 take_snapshot，或用 selector 直接定位（二选一，selector 必须唯一命中），dblClick=true 双击。\n\n'
       + 'includeSnapshot=true 时在动作后返回新快照。pageId 省略时使用当前选中页。',
     annotations: MUTATING,
-    handler: async (args, manager) => manager.click(args),
+    concurrency: 'page',
+    handler: async ({ page, params, signal }) => page.click(params, signal ? { signal } : {}),
   }),
 
   hover({
@@ -73,7 +74,8 @@ export const inputTools: AnyToolDefinition[] = [
     title: 'Hover',
     description: '悬停到元素上；uid 来自 take_snapshot，或传唯一命中的 selector。\n\nincludeSnapshot=true 返回动作后的新快照。',
     annotations: MUTATING,
-    handler: async (args, manager) => manager.hover(args),
+    concurrency: 'page',
+    handler: async ({ page, params, signal }) => page.hover(params, signal ? { signal } : {}),
   }),
 
   fill({
@@ -83,7 +85,8 @@ export const inputTools: AnyToolDefinition[] = [
       '填充输入框、textarea、contenteditable 或选择 select 选项；value 为空字符串可清空。\n\n'
       + 'uid 来自 take_snapshot，或传唯一命中的 selector。',
     annotations: MUTATING,
-    handler: async (args, manager) => manager.fill(args),
+    concurrency: 'page',
+    handler: async ({ page, params, signal }) => page.fill(params, signal ? { signal } : {}),
   }),
 
   pressKey({
@@ -91,7 +94,8 @@ export const inputTools: AnyToolDefinition[] = [
     title: 'Press key',
     description: '向页面发送按键，如 Enter、Escape、Control+A、ArrowDown。',
     annotations: MUTATING,
-    handler: async (args, manager) => manager.pressKey(args),
+    concurrency: 'page',
+    handler: async ({ page, params, signal }) => page.pressKey(params, signal ? { signal } : {}),
   }),
 
   drag({
@@ -99,6 +103,7 @@ export const inputTools: AnyToolDefinition[] = [
     title: 'Drag',
     description: '把 from 元素拖拽到 to 元素；两端均支持 uid（来自 take_snapshot）或唯一 selector。',
     annotations: MUTATING,
-    handler: async (args, manager) => manager.drag(args),
+    concurrency: 'page',
+    handler: async ({ page, params, signal }) => page.drag(params, signal ? { signal } : {}),
   }),
 ];

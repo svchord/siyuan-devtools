@@ -1,7 +1,7 @@
 /** 读取元素样式与 CSS 令牌。 */
 import { z } from 'zod';
 import { READ_ONLY } from './categories.ts';
-import { defineTool, pageIdField, targetFields, type AnyToolDefinition, type ResolvedArgs } from './ToolDefinition.ts';
+import { definePageTool, pageIdField, targetFields, type AnyToolDefinition, type ResolvedArgs } from './ToolDefinition.ts';
 
 export const getCssStylesSchema = {
   pageId: pageIdField,
@@ -18,7 +18,7 @@ export const getCssStylesSchema = {
 };
 export type CssStylesArgs = ResolvedArgs<typeof getCssStylesSchema>;
 
-const getCssStyles = defineTool(getCssStylesSchema);
+const getCssStyles = definePageTool(getCssStylesSchema);
 
 export const cssTools: AnyToolDefinition[] = [
   getCssStyles({
@@ -30,6 +30,7 @@ export const cssTools: AnyToolDefinition[] = [
       + '传 pseudo 时读取伪元素的 computed/customProperties/box/visible；伪元素未渲染时 box 为 null、visible 为 false。'
       + 'tag/id/className 与 inline 始终属于宿主元素。',
     annotations: READ_ONLY,
-    handler: async (args, manager) => manager.getCssStyles(args),
+    concurrency: 'page',
+    handler: async ({ page, params, signal }) => page.getCssStyles(params, signal ? { signal } : {}),
   }),
 ];

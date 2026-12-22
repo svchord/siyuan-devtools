@@ -55,6 +55,14 @@ API Token 只用于外部 HTTP API，siyuan-devtools 通过 CDP 操作页面，�
 
 元素目标支持两种写法（二选一）：`take_snapshot` 返回的 `uid`（推荐），或唯一命中的 CSS `selector`。页面级工具的 `pageId` 可省略，缺省使用 `select_page` 选中的当前页面（`select_page` / `close_page` 仍需显式 `pageId`）。完整参数见 `skills/siyuan-devtools/references/tools.md`。
 
+工具行为要点：
+
+- **统一动作执行**：`click` / `hover` / `fill` / `press_key` / `drag` / `evaluate_script` 执行后统一做短暂 DOM 稳定等待；`includeSnapshot` 时再做一次视觉落定（字体、有限动画、双 rAF）。动作期间监听 dialog（自动 dismiss 并记录）、主导航、popup 与控制台错误；有事件时才在结果中附带 `navigation` / `openedPages` / `dialogs` / `consoleErrors`，没有发生就不输出这些字段。底层操作通过 `AbortSignal` 支持取消。
+- **页面自动发现**：browser context 的 `page` 事件、Electron launch 的 `window` 事件以及动作中的 popup 会自动注册为 MCP 页面（返回 `openedPages` / `{pageId,url}`）；新页面不会抢占当前选中页，只有此前没有任何页面时才自动选中。Electron attach 模式的页面与工作空间由用户客户端共享，`close_page` 只解除 MCP 跟踪并阻止同一窗口被自动发现重新注册回来。
+- **外观一致性**：`emulate` 应用后回读页面实际主题/密度校验，不匹配或主题样式表加载失败会报 `PAGE_ACTION_FAILED` 并尽力回滚已应用部分，overrides 只在全部成功后提交；移动端 `density=compact` 在 `new_page` 与 `emulate` 均报 `INVALID_ARGUMENT`。
+- **结构化输出**：MCP 工具结果是 `content` + `structuredContent`（对象结果同时写入结构化字段，`take_snapshot` 正文保持快照文本并在 `structuredContent` 中附 `snapshot`/`count`/`truncated`）；错误统一为 `{code,message}` JSON文本。
+- **重资产**：`take_screenshot` 未传 `filePath` 且图片超过约 2 MB 时不再内联 base64，而是保存到 `os.tmpdir()/siyuan-devtools-artifacts` 并返回 `{ok:true,filePath,mimeType,bytes,autoSaved:true}`；旧临时文件在后续保存时按 24 小时过期清理。
+
 ## CLI 参数
 
 启动参数参考 `chrome-devtools-mcp`，使用 `yargs` 解析；`--help` 可查看完整列表。优先级为 **CLI > `--config` JSON 配置文件 > 环境变量 > 默认值**：
@@ -134,9 +142,10 @@ sdc drag --pageId 1 --from '{"uid":"1_1"}' --to '{"selector":".target"}'
 sdc stop                                                            # 停止 daemon 并释放浏览器/桌面端
 ```
 
-- **会话隔离**：`--session-id <id>`（或环境变量 `SIYUAN_DEVTOOLS_SESSION_ID`）为每个会话启动独立 daemon、浏览器和页面；ID 只能含十六进制字符和连字符（如 UUID）。不传时共享默认 daemon。
-- **工具命令**：命令名与 MCP 工具名一致（`list_pages`、`new_page`、`take_snapshot`、`click` 等），参数由工具 zod schema 自动生成 flag，如 `--pageId`、`--fullPage`、`--includeSnapshot`（kebab-case 写法如 `--page-id` 同样可用）。数组参数用 `--text a b`；对象参数（`drag` 的 `from`/`to`）接收 JSON 对象字符串；以 `-` 开头的文本值会被保护为普通值，也可写成 `--value=--text`。
-- **输出控制**：所有工具命令支持 `--output-format md|json`（默认 `md`）与 `--rpc-timeout 90s|5m|1h`（默认 `180s`）。截图等 image content 在 CLI 中写入临时文件并输出路径；工具失败时退出码为 1。
+- **会话隔离**：`--session-id <id>`（或环境变量 `SIYUAN_DEVTOOLS_SESSION_ID`）为每个会话启动独立 daemon、页面注册表与任务队列；ID 只能含十六进制字符和连字符（如 UUID）。不传时共享默认 daemon。注意 Electron attach 模式下不同 daemon 仍可能连接到同一个真实思源客户端和工作空间，实际窗口/数据是共享的。
+- **工具命令**：命令名与 MCP 工具名一致（`list_pages`、`new_page`、`take_snapshot`、`click` 等），参数由工具 zod schema（经公开 `z.toJSONSchema` 接口）自动生成 flag，如 `--pageId`、`--fullPage`、`--includeSnapshot`（kebab-case 写法如 `--page-id` 同样可用）。数组参数用 `--text a b`；对象参数（`drag` 的 `from`/`to`）接收 JSON 对象字符串；以 `-` 开头的文本值会被保护为普通值，也可写成 `--value=--text`。
+- **输出控制**：所有工具命令支持 `--output-format md|json`（默认 `md`）与 `--rpc-timeout 90s|5m|1h`（默认 `180s`）。`json` 模式直接输出真实结构化对象（不再包一层 JSON 字符串数组）；错误输出 `{code,message}`（无法解析时包装为 `{message}`）；截图等 image content 在 CLI 中写入临时文件并输出路径；工具失败时退出码为 1。
+- **daemon 状态检查**：工具调用前只查询一次 `status`，同时校验工具 schema 与版本；不一致时版本警告在结果输出后提示，schema 不一致则阻断调用。
 - **生命周期**：`sdc start` 先用同一配置解析器校验参数/配置文件，再停止同会话旧 daemon 并启动新进程；直接调用工具时若 daemon 未运行，会以默认配置/环境变量自动启动。`sdc stop` 通过 socket 请求停止，超时后回退终止进程并清理 PID/socket；daemon 进程退出时会关闭 McpServer 持有的页面与浏览器/桌面端。
 - 运行时文件位于用户运行时目录（Linux/macOS 为 `$XDG_RUNTIME_DIR` 或 `/tmp` 下的 `siyuan-devtools-mcp-<uid>`，Windows 为 `%TEMP%\siyuan-devtools-mcp`；指定 session 时目录追加 `-<session>`，Windows named pipe 还包含用户名）；stdout 仅用于 CLI 输出，daemon 诊断日志写入 `start --log-file` 指定的文件。
 
@@ -172,20 +181,24 @@ src/daemon/                  daemon 进程、本地 socket/named pipe 客户端�
 src/index.ts                 createSiyuanMcpServer / stdio 启动、日志与退出清理
 src/McpServer.ts             MCP Server 包装：SDK server、懒加载 McpContext、工具处理器注册与 close
 src/BrowserManager.ts        Chrome 启动、Electron 附加/拉起、隔离上下文与连接关闭
-src/McpContext.ts            页面注册表、选中页、页面操作委托与任务队列入口
-src/McpPage.ts               单页状态与操作：console 收集、快照、交互、外观 override、等待（target 差异走 PageDriver）
+src/McpContext.ts            页面生命周期、自动发现、选中页维护与任务队列入口（页面操作由 ToolHandler 注入 McpPage 直接执行）
+src/McpPage.ts               单页状态与操作入口：组合动作执行器、外观控制、元素定位、快照、样式、console 收集与 target driver
+src/page/                    页面领域模块：PageRegistry / ElementResolver / SnapshotBuilder / CssInspector /
+                             PageActionRunner / AppearanceController
 src/drivers/PageDriver.ts    页面级 target 差异的唯一落点：Chrome CDP 设备模拟/截图；Electron launch/attach 的视口、截图、聚焦与 bringToFront
 src/SnapshotStore.ts         Node 侧快照引用表：uid（快照代次_序号）→ 元素句柄，不把引用放页面 window
 src/collectors/PageCollector.ts  页面事件收集器（PageCollector / ConsoleCollector）
-src/McpResponse.ts           MCP 返回结果与错误码归一化
-src/ToolHandler.ts           单工具处理器：参数校验、并发队列调度、取消信号与结果归一化
-src/PageScripts.ts           在页面里执行的函数（就绪、落定、主题、快照、样式读取、等待文本）
+src/McpResponse.ts           MCP 返回结果：content + structuredContent、统一 {code,message} 错误
+src/ToolHandler.ts           单工具处理器：参数校验复用、显式并发策略与页面注入、取消信号与结果归一化
+src/PageScripts.ts           浏览器端脚本兼容导出入口（按领域拆分到 src/page-scripts/*）
+src/page-scripts/            就绪/稳定等待、外观、快照、样式与文本匹配的页面内函数
+src/ArtifactStore.ts         大型结果受管临时文件存储（截图自动落盘与过期清理）
 src/types.ts                 工具参数类型从 zod schema 推导；页面信息与结果类型
 src/tools/                   工具定义：按领域拆分为 pages / snapshot / input / css / script /
                              screenshot / emulation / console，tools.ts 聚合注册
 src/config/                  桌面端发现（electron）、目标与前端、设备、视口、URL、浏览器显示配置；
                              mcp-options / ConfigParser / ServerConfig 负责 CLI、配置文件与环境变量解析；
-                             tool-cli 从工具 zod schema 动态生成 daemon CLI 参数
+                             tool-cli 从工具 zod schema 经 z.toJSONSchema 动态生成 daemon CLI 参数
 src/utils/                   错误类型、TaskRunner 队列树（per-page queue / dispose / pause）、路径策略、诊断日志与通用工具
 src/skills/install.ts        skill 安装/校验
 src/version.ts               包根目录与版本号

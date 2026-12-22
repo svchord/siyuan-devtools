@@ -42,18 +42,42 @@ function consoleType(raw: string): ConsoleMessage['type'] {
 
 /** 收集 console 与 pageerror；主 frame 导航时清空，只保留当前文档消息。 */
 export class ConsoleCollector extends PageCollector<ConsoleMessage> {
+  private readonly listeners = new Set<(message: ConsoleMessage) => void>();
+
+  /** 订阅新产生的 console 消息（用于动作反馈里的 consoleErrors）；返回取消订阅函数。 */
+  onMessage(listener: (message: ConsoleMessage) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emit(message: ConsoleMessage): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(message);
+      } catch {
+        // 订阅者异常不影响 console 收集。
+      }
+    }
+  }
+
   private readonly onConsole = (message: PlaywrightConsoleMessage): void => {
     const location = message.location();
-    this.push({
+    const item: ConsoleMessage = {
       type: consoleType(message.type()),
       text: message.text(),
       url: location.url || null,
       line: typeof location.lineNumber === 'number' ? location.lineNumber : null,
-    });
+    };
+    this.push(item);
+    this.emit(item);
   };
 
   private readonly onPageError = (error: Error): void => {
-    this.push({ type: 'error', text: error.message, url: null, line: null });
+    const item: ConsoleMessage = { type: 'error', text: error.message, url: null, line: null };
+    this.push(item);
+    this.emit(item);
   };
 
   private readonly onFrameNavigated = (frame: Frame): void => {
@@ -71,6 +95,7 @@ export class ConsoleCollector extends PageCollector<ConsoleMessage> {
     this.page.off('console', this.onConsole);
     this.page.off('pageerror', this.onPageError);
     this.page.off('framenavigated', this.onFrameNavigated);
+    this.listeners.clear();
     this.clear();
   }
 }

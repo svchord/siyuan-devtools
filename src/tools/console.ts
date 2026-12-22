@@ -1,7 +1,7 @@
 /** 控制台消息。 */
 import { z } from 'zod';
 import { READ_ONLY } from './categories.ts';
-import { defineTool, pageIdField, type AnyToolDefinition, type ResolvedArgs } from './ToolDefinition.ts';
+import { definePageTool, pageIdField, type AnyToolDefinition, type ResolvedArgs } from './ToolDefinition.ts';
 
 export const listConsoleMessagesSchema = {
   pageId: pageIdField,
@@ -14,7 +14,7 @@ export const listConsoleMessagesSchema = {
 };
 export type ConsoleArgs = ResolvedArgs<typeof listConsoleMessagesSchema>;
 
-const listConsoleMessages = defineTool(listConsoleMessagesSchema);
+const listConsoleMessages = definePageTool(listConsoleMessagesSchema);
 
 export const consoleTools: AnyToolDefinition[] = [
   listConsoleMessages({
@@ -22,6 +22,7 @@ export const consoleTools: AnyToolDefinition[] = [
     title: 'List console messages',
     description: '列出当前页面自上次导航以来的 console 与 pageerror 消息，可按类型过滤并分页。',
     annotations: READ_ONLY,
-    handler: async (args, manager) => manager.listConsoleMessages(args),
+    concurrency: 'page',
+    handler: async ({ page, params, signal }) => page.listConsoleMessages(params, signal ? { signal } : {}),
   }),
 ];

@@ -37,7 +37,7 @@
 {"pageId":1,"viewport":"1280x720"}
 ```
 
-`emulate(theme)` 会换主题样式表并等新表加载，不会出现半套样式的闪烁。
+`emulate(theme)` 会换主题样式表并等新表加载，不会出现半套样式的闪烁；应用后会回读校验主题/密度，失败报 `PAGE_ACTION_FAILED` 并回滚，overrides 只在全部成功后提交。移动端不支持 `density:"compact"`，`new_page` 与 `emulate` 都会直接报 `INVALID_ARGUMENT`。
 
 ## 3. 悬停 / 点击后确认样式变化
 
@@ -45,6 +45,8 @@
 2. `hover` 或 `click`（`includeSnapshot:true` 可直接拿新快照）；
 3. 再 `get_css_styles` 读取同一目标；
 4. 需要更复杂的时间序列或批量计算时，用 `evaluate_script` 一次返回 JSON。
+
+`click` / `hover` / `fill` / `press_key` / `drag` / `evaluate_script` 会在动作期间收集事件反馈：出现主导航时带 `navigation`，打开新页面时带 `openedPages`（同时自动注册进 `list_pages`），出现 dialog 时带 `dialogs`（自动 dismiss），出现 console error 时带 `consoleErrors`；没有发生就不返回对应字段。`includeSnapshot:true` 会在 DOM + 视觉落定后附加新快照。
 
 示例：悬停后读取颜色
 
@@ -77,12 +79,13 @@
 ## 5. 排查前端报错
 
 1. `new_page` / `navigate_page` 后执行操作；
-2. `list_console_messages`（可加 `types:["error","warning"]`）查看错误；
-3. 需要详细堆栈/计算时用 `evaluate_script` / `get_css_styles`。
+2. 先看动作结果是否已经附带 `consoleErrors`；popup / Electron 新窗口会自动注册，可用动作返回的 `openedPages` 或 `list_pages` 找到 `pageId`；
+3. `list_console_messages`（可加 `types:["error","warning"]`）查看错误；
+4. 需要详细堆栈/计算时用 `evaluate_script` / `get_css_styles`。
 
 ## 6. 截图交付
 
-- 只看图：`take_screenshot` 不传 `filePath`，返回 image content。
+- 只看图：`take_screenshot` 不传 `filePath`，返回 image content；超过约 2 MB 的大图会自动保存到 `os.tmpdir()/siyuan-devtools-artifacts` 并返回 `autoSaved:true` 与 `filePath`（不内联 base64）。
 - 交付/批量：传 `filePath`，如 `{"pageId":1,"filePath":"shots/desktop-dark.png"}`，返回 `{filePath,bytes}`。
 - 单元素：同时传 `uid` 或 `selector`，不要同时传 `fullPage:true`。
 
