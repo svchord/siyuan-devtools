@@ -14,12 +14,42 @@ export type { EvaluateScriptArgs } from './tools/script.ts';
 export type { ScreenshotArgs } from './tools/screenshot.ts';
 export type { EmulateArgs } from './tools/emulation.ts';
 export type { ConsoleArgs, GetConsoleMessageArgs } from './tools/console.ts';
+export type { ListDialogsArgs } from './tools/dialogs.ts';
+export type { PerformanceMetricsArgs } from './tools/performance.ts';
 export type { NetworkRequestsArgs, GetNetworkRequestArgs } from './tools/network.ts';
 export type { SnapshotArgs } from './tools/snapshot.ts';
 
 export interface Target {
   uid?: string | undefined;
   selector?: string | undefined;
+  /** 思源块 ID，对应 DOM 上的 data-node-id 属性。 */
+  blockId?: string | undefined;
+  /** 思源节点类型，对应 data-type（如 NodeParagraph / NodeHeading / NodeListItem）。 */
+  dataType?: string | undefined;
+  /** 思源节点子类型，对应 data-subtype（如 h2）。 */
+  dataSubtype?: string | undefined;
+}
+
+export type DialogAction = 'accepted' | 'dismissed';
+
+export interface DialogPolicy {
+  accept: boolean;
+  promptText?: string | undefined;
+}
+
+export interface DialogRecord {
+  /** 页面生命周期内单调递增的稳定 ID。 */
+  id: number;
+  type: string;
+  message: string;
+  defaultPrompt: string | null;
+  /** dialog 事件到达 Node 侧的 Unix 毫秒时间戳。 */
+  timestamp: number;
+  /** 触发时选用的处理动作。 */
+  action: DialogAction;
+  /** accept/dismiss 调用后的最终结果；调用失败时为 failed。 */
+  outcome: DialogAction | 'failed';
+  error?: string;
 }
 
 export interface ConsoleMessage {

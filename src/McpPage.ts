@@ -1,6 +1,6 @@
 /**
  * 单个页面的状态与操作封装。参考 Chrome DevTools MCP 的 McpPage：
- * 页面元数据、console 收集、设备/视口模拟、快照与输入操作都收敛在页面对象内，
+ * 页面元数据、console/network/dialog 收集、设备/视口模拟、快照与输入操作都收敛在页面对象内，
  * McpContext 只负责目标解析、生命周期与任务调度。
  */
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -8,6 +8,7 @@ import { dirname } from 'node:path';
 import type { BrowserContext, ElectronApplication, ElementHandle, Frame, JSHandle, Locator, Page } from 'playwright-core';
 import { Script } from 'node:vm';
 import { defaultArtifactStore } from './ArtifactStore.ts';
+import { DialogCollector } from './collectors/DialogCollector.ts';
 import { NetworkCollector } from './collectors/NetworkCollector.ts';
 import { ConsoleCollector } from './collectors/PageCollector.ts';
 import type { DeviceProfile } from './config/device.ts';
@@ -18,14 +19,18 @@ import {
   ready,
   settle,
   textPresent,
+  readPerformanceSnapshot as readPerformanceSnapshotScript,
   waitForDomStable as waitForDomStableScript,
   type Density,
+  type PerformanceSnapshot,
   type ThemeMode,
 } from './PageScripts.ts';
+import { AccessibilitySnapshotBuilder } from './page/AccessibilitySnapshotBuilder.ts';
 import { AppearanceController, parseAppearanceDensity, parseAppearanceTheme } from './page/AppearanceController.ts';
 import { CssInspector } from './page/CssInspector.ts';
 import { ElementResolver, type ResolvedTarget } from './page/ElementResolver.ts';
 import { PageActionRunner, type ActionFeedback, type WaitStrategy } from './page/PageActionRunner.ts';
+import { PerformanceInspector } from './page/PerformanceInspector.ts';
 import { SnapshotBuilder } from './page/SnapshotBuilder.ts';
 import { SnapshotStore } from './SnapshotStore.ts';
 import { PathPolicy } from './utils/path-policy.ts';
@@ -35,6 +40,7 @@ import type {
   ConsoleArgs,
   ConsoleMessage,
   CssStylesArgs,
+  DialogPolicy,
   DragArgs,
   ElectronMode,
   EmulateArgs,
@@ -44,6 +50,7 @@ import type {
   GetConsoleMessageArgs,
   GetNetworkRequestArgs,
   HoverArgs,
+  ListDialogsArgs,
   NavigateArgs,
   NetworkRequestsArgs,
   PageInfo,
@@ -105,6 +112,7 @@ export class McpPage {
   }
   readonly consoleCollector: ConsoleCollector;
   readonly networkCollector: NetworkCollector;
+  readonly dialogCollector: DialogCollector;
   private readonly allowInsecure: boolean;
   private readonly pathPolicy: PathPolicy;
   /** 页面级 target 差异全部收在 driver 里（Chrome / Electron）。 */
@@ -113,6 +121,8 @@ export class McpPage {
   private readonly snapshots: SnapshotStore;
   private readonly resolver: ElementResolver;
   private readonly snapshotBuilder: SnapshotBuilder;
+  private readonly accessibilitySnapshotBuilder: AccessibilitySnapshotBuilder;
+  private readonly performanceInspector: PerformanceInspector;
   private readonly cssInspector: CssInspector;
   private readonly onClose: (() => void) | undefined;
   private disposePromise: Promise<void> | null = null;
@@ -144,6 +154,8 @@ export class McpPage {
     this.snapshots = new SnapshotStore(options.allocateSnapshotId);
     this.resolver = new ElementResolver(options.page, this.snapshots);
     this.snapshotBuilder = new SnapshotBuilder(options.page, this.snapshots);
+    this.accessibilitySnapshotBuilder = new AccessibilitySnapshotBuilder(options.page, this.snapshots);
+    this.performanceInspector = new PerformanceInspector(options.page);
     this.cssInspector = new CssInspector(options.page, this.resolver);
     this.onClose = options.onClose;
     this.driver = createPageDriver({
@@ -168,12 +180,16 @@ export class McpPage {
     });
     this.consoleCollector = new ConsoleCollector(options.page);
     this.networkCollector = new NetworkCollector(options.page);
+    this.dialogCollector = new DialogCollector(options.page);
     this.setupPromise = Promise.resolve();
     this.setupSettled = true;
     this.actionRunner = new PageActionRunner(options.page, {
       ...(options.onPopup ? { adoptPopup: options.onPopup } : {}),
       ...(options.listKnownPages ? { listKnownPages: options.listKnownPages } : {}),
       subscribeConsole: (listener) => this.consoleCollector.onMessage(listener),
+      setDialogPolicy: (policy) => this.dialogCollector.setPolicy(policy),
+      subscribeDialog: (listener) => this.dialogCollector.subscribe(listener),
+      flushDialogs: () => this.dialogCollector.flush(),
       waitForDomStable: (waitOptions) => this.waitForDomStable(waitOptions),
       waitForVisualStable: () => this.settle(),
     });
@@ -311,41 +327,58 @@ export class McpPage {
     };
   }
 
-  async navigate(args: Omit<NavigateArgs, 'pageId'>, options: OperationOptions = {}): Promise<string> {
+  /** 将调用方的 dialogPolicy/promptText 转成 DialogCollector 策略；默认取消。 */
+  private dialogPolicy(args: { dialogPolicy?: 'dismiss' | 'accept' | undefined; promptText?: string | undefined }): DialogPolicy {
+    if (args.dialogPolicy === 'accept') {
+      return { accept: true, ...(args.promptText !== undefined ? { promptText: args.promptText } : {}) };
+    }
+    return { accept: false };
+  }
+
+  async navigate(
+    args: Omit<NavigateArgs, 'pageId'>,
+    options: OperationOptions = {}
+  ): Promise<{ navigationType: string; feedback: ActionFeedback }> {
     const type = args.type ?? (args.url ? 'url' : 'reload');
     const timeout = args.timeout ?? 30_000;
     options.signal?.throwIfAborted();
-    if (type === 'url') {
-      if (!args.url) throw new UserError('navigate_page 的 type=url 需要 url 参数', 'INVALID_ARGUMENT');
-      const target = validateUrl(args.url, { allowInsecure: this.allowInsecure });
-      try {
-        await this.page.goto(target, { waitUntil: 'domcontentloaded', timeout });
-      } catch (cause) {
-        throw new UserError(`导航失败：${describeError(cause)}`, 'NAVIGATION_ERROR');
-      }
-    } else {
-      if (args.url) throw new UserError(`navigate_page 的 type=${type} 不接受 url 参数`, 'INVALID_ARGUMENT');
-      if (type === 'reload') {
-        try {
-          await this.page.reload({ waitUntil: 'domcontentloaded', timeout });
-        } catch (cause) {
-          throw new UserError(`刷新失败：${describeError(cause)}`, 'NAVIGATION_ERROR');
+    const { value, feedback } = await this.actionRunner.run(
+      async () => {
+        if (type === 'url') {
+          if (!args.url) throw new UserError('navigate_page 的 type=url 需要 url 参数', 'INVALID_ARGUMENT');
+          const target = validateUrl(args.url, { allowInsecure: this.allowInsecure });
+          try {
+            await this.page.goto(target, { waitUntil: 'domcontentloaded', timeout });
+          } catch (cause) {
+            throw new UserError(`导航失败：${describeError(cause)}`, 'NAVIGATION_ERROR');
+          }
+        } else {
+          if (args.url) throw new UserError(`navigate_page 的 type=${type} 不接受 url 参数`, 'INVALID_ARGUMENT');
+          if (type === 'reload') {
+            try {
+              await this.page.reload({ waitUntil: 'domcontentloaded', timeout });
+            } catch (cause) {
+              throw new UserError(`刷新失败：${describeError(cause)}`, 'NAVIGATION_ERROR');
+            }
+          } else {
+            const response =
+              type === 'back'
+                ? await this.page.goBack({ waitUntil: 'domcontentloaded', timeout })
+                : await this.page.goForward({ waitUntil: 'domcontentloaded', timeout });
+            if (response === null) {
+              throw new UserError(`没有可用的${type === 'back' ? '后退' : '前进'}历史`, 'NO_HISTORY');
+            }
+          }
         }
-      } else {
-        const response =
-          type === 'back'
-            ? await this.page.goBack({ waitUntil: 'domcontentloaded', timeout })
-            : await this.page.goForward({ waitUntil: 'domcontentloaded', timeout });
-        if (response === null) {
-          throw new UserError(`没有可用的${type === 'back' ? '后退' : '前进'}历史`, 'NO_HISTORY');
-        }
-      }
-    }
-    options.signal?.throwIfAborted();
-    await this.maybeWaitForReady(timeout, options);
-    // 只回放调用方请求过的 override，不把打开页面时读到的现状强加回去。
-    await this.applyAppearanceOverrides();
-    return type;
+        options.signal?.throwIfAborted();
+        await this.maybeWaitForReady(timeout, options);
+        // 只回放调用方请求过的 override，不把打开页面时读到的现状强加回去。
+        await this.applyAppearanceOverrides();
+        return type;
+      },
+      { waitFor: 'navigation', dialog: this.dialogPolicy(args), ...(options.signal ? { signal: options.signal } : {}) }
+    );
+    return { navigationType: value, feedback };
   }
 
   private resolveTarget(target: Target): Promise<ResolvedTarget> {
@@ -361,17 +394,25 @@ export class McpPage {
   }
 
   async buildSnapshot(
-    args: { selector?: string | undefined; verbose?: boolean | undefined; maxElements?: number | undefined },
+    args: {
+      mode?: 'dom' | 'accessibility' | undefined;
+      selector?: string | undefined;
+      verbose?: boolean | undefined;
+      maxElements?: number | undefined;
+    },
     options: { signal?: AbortSignal; skipSettle?: boolean } = {}
   ): Promise<{
     text: string;
     count: number;
     truncated: boolean;
   }> {
+    if (args.mode === 'accessibility') {
+      return this.accessibilitySnapshotBuilder.build(args, options);
+    }
     return this.snapshotBuilder.build(args, options);
   }
 
-  private actionFeedbackResult(feedback: ActionFeedback): Record<string, unknown> {
+  formatActionFeedback(feedback: ActionFeedback): Record<string, unknown> {
     const result: Record<string, unknown> = {};
     if (feedback.navigation) result.navigation = feedback.navigation;
     if (feedback.openedPages?.length) result.openedPages = feedback.openedPages;
@@ -393,7 +434,13 @@ export class McpPage {
 
   async click(args: Omit<ClickArgs, 'pageId'>, options: OperationOptions = {}): Promise<Record<string, unknown>> {
     options.signal?.throwIfAborted();
-    const target = await this.resolveTarget({ uid: args.uid, selector: args.selector });
+    const target = await this.resolveTarget({
+      uid: args.uid,
+      selector: args.selector,
+      blockId: args.blockId,
+      dataType: args.dataType,
+      dataSubtype: args.dataSubtype,
+    });
     const clickOptions = {
       button: args.button ?? 'left',
       clickCount: args.dblClick ? 2 : 1,
@@ -405,18 +452,24 @@ export class McpPage {
         if (target.kind === 'snapshot') await target.handle.click(clickOptions);
         else await target.locator.click(clickOptions);
       },
-      { waitFor, ...(options.signal ? { signal: options.signal } : {}) }
+      { waitFor, dialog: this.dialogPolicy(args), ...(options.signal ? { signal: options.signal } : {}) }
     );
     return this.snapshotAfterAction(
       args.includeSnapshot,
       { alreadySettled: waitFor === 'visual' },
-      { ok: true, ...this.actionFeedbackResult(feedback) }
+      { ok: true, ...this.formatActionFeedback(feedback) }
     );
   }
 
   async hover(args: Omit<HoverArgs, 'pageId'>, options: OperationOptions = {}): Promise<Record<string, unknown>> {
     options.signal?.throwIfAborted();
-    const target = await this.resolveTarget({ uid: args.uid, selector: args.selector });
+    const target = await this.resolveTarget({
+      uid: args.uid,
+      selector: args.selector,
+      blockId: args.blockId,
+      dataType: args.dataType,
+      dataSubtype: args.dataSubtype,
+    });
     const hoverOptions = args.timeout === undefined ? {} : { timeout: args.timeout };
     const waitFor: WaitStrategy = args.includeSnapshot ? 'visual' : 'dom';
     const { feedback } = await this.actionRunner.run(
@@ -424,18 +477,24 @@ export class McpPage {
         if (target.kind === 'snapshot') await target.handle.hover(hoverOptions);
         else await target.locator.hover(hoverOptions);
       },
-      { waitFor, ...(options.signal ? { signal: options.signal } : {}) }
+      { waitFor, dialog: this.dialogPolicy(args), ...(options.signal ? { signal: options.signal } : {}) }
     );
     return this.snapshotAfterAction(
       args.includeSnapshot,
       { alreadySettled: waitFor === 'visual' },
-      { ok: true, ...this.actionFeedbackResult(feedback) }
+      { ok: true, ...this.formatActionFeedback(feedback) }
     );
   }
 
   async fill(args: Omit<FillArgs, 'pageId'>, options: OperationOptions = {}): Promise<Record<string, unknown>> {
     options.signal?.throwIfAborted();
-    const target = await this.resolveTarget({ uid: args.uid, selector: args.selector });
+    const target = await this.resolveTarget({
+      uid: args.uid,
+      selector: args.selector,
+      blockId: args.blockId,
+      dataType: args.dataType,
+      dataSubtype: args.dataSubtype,
+    });
     const actionOptions = args.timeout === undefined ? {} : { timeout: args.timeout };
     const tag =
       target.kind === 'snapshot'
@@ -453,12 +512,12 @@ export class McpPage {
           await target.locator.fill(args.value, actionOptions);
         }
       },
-      { waitFor, ...(options.signal ? { signal: options.signal } : {}) }
+      { waitFor, dialog: this.dialogPolicy(args), ...(options.signal ? { signal: options.signal } : {}) }
     );
     return this.snapshotAfterAction(
       args.includeSnapshot,
       { alreadySettled: waitFor === 'visual' },
-      { ok: true, ...this.actionFeedbackResult(feedback) }
+      { ok: true, ...this.formatActionFeedback(feedback) }
     );
   }
 
@@ -469,9 +528,9 @@ export class McpPage {
       async () => {
         await this.page.keyboard.press(args.key);
       },
-      { waitFor: 'dom', ...(options.signal ? { signal: options.signal } : {}) }
+      { waitFor: 'dom', dialog: this.dialogPolicy(args), ...(options.signal ? { signal: options.signal } : {}) }
     );
-    return { ok: true, ...this.actionFeedbackResult(feedback) };
+    return { ok: true, ...this.formatActionFeedback(feedback) };
   }
 
   async drag(args: Omit<DragArgs, 'pageId'>, options: OperationOptions = {}): Promise<Record<string, unknown>> {
@@ -482,9 +541,9 @@ export class McpPage {
       async () => {
         await from.dragTo(to, args.timeout === undefined ? {} : { timeout: args.timeout });
       },
-      { waitFor: 'dom', ...(options.signal ? { signal: options.signal } : {}) }
+      { waitFor: 'dom', dialog: this.dialogPolicy(args), ...(options.signal ? { signal: options.signal } : {}) }
     );
-    return { ok: true, ...this.actionFeedbackResult(feedback) };
+    return { ok: true, ...this.formatActionFeedback(feedback) };
   }
 
   async getCssStyles(args: Omit<CssStylesArgs, 'pageId'>, options: OperationOptions = {}): Promise<Record<string, unknown>> {
@@ -547,11 +606,11 @@ export class McpPage {
             await fnHandle.dispose().catch(() => undefined);
           }
         },
-        { waitFor: 'none', ...(options.signal ? { signal: options.signal } : {}) }
+        { waitFor: 'none', dialog: this.dialogPolicy(args), ...(options.signal ? { signal: options.signal } : {}) }
       );
       if (waitStable) await this.page.evaluate(settle);
       options.signal?.throwIfAborted();
-      return { result: value ?? null, ...this.actionFeedbackResult(feedback) };
+      return { result: value ?? null, ...this.formatActionFeedback(feedback) };
     } catch (cause) {
       if (cause instanceof UserError) throw cause;
       if (options.signal?.aborted) throw cause;
@@ -562,10 +621,18 @@ export class McpPage {
   async takeScreenshot(args: Omit<ScreenshotArgs, 'pageId'>, options: OperationOptions = {}): Promise<ScreenshotResult> {
     options.signal?.throwIfAborted();
     const format = args.format ?? 'png';
-    const hasTarget = Boolean(args.uid || args.selector);
-    const target = hasTarget ? await this.resolveTarget({ uid: args.uid, selector: args.selector }) : null;
+    const hasTarget = Boolean(args.uid || args.selector || args.blockId || args.dataType || args.dataSubtype);
+    const target = hasTarget
+      ? await this.resolveTarget({
+          uid: args.uid,
+          selector: args.selector,
+          blockId: args.blockId,
+          dataType: args.dataType,
+          dataSubtype: args.dataSubtype,
+        })
+      : null;
     if (target && args.fullPage) {
-      throw new UserError('fullPage 只适用于整页截图，不能和 uid/selector 同时使用', 'INVALID_ARGUMENT');
+      throw new UserError('fullPage 只适用于整页截图，不能和 uid/selector/语义定位同时使用', 'INVALID_ARGUMENT');
     }
     const quality = args.quality;
     if (quality !== undefined && (!Number.isInteger(quality) || quality < 0 || quality > 100)) {
@@ -704,6 +771,49 @@ export class McpPage {
     return { ok: true, pageId: this.id, message };
   }
 
+  async getPerformanceMetrics(options: OperationOptions = {}): Promise<Record<string, unknown>> {
+    options.signal?.throwIfAborted();
+    const snapshot = (await this.page.evaluate(readPerformanceSnapshotScript)) as PerformanceSnapshot;
+    options.signal?.throwIfAborted();
+    let browserMetrics: Record<string, number> | null = null;
+    let browserMetricsError: string | undefined;
+    try {
+      browserMetrics = await this.performanceInspector.getMetrics();
+    } catch (cause) {
+      browserMetricsError = describeError(cause);
+    }
+    options.signal?.throwIfAborted();
+    return {
+      ok: true,
+      pageId: this.id,
+      url: this.url,
+      collectedAt: Date.now(),
+      ...snapshot,
+      browserMetrics,
+      ...(browserMetricsError ? { browserMetricsError } : {}),
+    };
+  }
+
+  async listDialogs(
+    args: Omit<ListDialogsArgs, 'pageId'>,
+    options: OperationOptions = {}
+  ): Promise<Record<string, unknown>> {
+    options.signal?.throwIfAborted();
+    const pageIdx = args.pageIdx ?? 0;
+    const pageSize = args.pageSize ?? 20;
+    if (!Number.isInteger(pageIdx) || pageIdx < 0) {
+      throw new UserError(`pageIdx 必须是非负整数：${pageIdx}`, 'INVALID_ARGUMENT');
+    }
+    if (!Number.isInteger(pageSize) || pageSize < 1) {
+      throw new UserError(`pageSize 必须是正整数：${pageSize}`, 'INVALID_ARGUMENT');
+    }
+    const records = this.dialogCollector.getData();
+    const start = pageIdx * pageSize;
+    const dialogs = records.slice(start, start + pageSize).map((record) => ({ ...record }));
+    options.signal?.throwIfAborted();
+    return { dialogs, total: records.length, pageIdx, pageSize };
+  }
+
   async listNetworkRequests(
     args: Omit<NetworkRequestsArgs, 'pageId'>,
     options: OperationOptions = {}
@@ -757,7 +867,7 @@ export class McpPage {
 
   async #dispose(): Promise<void> {
     let failure: unknown;
-    for (const collector of [this.consoleCollector, this.networkCollector]) {
+    for (const collector of [this.consoleCollector, this.networkCollector, this.dialogCollector]) {
       try {
         collector.dispose();
       } catch (error) {
@@ -781,6 +891,8 @@ export class McpPage {
       failure ??= error;
     }
     await this.cssInspector.dispose();
+    await this.accessibilitySnapshotBuilder.dispose();
+    await this.performanceInspector.dispose();
     if (failure) throw failure;
   }
 }

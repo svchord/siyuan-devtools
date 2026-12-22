@@ -112,12 +112,39 @@ export function definePageTool<Shape extends PageInputSchema>(inputSchema: Shape
 
 export const targetFields = {
   uid: z.string().min(1).optional().describe('take_snapshot 返回的元素 uid（推荐）'),
-  selector: z.string().min(1).optional().describe('CSS 选择器；与 uid 二选一，要求唯一命中'),
+  selector: z.string().min(1).optional().describe('CSS 选择器；与 uid/语义定位互斥，要求唯一命中'),
+  blockId: z
+    .string()
+    .min(1)
+    .optional()
+    .describe('思源块 ID（匹配 data-node-id）；与 uid/selector 互斥，可与 dataType/dataSubtype 组合'),
+  dataType: z
+    .string()
+    .min(1)
+    .optional()
+    .describe('思源 data-type（如 NodeParagraph / NodeHeading / NodeListItem）；命中需唯一'),
+  dataSubtype: z
+    .string()
+    .min(1)
+    .optional()
+    .describe('思源 data-subtype（如 h2）；通常配合 dataType 或 blockId 缩小范围'),
+};
+
+/** 动作期间原生 JS dialog 的处理策略。 */
+export const dialogFields = {
+  dialogPolicy: z
+    .enum(['dismiss', 'accept'])
+    .optional()
+    .describe('动作期间出现原生 JS dialog（alert/confirm/prompt/beforeunload）时的策略：dismiss 取消（默认），accept 接受'),
+  promptText: z.string().optional().describe('dialogPolicy=accept 且出现 prompt 时输入的文本，默认空字符串'),
 };
 
 export const targetObject = z.object({
   uid: z.string().min(1).optional().describe('take_snapshot 返回的元素 uid'),
-  selector: z.string().min(1).optional().describe('CSS 选择器；与 uid 二选一'),
+  selector: z.string().min(1).optional().describe('CSS 选择器；与 uid/语义定位互斥'),
+  blockId: z.string().min(1).optional().describe('思源块 ID（data-node-id）'),
+  dataType: z.string().min(1).optional().describe('思源 data-type'),
+  dataSubtype: z.string().min(1).optional().describe('思源 data-subtype'),
 });
 
 /** 页面级工具的 pageId：可省略，缺省使用 select_page 选中的页面。 */

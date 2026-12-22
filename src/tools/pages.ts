@@ -4,6 +4,7 @@ import { MUTATING, READ_ONLY } from './categories.ts';
 import {
   definePageTool,
   defineTool,
+  dialogFields,
   pageIdField,
   requiredPageIdField,
   type AnyToolDefinition,
@@ -65,6 +66,7 @@ export const navigatePageSchema = {
   type: z.enum(['url', 'back', 'forward', 'reload']).optional().describe('不传时：有 url 按 url，否则按 reload'),
   url: z.string().min(1).optional().describe('type=url 时的目标 http/https URL'),
   timeout: z.number().int().positive().optional().describe('超时 ms，默认 30000'),
+  ...dialogFields,
 };
 export type NavigateArgs = ResolvedArgs<typeof navigatePageSchema>;
 
@@ -128,12 +130,12 @@ export const pageTools: AnyToolDefinition[] = [
     title: 'Navigate page',
     description:
       '导航页面（url/back/forward/reload），完成后等待思源前端就绪并回放该页显式请求的 theme/density override。\n\n'
-      + 'type=url 需要 url；back / forward / reload 不需要 url。pageId 省略时使用当前选中页。',
+      + 'type=url 需要 url；back / forward / reload 不需要 url。pageId 省略时使用当前选中页；beforeunload 弹窗可用 dialogPolicy/promptText 控制。',
     annotations: MUTATING,
     concurrency: 'page',
     handler: async ({ page, params, signal }) => {
-      const navigationType = await page.navigate(params, signal ? { signal } : {});
-      return { page: { ...(await page.info()), navigationType } };
+      const { navigationType, feedback } = await page.navigate(params, signal ? { signal } : {});
+      return { page: { ...(await page.info()) }, navigationType, ...page.formatActionFeedback(feedback) };
     },
   }),
 

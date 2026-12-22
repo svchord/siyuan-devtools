@@ -3,8 +3,8 @@
 ## 1. 检查某个元素的真实样式
 
 1. `list_pages`；没有页面就 `new_page`。
-2. `take_snapshot`（可选 `selector` 只抓子树），或直接知道唯一选择器。
-3. `get_css_styles` 传 `selector` 或 uid，按需加：
+2. `take_snapshot`（可选 `selector` 只抓子树），或直接知道唯一选择器 / 思源语义定位。
+3. `get_css_styles` 传 `selector`、uid 或思源语义字段（`blockId`/`dataType`/`dataSubtype`），按需加：
    - `computedProperties:["border-top-width","gap"]`
    - `customProperties:["--b3-theme-background","--b3-font-size"]`
    - `pseudo:"before"`（`computed`/`customProperties`/`box`/`visible` 读伪元素，`inline` 仍是宿主元素）
@@ -14,6 +14,7 @@
 
 ```json
 {"pageId":1,"selector":".b3-menu__item","computedProperties":["color","background-color"]}
+{"pageId":1,"blockId":"20241201000000-abcdefg","dataType":"NodeParagraph","computedProperties":["color"]}
 ```
 
 ## 2. 对比桌面 / 移动端或明暗主题
@@ -47,7 +48,7 @@
 3. 再 `get_css_styles` 读取同一目标；
 4. 需要更复杂的时间序列或批量计算时，用 `evaluate_script` 一次返回 JSON。
 
-`click` / `hover` / `fill` / `press_key` / `drag` / `evaluate_script` 会在动作期间收集事件反馈：出现主导航时带 `navigation`，打开新页面时带 `openedPages`（同时自动注册进 `list_pages`），出现 dialog 时带 `dialogs`（自动 dismiss），出现 console error 时带 `consoleErrors`；没有发生就不返回对应字段。`includeSnapshot:true` 会在 DOM + 视觉落定后附加新快照。
+`click` / `hover` / `fill` / `press_key` / `drag` / `evaluate_script` 会在动作期间收集事件反馈：出现主导航时带 `navigation`，打开新页面时带 `openedPages`（同时自动注册进 `list_pages`），出现原生 JS dialog 时带 `dialogs`（默认 dismiss，可传 `dialogPolicy:"accept"` + `promptText` 接受；每条含 id/type/message/defaultPrompt/timestamp/action/outcome），出现 console error 时带 `consoleErrors`；没有发生就不返回对应字段。`includeSnapshot:true` 会在 DOM + 视觉落定后附加新快照。
 
 示例：悬停后读取颜色
 
@@ -83,7 +84,9 @@
 2. 先看动作结果是否已经附带 `consoleErrors`；popup / Electron 新窗口会自动注册，可用动作返回的 `openedPages` 或 `list_pages` 找到 `pageId`；
 3. `list_console_messages`（可加 `types:["error","warning"]`）看摘要和稳定 `id`，再用 `get_console_message` 按 `id` 读取完整文本、位置、参数摘要与堆栈；
 4. 插件资源 404、主题 CSS 加载失败或思源 API 请求异常：`list_network_requests` 按 `resourceTypes` / `methods` / `onlyFailed` / `urlContains` 过滤，再用 `get_network_request` 看请求/响应头、POST 数据和响应体；超大响应体返回 `preview` 与 `filePath`；
-5. 需要详细堆栈/计算时用 `evaluate_script` / `get_css_styles`。
+5. 原生 JS 弹窗（alert/confirm/prompt/beforeunload）：动作期间用 `dialogPolicy` / `promptText` 控制，动作之外延迟弹出或事后查询用 `list_dialogs`；
+6. 页面卡顿/加载慢：先 `get_performance_metrics` 看 Navigation/Paint/LCP、资源传输体积、最慢资源与 CDP 累计任务/布局耗时；需要干净加载指标时先 `navigate_page(reload)` 再读取；
+7. 需要详细堆栈/计算时用 `evaluate_script` / `get_css_styles`。
 
 ## 6. 截图交付
 
@@ -101,3 +104,10 @@
 4. 验收结束后停止 watch 即可，**不要手动退出可调试的思源客户端**（不要点「退出应用」或杀进程）：保持其运行方便用户检查，也方便后续轮次继续用 `list_pages` 复用同一页面。需要释放时才执行 `sdc stop` 或让 MCP 退出（只回收它 launch 的桌面端和内核；attach 的用户客户端不会被关闭）。
 
 已有手动启动的普通思源客户端时内核也已就绪；若接着用 devtools 的 electron 模式检查界面，仍需按硬规则处理远程调试端口。
+
+## 8. 思源语义定位与 Accessibility 快照
+
+- 已知块 ID：直接用 `blockId`（匹配 `data-node-id`），如 `{"pageId":1,"blockId":"20241201000000-abcdefg"}`。
+- 已知节点类型：用 `dataType`（如 `NodeHeading`）并可加 `dataSubtype`（如 `h2`）；命中多个时报 `SELECTION_AMBIGUOUS`，需再加 `blockId` 或改用唯一 `selector`。
+- 需要浏览器原生角色/名称（通用网页、第三方插件 UI）时：`take_snapshot` 传 `mode:"accessibility"`，再使用返回的 uid 定位；思源业务属性（`data-node-id`/`data-type`）仍以默认 `mode:"dom"` 为准。
+- 两种快照共用严格 UID 代次：每次 `take_snapshot` 都会让旧 uid 失效并报 `STALE_UID`。

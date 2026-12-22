@@ -5,6 +5,7 @@ import type { SnapshotEntry, SnapshotStore } from '../SnapshotStore.ts';
 import { UserError } from '../utils/errors.ts';
 
 export interface SnapshotArgs {
+  mode?: 'dom' | 'accessibility' | undefined;
   selector?: string | undefined;
   verbose?: boolean | undefined;
   maxElements?: number | undefined;

@@ -365,7 +365,13 @@ export class CssInspector {
 
   async getStyles(args: Omit<CssStylesArgs, 'pageId'>, options: OperationOptions = {}): Promise<Record<string, unknown>> {
     options.signal?.throwIfAborted();
-    const target = await this.#resolver.resolveTarget({ uid: args.uid, selector: args.selector });
+    const target = await this.#resolver.resolveTarget({
+      uid: args.uid,
+      selector: args.selector,
+      blockId: args.blockId,
+      dataType: args.dataType,
+      dataSubtype: args.dataSubtype,
+    });
     const requested = args.computedProperties ?? [];
     const props = [...new Set([...DEFAULT_STYLE_PROPERTIES, ...requested])];
     const pseudo = args.pseudo ?? null;
@@ -515,7 +521,13 @@ export class CssInspector {
       ...result,
       box,
       visible,
-      target: { ...(args.uid ? { uid: args.uid } : {}), ...(args.selector ? { selector: args.selector } : {}) },
+      target: {
+        ...(args.uid ? { uid: args.uid } : {}),
+        ...(args.selector ? { selector: args.selector } : {}),
+        ...(args.blockId ? { blockId: args.blockId } : {}),
+        ...(args.dataType ? { dataType: args.dataType } : {}),
+        ...(args.dataSubtype ? { dataSubtype: args.dataSubtype } : {}),
+      },
     };
     if (matchedRules !== undefined) {
       response.matchedRules = matchedRules;

@@ -162,7 +162,7 @@ export function takeSnapshot(options: SnapshotOptions): SnapshotResult {
   };
 
   const baseInteresting =
-    'a[href],button,input,select,textarea,summary,label,h1,h2,h3,h4,h5,h6,[role],[contenteditable="true"],[tabindex],[data-type],[data-menu-id],[aria-label],img[alt],.b3-button,.b3-menu__item,.dock__item,.b3-list-item,.b3-tab-bar-item,.protyle-toolbar__item,.b3-chip';
+    'a[href],button,input,select,textarea,summary,label,h1,h2,h3,h4,h5,h6,[role],[contenteditable="true"],[tabindex],[data-type],[data-node-id],[data-menu-id],[aria-label],img[alt],.b3-button,.b3-menu__item,.dock__item,.b3-list-item,.b3-tab-bar-item,.protyle-toolbar__item,.b3-chip';
   const interesting = options.verbose
     ? `${baseInteresting},p,pre,code,blockquote,caption,figure,figcaption,article,section`
     : baseInteresting;

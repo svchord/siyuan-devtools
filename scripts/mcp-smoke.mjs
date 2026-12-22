@@ -1,6 +1,6 @@
 /**
  * 本地端到端冒烟：通过真实 stdio 启动 dist/bin/siyuan-devtools-mcp.js，先对运行中的思源执行真实页面检查，
- * 再导航到本地夹具页，遍历全部 21 个工具并覆盖 wait_for 超时、伪元素几何、零高弹窗快照等回归场景。
+ * 再导航到本地夹具页，遍历全部 23 个工具并覆盖 wait_for 超时、伪元素几何、零高弹窗快照、原生 dialog、语义定位、Accessibility 快照与性能指标等回归场景。
  *
  * 加 --fixture-only（或 SIYUAN_DEVTOOLS_SMOKE_FIXTURE_ONLY=1）时直接打开本地夹具页，不依赖思源客户端/内核，
  * 可供远程 CI 运行真实 Chrome 的全工具回归。
@@ -48,7 +48,7 @@ function fixtureHtml(second = false) {
   #nogen::before { content: none; position: absolute; width: 10px; height: 10px; left: 20px; top: 5px; }
   #modal-wrap { width: 1208px; height: 0; }
   #modal-panel { position: fixed; left: 100px; top: 100px; width: 300px; height: 200px; background: #fff; border: 1px solid #ccc; }
-  #hover-target, #drag-from, #drag-to, #open-dialog, #key-button { display: inline-block; padding: 4px 8px; border: 1px solid #999; }
+  #hover-target, #drag-from, #drag-to, #open-dialog, #key-button, #native-confirm, #native-prompt, #delayed-dialog, #semantic-block { display: inline-block; padding: 4px 8px; border: 1px solid #999; }
 </style>
 </head>
 <body>
@@ -57,6 +57,10 @@ function fixtureHtml(second = false) {
 <div id="nogen"></div>
 <button id="key-button">按键目标</button>
 <button id="open-dialog">打开弹窗</button>
+<button id="native-confirm">原生确认</button>
+<button id="native-prompt">原生输入</button>
+<button id="delayed-dialog">延迟弹窗</button>
+<div id="semantic-block" data-node-id="20241222-smoke-block" data-type="NodeParagraph">思源语义块</div>
 <div id="hover-target">Hover target</div><span id="hovered">no</span>
 <input id="text-input" aria-label="测试输入" />
 <select id="select-input" aria-label="测试下拉"><option value="a">Alpha</option><option value="b">Beta</option></select>
@@ -68,8 +72,23 @@ function fixtureHtml(second = false) {
   console.error(new Error('fixture-console-error'));
   fetch('/api/ping').then((response) => response.json()).then((data) => { window.__ping = data.pong; }).catch(() => {});
   window.__keyCount = 0;
+  window.__nativeConfirmResults = [];
+  window.__nativePromptValues = [];
+  window.__semanticClicks = 0;
   window.addEventListener('keydown', (event) => {
     if (event.key === 'k') window.__keyCount += 1;
+  });
+  document.getElementById('native-confirm').addEventListener('click', () => {
+    window.__nativeConfirmResults.push(window.confirm('原生确认'));
+  });
+  document.getElementById('native-prompt').addEventListener('click', () => {
+    window.__nativePromptValues.push(window.prompt('原生输入', '默认值'));
+  });
+  document.getElementById('delayed-dialog').addEventListener('click', () => {
+    setTimeout(() => { window.confirm('延迟确认'); }, 500);
+  });
+  document.getElementById('semantic-block').addEventListener('click', () => {
+    window.__semanticClicks += 1;
   });
   document.getElementById('hover-target').addEventListener('mouseenter', () => {
     document.getElementById('hovered').textContent = 'yes';
@@ -191,7 +210,7 @@ try {
   const listed = await client.listTools();
   const toolNames = listed.tools.map((tool) => tool.name);
   console.log('tools:', listed.tools.length);
-  assert.equal(listed.tools.length, 21);
+  assert.equal(listed.tools.length, 23);
 
   assert.deepEqual(await jsonStructured('list_pages'), { pages: [] });
 
@@ -318,6 +337,90 @@ try {
   assert.equal(navigated.page.url, fixtureUrl);
   const fixtureWait = await json('wait_for', { pageId, text: ['交互夹具'], visible: true, timeout: 5000 });
   assert.equal(fixtureWait.matched, '交互夹具');
+
+  // 思源语义定位：blockId + dataType 解析 data-* 属性，且可驱动点击。
+  const semanticStyles = await json('get_css_styles', {
+    pageId,
+    blockId: '20241222-smoke-block',
+    dataType: 'NodeParagraph',
+  });
+  assert.equal(semanticStyles.visible, true);
+  assert.ok(semanticStyles.box && semanticStyles.box.width > 0, 'semantic target should measure block');
+  assert.equal(semanticStyles.target.blockId, '20241222-smoke-block');
+  const semanticClick = await json('click', { pageId, blockId: '20241222-smoke-block', dataType: 'NodeParagraph' });
+  assert.equal(semanticClick.ok, true);
+  assert.equal(
+    (await json('evaluate_script', { pageId, function: '() => window.__semanticClicks' })).result,
+    1,
+    'semantic target click should hit the block'
+  );
+
+  // 可选 Accessibility 快照：原生角色/名称 + 可用的 uid 定位。
+  const a11ySnapshot = await call('take_snapshot', { pageId, mode: 'accessibility', maxElements: 120 });
+  assert.equal(a11ySnapshot.structuredContent.mode, 'accessibility');
+  const a11yText = textOf(a11ySnapshot);
+  const a11yKeyLine = a11yText.split('\n').find((line) => line.includes('按键目标') && line.includes('[uid='));
+  assert.ok(a11yKeyLine, 'accessibility snapshot should include named button');
+  assert.match(a11yKeyLine, /button "按键目标" \[uid=\d+_\d+\]/);
+  const a11yUid = /\[uid=(\d+_\d+)\]/.exec(a11yKeyLine)?.[1];
+  assert.ok(a11yUid, 'accessibility snapshot button should have uid');
+  const a11yStyles = await json('get_css_styles', { pageId, uid: a11yUid });
+  assert.ok(a11yStyles.box && a11yStyles.box.width > 0, 'accessibility uid should resolve element handle');
+
+  // 性能指标：Navigation/资源摘要 + CDP 累计指标。
+  const performanceMetrics = await json('get_performance_metrics', { pageId });
+  assert.equal(performanceMetrics.ok, true);
+  assert.equal(performanceMetrics.url, fixtureUrl);
+  assert.equal(performanceMetrics.navigation.type, 'navigate');
+  assert.ok(performanceMetrics.resources.count >= 1, 'fixture stylesheet should appear in resources');
+  assert.ok(performanceMetrics.resources.slowest.length >= 1);
+  assert.ok(performanceMetrics.browserMetrics && typeof performanceMetrics.browserMetrics.taskDurationMs === 'number');
+  assert.ok(performanceMetrics.memory && performanceMetrics.memory.usedJSHeapSize > 0);
+
+  // 原生 dialog：默认 dismiss、显式 accept、promptText 与动作之外延迟弹窗记录。
+  const confirmDismiss = await json('click', { pageId, selector: '#native-confirm' });
+  assert.equal(confirmDismiss.dialogs?.length, 1);
+  assert.equal(confirmDismiss.dialogs[0].type, 'confirm');
+  assert.equal(confirmDismiss.dialogs[0].message, '原生确认');
+  assert.equal(confirmDismiss.dialogs[0].defaultPrompt, null);
+  assert.equal(confirmDismiss.dialogs[0].action, 'dismissed');
+  assert.equal(confirmDismiss.dialogs[0].outcome, 'dismissed');
+  assert.equal(typeof confirmDismiss.dialogs[0].id, 'number');
+  assert.equal(
+    (await json('evaluate_script', { pageId, function: '() => window.__nativeConfirmResults.at(-1)' })).result,
+    false
+  );
+  const confirmAccept = await json('click', { pageId, selector: '#native-confirm', dialogPolicy: 'accept' });
+  assert.equal(confirmAccept.dialogs[0].action, 'accepted');
+  assert.equal(confirmAccept.dialogs[0].outcome, 'accepted');
+  assert.equal(
+    (await json('evaluate_script', { pageId, function: '() => window.__nativeConfirmResults.at(-1)' })).result,
+    true
+  );
+  const promptAccept = await json('click', {
+    pageId,
+    selector: '#native-prompt',
+    dialogPolicy: 'accept',
+    promptText: '思源输入',
+  });
+  assert.equal(promptAccept.dialogs[0].type, 'prompt');
+  assert.equal(promptAccept.dialogs[0].message, '原生输入');
+  assert.equal(promptAccept.dialogs[0].defaultPrompt, '默认值');
+  assert.equal(promptAccept.dialogs[0].action, 'accepted');
+  assert.equal(promptAccept.dialogs[0].outcome, 'accepted');
+  assert.equal(
+    (await json('evaluate_script', { pageId, function: '() => window.__nativePromptValues.at(-1)' })).result,
+    '思源输入'
+  );
+  await json('click', { pageId, selector: '#delayed-dialog' });
+  await new Promise((resolveWait) => setTimeout(resolveWait, 900));
+  const dialogList = await json('list_dialogs', { pageId, pageSize: 50 });
+  assert.ok(dialogList.total >= 4);
+  assert.equal(dialogList.dialogs[0].id, 1);
+  const delayedRecord = dialogList.dialogs.find((item) => item.message === '延迟确认');
+  assert.ok(delayedRecord, 'list_dialogs should include delayed dialog outside action');
+  assert.equal(delayedRecord.action, 'dismissed');
+  assert.equal(delayedRecord.outcome, 'dismissed');
 
   if (fixtureOnly) {
     const fixtureEmulate = await json('emulate', {

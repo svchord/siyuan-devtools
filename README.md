@@ -50,20 +50,22 @@ API Token 只用于外部 HTTP API，siyuan-devtools 通过 CDP 操作页面，�
 |---|---|
 | 页面 | `list_pages`、`new_page`、`select_page`、`close_page`、`navigate_page`、`wait_for` |
 | 快照与交互 | `take_snapshot`、`click`、`hover`、`fill`、`press_key`、`drag` |
-| 读取与调试 | `get_css_styles`、`evaluate_script`、`take_screenshot`、`list_console_messages`、`get_console_message`、`list_network_requests`、`get_network_request` |
+| 读取与调试 | `get_css_styles`、`evaluate_script`、`take_screenshot`、`list_console_messages`、`get_console_message`、`list_network_requests`、`get_network_request`、`list_dialogs`、`get_performance_metrics` |
 | 环境 | `emulate`、`resize_page` |
 
-元素目标支持两种写法（二选一）：`take_snapshot` 返回的 `uid`（推荐），或唯一命中的 CSS `selector`。页面级工具的 `pageId` 可省略，缺省使用 `select_page` 选中的当前页面（`select_page` / `close_page` 仍需显式 `pageId`）。完整参数见 `skills/siyuan-devtools/references/tools.md`。
+元素目标支持三种写法（互斥）：`take_snapshot` 返回的 `uid`（推荐）、唯一命中的 CSS `selector`，或思源语义定位（`blockId` 对应 `data-node-id`，可组合 `dataType` / `dataSubtype`，如 `NodeHeading` + `h2`）。页面级工具的 `pageId` 可省略，缺省使用 `select_page` 选中的当前页面（`select_page` / `close_page` 仍需显式 `pageId`）。完整参数见 `skills/siyuan-devtools/references/tools.md`。
 
 工具行为要点：
 
-- **统一动作执行**：`click` / `hover` / `fill` / `press_key` / `drag` / `evaluate_script` 执行后统一做短暂 DOM 稳定等待；`includeSnapshot` 时再做一次视觉落定（字体、有限动画、双 rAF）。动作期间监听 dialog（自动 dismiss 并记录）、主导航、popup 与控制台错误；有事件时才在结果中附带 `navigation` / `openedPages` / `dialogs` / `consoleErrors`，没有发生就不输出这些字段。底层操作通过 `AbortSignal` 支持取消。
+- **统一动作执行**：`click` / `hover` / `fill` / `press_key` / `drag` / `evaluate_script` 执行后统一做短暂 DOM 稳定等待；`includeSnapshot` 时再做一次视觉落定（字体、有限动画、双 rAF）。动作期间监听主导航、dialog、popup 与控制台错误；有事件时才在结果中附带 `navigation` / `openedPages` / `dialogs` / `consoleErrors`，没有发生就不输出这些字段。底层操作通过 `AbortSignal` 支持取消。
+- **原生 Dialog 处理**：`alert` / `confirm` / `prompt` / `beforeunload` 由页面级 `DialogCollector` 持久监听并按策略处理；动作与 `navigate_page` 支持 `dialogPolicy:"dismiss"|"accept"`（默认 dismiss）与 `promptText`。每条记录含稳定 `id`、`type`、`message`、`defaultPrompt`、`timestamp`、`action`、`outcome`（失败为 `failed` 并带 `error`）；动作之外的延迟弹窗按默认 dismiss 并记录，`list_dialogs` 可分页查询。
 - **页面自动发现**：browser context 的 `page` 事件、Electron launch 的 `window` 事件以及动作中的 popup 会自动注册为 MCP 页面（返回 `openedPages` / `{pageId,url}`）；新页面不会抢占当前选中页，只有此前没有任何页面时才自动选中。Electron attach 模式的页面与工作空间由用户客户端共享，`close_page` 只解除 MCP 跟踪并阻止同一窗口被自动发现重新注册回来。
 - **外观一致性**：`emulate` 应用后回读页面实际主题/密度校验，不匹配或主题样式表加载失败会报 `PAGE_ACTION_FAILED` 并尽力回滚已应用部分，overrides 只在全部成功后提交；移动端 `density=compact` 在 `new_page` 与 `emulate` 均报 `INVALID_ARGUMENT`。
-- **结构化输出**：MCP 工具结果是 `content` + `structuredContent`（对象结果同时写入结构化字段，`take_snapshot` 正文保持快照文本并在 `structuredContent` 中附 `snapshot`/`count`/`truncated`）；错误统一为 `{code,message}` JSON文本。
+- **结构化输出**：MCP 工具结果是 `content` + `structuredContent`（对象结果同时写入结构化字段，`take_snapshot` 正文保持快照文本并在 `structuredContent` 中附 `mode`/`snapshot`/`count`/`truncated`）；错误统一为 `{code,message}` JSON文本。
+- **快照模式**：`take_snapshot` 默认 `mode:"dom"`，保留思源 `data-node-id` / `data-type` 等业务属性并继续严格快照代次（每次快照换代，旧 uid 报 `STALE_UID`）；`mode:"accessibility"` 读取浏览器完整 Accessibility Tree 并通过 CDP DOM 路径映射回元素句柄，生成角色/名称/状态文本与可用 uid。
 - **重资产**：`take_screenshot` 未传 `filePath` 且图片超过约 2 MB 时不再内联 base64，而是保存到 `os.tmpdir()/siyuan-devtools-artifacts` 并返回 `{ok:true,filePath,mimeType,bytes,autoSaved:true}`；旧临时文件在后续保存时按 24 小时过期清理。
 - **CSS 来源排查**：`get_css_styles` 默认保持紧凑结果；传 `includeMatchedRules` / `includeInherited` 时通过 CDP 返回匹配规则、来源文件与行号、声明 `active`/`resolved`，按 `pageSize`/`pageIdx` 分页并默认过滤 user-agent 规则（`includeUserAgentRules:true` 可保留）。
-- **控制台与网络**：采用列表 + 详情模式。`list_console_messages` 返回带稳定 `id` 的摘要，`get_console_message` 读取完整文本、位置、参数摘要与堆栈（主 frame 导航清空消息但不重置 id）；`list_network_requests` 返回最近 300 条请求摘要并支持按资源类型/方法/失败/URL 过滤，`get_network_request` 返回请求与响应头、POST 数据与响应体；文本响应体超过约 8 KB 或二进制响应会保存到 `os.tmpdir()/siyuan-devtools-artifacts` 并返回摘要、预览与 `filePath`。
+- **控制台、网络与性能**：采用列表 + 详情模式。`list_console_messages` 返回带稳定 `id` 的摘要，`get_console_message` 读取完整文本、位置、参数摘要与堆栈（主 frame 导航清空消息但不重置 id）；`list_network_requests` 返回最近 300 条请求摘要并支持按资源类型/方法/失败/URL 过滤，`get_network_request` 返回请求与响应头、POST 数据与响应体；文本响应体超过约 8 KB 或二进制响应会保存到 `os.tmpdir()/siyuan-devtools-artifacts` 并返回摘要、预览与 `filePath`。`get_performance_metrics` 读取当前文档的 Navigation/Paint/LCP、资源体积与最慢请求、JS 堆及 CDP 累计任务/脚本/布局指标，不触发 trace 或重载。
 
 ## CLI 参数
 
@@ -168,10 +170,10 @@ sdc install --skills                            # 等价短命令
 pnpm install
 pnpm run check                            # type-check + vitest（源码/协议测试）
 pnpm run test:smoke                       # 先 build，再跑构建产物冒烟（MCP 握手 + CLI）
-pnpm run test:e2e                         # 无需思源客户端：本地夹具 + 真实 Chrome 遍历全部 21 个工具
+pnpm run test:e2e                         # 无需思源客户端：本地夹具 + 真实 Chrome 遍历全部 23 个工具
 node scripts/electron-smoke.mjs           # 桌面端 launch 冒烟（需先关闭已有客户端）
 node scripts/electron-attach-smoke.mjs    # 桌面端 attach 冒烟（自带临时客户端）
-node scripts/mcp-smoke.mjs                # browser 模式全量工具回归（遍历全部 21 个工具 + 回归夹具）
+node scripts/mcp-smoke.mjs                # browser 模式全量工具回归（遍历全部 23 个工具 + 回归夹具）
 ```
 
 结构：
@@ -184,20 +186,20 @@ src/index.ts                 createSiyuanMcpServer / stdio 启动、日志与退
 src/McpServer.ts             MCP Server 包装：SDK server、懒加载 McpContext、工具处理器注册与 close
 src/BrowserManager.ts        Chrome 启动、Electron 附加/拉起、隔离上下文与连接关闭
 src/McpContext.ts            页面生命周期、自动发现、选中页维护与任务队列入口（页面操作由 ToolHandler 注入 McpPage 直接执行）
-src/McpPage.ts               单页状态与操作入口：组合动作执行器、外观控制、元素定位、快照、样式、console 收集与 target driver
-src/page/                    页面领域模块：PageRegistry / ElementResolver / SnapshotBuilder / CssInspector /
-                             PageActionRunner / AppearanceController
+src/McpPage.ts               单页状态与操作入口：组合动作执行器、外观控制、元素定位、快照、样式、console/network/dialog 收集、性能与 target driver
+src/page/                    页面领域模块：PageRegistry / ElementResolver / SnapshotBuilder / AccessibilitySnapshotBuilder /
+                             CssInspector / PerformanceInspector / PageActionRunner / AppearanceController
 src/drivers/PageDriver.ts    页面级 target 差异的唯一落点：Chrome CDP 设备模拟/截图；Electron launch/attach 的视口、截图、聚焦与 bringToFront
 src/SnapshotStore.ts         Node 侧快照引用表：uid（快照代次_序号）→ 元素句柄，不把引用放页面 window
-src/collectors/PageCollector.ts  页面事件收集器（PageCollector / ConsoleCollector）
+src/collectors/PageCollector.ts  页面事件收集器（PageCollector / ConsoleCollector）；NetworkCollector；DialogCollector
 src/McpResponse.ts           MCP 返回结果：content + structuredContent、统一 {code,message} 错误
 src/ToolHandler.ts           单工具处理器：参数校验复用、显式并发策略与页面注入、取消信号与结果归一化
 src/PageScripts.ts           浏览器端脚本兼容导出入口（按领域拆分到 src/page-scripts/*）
-src/page-scripts/            就绪/稳定等待、外观、快照、样式与文本匹配的页面内函数
+src/page-scripts/            就绪/稳定等待、外观、快照、DOM 路径解析、样式、性能与文本匹配的页面内函数
 src/ArtifactStore.ts         大型结果受管临时文件存储（截图自动落盘与过期清理）
 src/types.ts                 工具参数类型从 zod schema 推导；页面信息与结果类型
 src/tools/                   工具定义：按领域拆分为 pages / snapshot / input / css / script /
-                             screenshot / emulation / console，tools.ts 聚合注册
+                             screenshot / emulation / console / network / dialogs / performance，tools.ts 聚合注册
 src/config/                  桌面端发现（electron）、目标与前端、设备、视口、URL、浏览器显示配置；
                              mcp-options / ConfigParser / ServerConfig 负责 CLI、配置文件与环境变量解析；
                              tool-cli 从工具 zod schema 经 z.toJSONSchema 动态生成 daemon CLI 参数

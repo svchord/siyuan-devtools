@@ -2,8 +2,8 @@
  * 页面动作执行器：在动作执行期间统一观察导航、弹窗、新页面与控制台错误，
  * 并按显式声明的等待策略等待 DOM 稳定 / 视觉落定。参考 Chrome DevTools MCP 的动作事件反馈思路。
  */
-import type { Dialog, Frame, Page } from 'playwright-core';
-import type { ConsoleMessage } from '../types.ts';
+import type { Frame, Page } from 'playwright-core';
+import type { ConsoleMessage, DialogPolicy, DialogRecord } from '../types.ts';
 
 /** - none：不等待；dom：DOM 静默窗口；visual：DOM 静默 + 双 rAF/字体/动画落定；navigation：由导航流程自行等待 */
 export type WaitStrategy = 'none' | 'dom' | 'visual' | 'navigation';
@@ -16,7 +16,7 @@ export interface OpenedPageInfo {
 export interface ActionFeedback {
   navigation?: { url: string };
   openedPages?: OpenedPageInfo[];
-  dialogs?: Array<{ type: string; message: string }>;
+  dialogs?: DialogRecord[];
   consoleErrors?: ConsoleMessage[];
 }
 
@@ -27,6 +27,12 @@ export interface PageActionRunnerHooks {
   listKnownPages?: () => OpenedPageInfo[];
   /** 订阅页面新产生的 console 消息。 */
   subscribeConsole?: (listener: (message: ConsoleMessage) => void) => () => void;
+  /** 动作期间覆盖 dialog 处理策略；返回恢复函数。 */
+  setDialogPolicy?: (policy: DialogPolicy) => () => void;
+  /** 订阅动作期间产生的 dialog 记录。 */
+  subscribeDialog?: (listener: (record: DialogRecord) => void) => () => void;
+  /** 等待已触发的 dialog accept/dismiss 完成，确保反馈中的 outcome 已落定。 */
+  flushDialogs?: () => Promise<void>;
   /** 页面内 DOM 稳定等待（MutationObserver 静默窗口）。 */
   waitForDomStable?: (options?: { signal?: AbortSignal }) => Promise<void>;
   /** 页面内视觉稳定等待（settle：字体/有限动画/双 rAF）。 */
@@ -35,6 +41,7 @@ export interface PageActionRunnerHooks {
 
 export interface RunActionOptions {
   waitFor?: WaitStrategy;
+  dialog?: DialogPolicy;
   signal?: AbortSignal;
 }
 
@@ -56,7 +63,7 @@ export class PageActionRunner {
     const signal = options.signal;
     signal?.throwIfAborted();
 
-    const dialogs: Array<{ type: string; message: string }> = [];
+    const dialogs: DialogRecord[] = [];
     const navigationRef: { current?: { url: string } } = {};
     const popupPromises: Array<Promise<OpenedPageInfo | null>> = [];
     const consoleErrors: ConsoleMessage[] = [];
@@ -64,11 +71,6 @@ export class PageActionRunner {
     const beforePages = this.#hooks.listKnownPages?.() ?? [];
     const beforeIds = new Set(beforePages.map((page) => page.pageId));
 
-    const onDialog = (dialog: Dialog): void => {
-      dialogs.push({ type: dialog.type(), message: dialog.message() });
-      // 未注册 dialog 监听时 Playwright 默认自动 dismiss；这里保持同样行为并记录弹窗信息。
-      void dialog.dismiss().catch(() => undefined);
-    };
     const onFrameNavigated = (frame: Frame): void => {
       let isMainFrame = false;
       try {
@@ -89,10 +91,11 @@ export class PageActionRunner {
     const unsubscribeConsole = this.#hooks.subscribeConsole?.((message) => {
       if (message.type === 'error') consoleErrors.push(message);
     });
+    const restoreDialogPolicy = this.#hooks.setDialogPolicy?.(options.dialog ?? { accept: false });
+    const unsubscribeDialog = this.#hooks.subscribeDialog?.((record) => dialogs.push(record));
 
     const canListen = typeof this.#page.on === 'function';
     if (canListen) {
-      this.#page.on('dialog', onDialog);
       this.#page.on('framenavigated', onFrameNavigated);
       this.#page.on('popup', onPopup);
     }
@@ -102,6 +105,8 @@ export class PageActionRunner {
       await this.#wait(options.waitFor ?? 'dom', signal);
       signal?.throwIfAborted();
       await Promise.allSettled(popupPromises);
+      await this.#hooks.flushDialogs?.();
+      signal?.throwIfAborted();
 
       const afterPages = this.#hooks.listKnownPages?.() ?? [];
       const openedPages: OpenedPageInfo[] = [];
@@ -125,9 +130,10 @@ export class PageActionRunner {
       if (consoleErrors.length > 0) feedback.consoleErrors = consoleErrors;
       return { value, feedback };
     } finally {
+      unsubscribeDialog?.();
+      restoreDialogPolicy?.();
       unsubscribeConsole?.();
       if (canListen) {
-        this.#page.off('dialog', onDialog);
         this.#page.off('framenavigated', onFrameNavigated);
         this.#page.off('popup', onPopup);
       }

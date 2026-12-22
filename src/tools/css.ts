@@ -40,7 +40,7 @@ export const cssTools: AnyToolDefinition[] = [
     title: 'Get CSS styles',
     description:
       '读取元素的 computed style、inline style、盒模型和可见性，常用于确认颜色、尺寸、间距、字体与主题令牌。\n\n'
-      + '可用 computedProperties 追加属性，用 customProperties 读取 -- 开头的 CSS 变量（如 --b3-theme-background）。\n\n'
+      + '目标支持 uid、selector 或思源语义定位（blockId、dataType、dataSubtype）。可用 computedProperties 追加属性，用 customProperties 读取 -- 开头的 CSS 变量（如 --b3-theme-background）。\n\n'
       + '传 pseudo 时读取伪元素的 computed/customProperties/box/visible；伪元素未渲染时 box 为 null、visible 为 false。'
       + 'tag/id/className 与 inline 始终属于宿主元素。\n\n'
       + '排查层叠/来源时传 includeMatchedRules 与 includeInherited，按页面规则分页返回规则文件、行号、声明是否生效（active）及变量解析后的 computed 值（resolved）；默认不包含冗长的 user-agent 规则。',

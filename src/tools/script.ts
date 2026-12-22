@@ -1,7 +1,7 @@
 /** 在页面中执行脚本。 */
 import { z } from 'zod';
 import { RISKY } from './categories.ts';
-import { definePageTool, pageIdField, type AnyToolDefinition, type ResolvedArgs } from './ToolDefinition.ts';
+import { definePageTool, dialogFields, pageIdField, type AnyToolDefinition, type ResolvedArgs } from './ToolDefinition.ts';
 
 export const evaluateScriptSchema = {
   pageId: pageIdField,
@@ -12,6 +12,7 @@ export const evaluateScriptSchema = {
   format: z.enum(['function', 'script']).optional().describe('默认 function'),
   args: z.array(z.string().min(1)).optional().describe('函数参数对应的元素 uid 列表（仅 format=function）'),
   waitForStableDom: z.boolean().optional().describe('执行前后是否等待字体/动画落定，默认 true'),
+  ...dialogFields,
 };
 export type EvaluateScriptArgs = ResolvedArgs<typeof evaluateScriptSchema>;
 

@@ -5,10 +5,12 @@ import type { McpContext } from '../McpContext.ts';
 import { ToolHandler } from '../ToolHandler.ts';
 import { consoleTools } from './console.ts';
 import { cssTools } from './css.ts';
+import { dialogTools } from './dialogs.ts';
 import { emulationTools } from './emulation.ts';
 import { inputTools } from './input.ts';
 import { networkTools } from './network.ts';
 import { pageTools } from './pages.ts';
+import { performanceTools } from './performance.ts';
 import { screenshotTools } from './screenshot.ts';
 import { scriptTools } from './script.ts';
 import { snapshotTools } from './snapshot.ts';
@@ -24,6 +26,8 @@ export const ALL_TOOLS: AnyToolDefinition[] = [
   ...emulationTools,
   ...consoleTools,
   ...networkTools,
+  ...dialogTools,
+  ...performanceTools,
 ];
 
 export function createToolHandlers(tools: AnyToolDefinition[] = ALL_TOOLS): Map<string, ToolHandler> {

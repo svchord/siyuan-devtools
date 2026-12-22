@@ -1,9 +1,9 @@
 /** PageActionRunner：动作期间的事件反馈、稳定等待策略与取消语义。 */
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
-import type { Dialog, Frame, Page } from 'playwright-core';
+import type { Frame, Page } from 'playwright-core';
 import { PageActionRunner } from '../src/page/PageActionRunner.ts';
-import type { ConsoleMessage } from '../src/types.ts';
+import type { ConsoleMessage, DialogPolicy, DialogRecord } from '../src/types.ts';
 
 function fakeActionPage() {
   const emitter = new EventEmitter();
@@ -45,12 +45,20 @@ describe('PageActionRunner', () => {
     const calls: string[] = [];
     const knownPages = [{ pageId: 1, url: 'https://example.test/current' }];
     let listener: ((message: ConsoleMessage) => void) | null = null;
+    let dialogListener: ((record: DialogRecord) => void) | null = null;
     let unsubscribed = false;
-    const dialog = {
-      type: () => 'alert',
-      message: () => '确定离开？',
-      dismiss: vi.fn(async () => undefined),
-    } as unknown as Dialog;
+    let dialogUnsubscribed = false;
+    let activePolicy: DialogPolicy | null = null;
+    let dialogRestored = false;
+    const dialogRecord: DialogRecord = {
+      id: 1,
+      type: 'alert',
+      message: '确定离开？',
+      defaultPrompt: null,
+      timestamp: 1_700_000_000_002,
+      action: 'accepted',
+      outcome: 'accepted',
+    };
 
     const runner = new PageActionRunner(page, {
       adoptPopup: async (candidate) => {
@@ -64,6 +72,20 @@ describe('PageActionRunner', () => {
           unsubscribed = true;
         };
       },
+      setDialogPolicy: (policy) => {
+        activePolicy = policy;
+        return () => {
+          activePolicy = null;
+          dialogRestored = true;
+        };
+      },
+      subscribeDialog: (next) => {
+        dialogListener = next;
+        return () => {
+          dialogUnsubscribed = true;
+        };
+      },
+      flushDialogs: async () => undefined,
       waitForDomStable: async () => {
         calls.push('dom');
       },
@@ -74,31 +96,50 @@ describe('PageActionRunner', () => {
 
     const result = await runner.run(
       async () => {
+        expect(activePolicy).toEqual({ accept: true, promptText: '确认' });
         knownPages.push({ pageId: 2, url: 'https://example.test/opened' });
-        emitter.emit('dialog', dialog);
+        dialogListener?.(dialogRecord);
         emitter.emit('framenavigated', frame);
         listener?.(consoleError);
         listener?.(consoleWarning);
         emitter.emit('popup', popup);
         return 42;
       },
-      { waitFor: 'visual' }
+      { waitFor: 'visual', dialog: { accept: true, promptText: '确认' } }
     );
 
     expect(result.value).toBe(42);
     expect(calls).toEqual(['dom', 'visual']);
-    expect(dialog.dismiss).toHaveBeenCalledTimes(1);
+    expect(activePolicy).toBeNull();
+    expect(dialogRestored).toBe(true);
+    expect(dialogUnsubscribed).toBe(true);
     expect(result.feedback.navigation).toEqual({ url: 'https://example.test/next' });
-    expect(result.feedback.dialogs).toEqual([{ type: 'alert', message: '确定离开？' }]);
+    expect(result.feedback.dialogs).toEqual([dialogRecord]);
     expect(result.feedback.consoleErrors).toEqual([consoleError]);
     expect(result.feedback.openedPages).toEqual([
       { pageId: 2, url: 'https://example.test/opened' },
       { pageId: 3, url: 'https://example.test/popup' },
     ]);
     expect(unsubscribed).toBe(true);
-    expect(emitter.listenerCount('dialog')).toBe(0);
     expect(emitter.listenerCount('framenavigated')).toBe(0);
     expect(emitter.listenerCount('popup')).toBe(0);
+  });
+
+  it('未显式传 dialog 策略时默认 accept=false，并在动作失败后恢复', async () => {
+    const { page } = fakeActionPage();
+    const policies: DialogPolicy[] = [];
+    let restored = false;
+    const runner = new PageActionRunner(page, {
+      setDialogPolicy: (policy) => {
+        policies.push(policy);
+        return () => {
+          restored = true;
+        };
+      },
+    });
+    await expect(runner.run(async () => { throw new Error('boom'); })).rejects.toThrow('boom');
+    expect(policies).toEqual([{ accept: false }]);
+    expect(restored).toBe(true);
   });
 
   it('没有事件时不产生 feedback 字段；waitFor=none 不等待 DOM', async () => {

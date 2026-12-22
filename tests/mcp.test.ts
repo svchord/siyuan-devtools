@@ -49,6 +49,8 @@ describe('MCP server', () => {
     const byName = new Map(listed.tools.map((tool) => [tool.name, tool]));
     expect(byName.get('get_css_styles')?.annotations?.readOnlyHint).toBe(true);
     expect(byName.get('list_pages')?.annotations?.readOnlyHint).toBe(true);
+    expect(byName.get('list_dialogs')?.annotations?.readOnlyHint).toBe(true);
+    expect(byName.get('get_performance_metrics')?.annotations?.readOnlyHint).toBe(true);
     expect(byName.get('evaluate_script')?.annotations?.destructiveHint).toBe(true);
     expect(byName.get('click')?.annotations?.readOnlyHint).toBe(false);
     expect(byName.get('take_screenshot')?.annotations?.readOnlyHint).toBe(false); // 带 filePath 会写盘

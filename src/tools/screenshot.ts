@@ -8,7 +8,7 @@ import { definePageTool, pageIdField, targetFields, type AnyToolDefinition, type
 export const takeScreenshotSchema = {
   pageId: pageIdField,
   ...targetFields,
-  fullPage: z.boolean().optional().describe('是否整页截图；与 uid/selector 互斥'),
+  fullPage: z.boolean().optional().describe('是否整页截图；与 uid/selector/语义定位互斥'),
   format: z.enum(['png', 'jpeg']).optional().describe('默认 png'),
   quality: z.number().int().min(0).max(100).optional().describe('jpeg 质量 0–100'),
   filePath: z
