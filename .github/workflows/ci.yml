@@ -43,10 +43,16 @@ jobs:
         run: pnpm run test:smoke
 
       # 真实 Chrome 全工具回归：显式指定本地夹具 URL，不依赖思源客户端/内核；
-      # 在真实浏览器里遍历全部 18 个 MCP 工具并覆盖关键回归场景。
+      # 在真实浏览器里遍历全部 MCP 工具并覆盖关键回归场景（具体数量由 tests/mcp.test.ts 守卫）。
       - name: Real browser tool regression
         if: runner.os == 'Linux' && matrix.node == 24
         run: pnpm run test:e2e
+
+      # daemon 内存基准：常驻 daemon 跨命令复用，预热后跑多轮 invoke_tool/status，
+      # 比较 baseline/final RSS；增长超过 10% 视为泄漏。
+      - name: Daemon memory profile
+        if: runner.os == 'Linux' && matrix.node == 24
+        run: pnpm run test:memory
 
       # 安装态冒烟：上面那步在仓库里跑，仓库的 node_modules 布局和用户装下来
       # 的不一样。这里打 tarball 装进空目录再跑，覆盖真实 npm 安装布局。

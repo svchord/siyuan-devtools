@@ -1,0 +1,18 @@
+{
+  "success": {
+    "ok": true,
+    "matched": "主题设置",
+    "text": [
+      "主题设置"
+    ],
+    "visible": false
+  },
+  "timeout": {
+    "code": "WAIT_TIMEOUT",
+    "message": "等待文本超时（400ms）：__definitely_missing_12345__"
+  },
+  "pageClosed": {
+    "code": "PAGE_CLOSED",
+    "message": "等待文本失败，页面已关闭：设置"
+  }
+}

@@ -1,0 +1,1304 @@
+[
+  {
+    "name": "list_pages",
+    "title": "List pages",
+    "description": "列出当前 MCP 会话跟踪的页面及 pageId、URL、target、前端类型、视口、主题、密度；不会启动浏览器或桌面客户端。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "new_page",
+    "title": "New page",
+    "description": "打开调试目标：默认 electron（连接/启动思源桌面端）；target=browser 用 Chrome 打开思源前端，内核未运行时自动拉起桌面端。\n\nfrontend=desktop/mobile 未指定 target 时自动走 browser；electron 仅支持 app 且不接受 url/device/isolatedContext。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "description": "electron=桌面客户端（默认）；browser=Chrome 浏览器。可用 SIYUAN_DEVTOOLS_TARGET 改默认",
+          "type": "string",
+          "enum": [
+            "electron",
+            "browser"
+          ]
+        },
+        "url": {
+          "description": "仅 browser：显式思源 URL；不传则按 frontend 和 SIYUAN_PORT 拼标准入口（无本地内核时自动拉起桌面客户端）",
+          "type": "string",
+          "minLength": 1
+        },
+        "frontend": {
+          "description": "前端类型：electron 默认/只支持 app；browser 默认 desktop，可 app/desktop/mobile",
+          "type": "string",
+          "enum": [
+            "app",
+            "desktop",
+            "mobile"
+          ]
+        },
+        "viewport": {
+          "description": "视口 宽x高，如 1600x1000 / 390x844；electron launch 模式调整窗口内容尺寸，attach 模式用 CDP 模拟",
+          "type": "string"
+        },
+        "device": {
+          "description": "仅 browser：playwright-core 设备名，如 \"iPhone 13\" / \"Pixel 7\"；mobile 默认 iPhone 13",
+          "type": "string",
+          "minLength": 1
+        },
+        "theme": {
+          "description": "打开后切换思源明暗主题",
+          "type": "string",
+          "enum": [
+            "light",
+            "dark"
+          ]
+        },
+        "density": {
+          "description": "打开后设置思源密度；mobile 不支持 compact",
+          "type": "string",
+          "enum": [
+            "default",
+            "compact"
+          ]
+        },
+        "isolatedContext": {
+          "description": "仅 browser：隔离浏览器上下文名称；相同名称共享 cookie/storage",
+          "type": "string",
+          "minLength": 1
+        },
+        "workspace": {
+          "description": "electron launch 或 browser 自动拉起桌面端时指定工作空间路径；不传则复用思源上次工作空间（保留主题与插件配置）",
+          "type": "string",
+          "minLength": 1
+        },
+        "timeout": {
+          "description": "导航/启动与就绪等待超时 ms，默认 20000",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "select_page",
+    "title": "Select page",
+    "description": "把一个已有页面设为当前选中页；可同时把它带到前台（桌面客户端窗口会激活）。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pageId": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "description": "页面 ID，由 list_pages / new_page 返回"
+        },
+        "bringToFront": {
+          "description": "是否带到前台，默认 false",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "pageId"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "close_page",
+    "title": "Close page",
+    "description": "关闭指定页面；electron 只解除 MCP 跟踪、不关闭桌面窗口，browser 不能关闭最后一个页面。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pageId": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "description": "页面 ID，由 list_pages / new_page 返回"
+        }
+      },
+      "required": [
+        "pageId"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "navigate_page",
+    "title": "Navigate page",
+    "description": "导航页面（url/back/forward/reload），完成后等待思源前端就绪并回放该页显式请求的 theme/density override。\n\ntype=url 需要 url；back / forward / reload 不需要 url。pageId 省略时使用当前选中页；beforeunload 弹窗可用 dialogPolicy/promptText 控制。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pageId": {
+          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "type": {
+          "description": "不传时：有 url 按 url，否则按 reload",
+          "type": "string",
+          "enum": [
+            "url",
+            "back",
+            "forward",
+            "reload"
+          ]
+        },
+        "url": {
+          "description": "type=url 时的目标 http/https URL",
+          "type": "string",
+          "minLength": 1
+        },
+        "timeout": {
+          "description": "超时 ms，默认 30000",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "dialogPolicy": {
+          "description": "动作期间出现原生 JS dialog（alert/confirm/prompt/beforeunload）时的策略：dismiss 取消（默认），accept 接受",
+          "type": "string",
+          "enum": [
+            "dismiss",
+            "accept"
+          ]
+        },
+        "promptText": {
+          "description": "dialogPolicy=accept 且出现 prompt 时输入的文本，默认空字符串",
+          "type": "string"
+        }
+      },
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "wait_for",
+    "title": "Wait for text",
+    "description": "等待页面文本出现；visible=true 时要求包含该文本的元素可见。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pageId": {
+          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "text": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "要等待的文本列表，任一命中即可"
+        },
+        "visible": {
+          "description": "是否要求元素可见，默认 false",
+          "type": "boolean"
+        },
+        "timeout": {
+          "description": "超时 ms，默认 10000",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "take_snapshot",
+    "title": "Take snapshot",
+    "description": "生成页面紧凑快照并分配 uid（[uid=1_12]），供 click/hover/fill/get_css_styles/evaluate_script 定位。\n\nmode=dom（默认）保留思源 data-node-id/data-type 等业务属性；mode=accessibility 读取浏览器无障碍树语义（辅助理解通用网页角色/名称）。\n每次 take_snapshot 分配新代次，旧 uid 或导航后、元素移除后的 uid 会报 STALE_UID，需重新 take_snapshot；可用 selector 只抓子树，避免整页快照过大。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pageId": {
+          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "mode": {
+          "description": "快照模式：dom 默认，保留思源 DOM/业务属性；accessibility 读取浏览器无障碍树语义",
+          "type": "string",
+          "enum": [
+            "dom",
+            "accessibility"
+          ]
+        },
+        "selector": {
+          "description": "只快照该 CSS 选择器命中的子树（accessibility 模式下按 DOM 子树过滤）",
+          "type": "string",
+          "minLength": 1
+        },
+        "verbose": {
+          "description": "是否包含更多非交互文本/语义节点（p、pre、code、blockquote、figure 等），默认 false",
+          "type": "boolean"
+        },
+        "maxElements": {
+          "description": "最大元素数，默认 300",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "click",
+    "title": "Click",
+    "description": "点击元素；uid 来自 take_snapshot，或用 selector / 思源语义定位（blockId、dataType、dataSubtype）直接定位（与 uid 互斥，要求唯一命中），dblClick=true 双击。\n\nincludeSnapshot=true 时在动作后返回新快照。pageId 省略时使用当前选中页。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pageId": {
+          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "uid": {
+          "description": "take_snapshot 返回的元素 uid（推荐）",
+          "type": "string",
+          "minLength": 1
+        },
+        "selector": {
+          "description": "CSS 选择器；与 uid/语义定位互斥，要求唯一命中",
+          "type": "string",
+          "minLength": 1
+        },
+        "blockId": {
+          "description": "思源块 ID（匹配 data-node-id）；与 uid/selector 互斥，可与 dataType/dataSubtype 组合",
+          "type": "string",
+          "minLength": 1
+        },
+        "dataType": {
+          "description": "思源 data-type（如 NodeParagraph / NodeHeading / NodeListItem）；命中需唯一",
+          "type": "string",
+          "minLength": 1
+        },
+        "dataSubtype": {
+          "description": "思源 data-subtype（如 h2）；通常配合 dataType 或 blockId 缩小范围",
+          "type": "string",
+          "minLength": 1
+        },
+        "dblClick": {
+          "description": "是否双击，默认 false",
+          "type": "boolean"
+        },
+        "button": {
+          "description": "鼠标按键，默认 left",
+          "type": "string",
+          "enum": [
+            "left",
+            "right",
+            "middle"
+          ]
+        },
+        "timeout": {
+          "description": "动作超时 ms",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "includeSnapshot": {
+          "description": "动作后是否附带 take_snapshot 文本",
+          "type": "boolean"
+        },
+        "dialogPolicy": {
+          "description": "动作期间出现原生 JS dialog（alert/confirm/prompt/beforeunload）时的策略：dismiss 取消（默认），accept 接受",
+          "type": "string",
+          "enum": [
+            "dismiss",
+            "accept"
+          ]
+        },
+        "promptText": {
+          "description": "dialogPolicy=accept 且出现 prompt 时输入的文本，默认空字符串",
+          "type": "string"
+        }
+      },
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "hover",
+    "title": "Hover",
+    "description": "悬停到元素上；uid 来自 take_snapshot，或传唯一命中的 selector / 思源语义定位。\n\nincludeSnapshot=true 返回动作后的新快照。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pageId": {
+          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "uid": {
+          "description": "take_snapshot 返回的元素 uid（推荐）",
+          "type": "string",
+          "minLength": 1
+        },
+        "selector": {
+          "description": "CSS 选择器；与 uid/语义定位互斥，要求唯一命中",
+          "type": "string",
+          "minLength": 1
+        },
+        "blockId": {
+          "description": "思源块 ID（匹配 data-node-id）；与 uid/selector 互斥，可与 dataType/dataSubtype 组合",
+          "type": "string",
+          "minLength": 1
+        },
+        "dataType": {
+          "description": "思源 data-type（如 NodeParagraph / NodeHeading / NodeListItem）；命中需唯一",
+          "type": "string",
+          "minLength": 1
+        },
+        "dataSubtype": {
+          "description": "思源 data-subtype（如 h2）；通常配合 dataType 或 blockId 缩小范围",
+          "type": "string",
+          "minLength": 1
+        },
+        "timeout": {
+          "description": "动作超时 ms",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "includeSnapshot": {
+          "description": "动作后是否附带 take_snapshot 文本",
+          "type": "boolean"
+        },
+        "dialogPolicy": {
+          "description": "动作期间出现原生 JS dialog（alert/confirm/prompt/beforeunload）时的策略：dismiss 取消（默认），accept 接受",
+          "type": "string",
+          "enum": [
+            "dismiss",
+            "accept"
+          ]
+        },
+        "promptText": {
+          "description": "dialogPolicy=accept 且出现 prompt 时输入的文本，默认空字符串",
+          "type": "string"
+        }
+      },
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "fill",
+    "title": "Fill",
+    "description": "填充输入框、textarea、contenteditable 或选择 select 选项；value 为空字符串可清空。\n\nuid 来自 take_snapshot，或传唯一命中的 selector / 思源语义定位（blockId、dataType、dataSubtype）。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pageId": {
+          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "uid": {
+          "description": "take_snapshot 返回的元素 uid（推荐）",
+          "type": "string",
+          "minLength": 1
+        },
+        "selector": {
+          "description": "CSS 选择器；与 uid/语义定位互斥，要求唯一命中",
+          "type": "string",
+          "minLength": 1
+        },
+        "blockId": {
+          "description": "思源块 ID（匹配 data-node-id）；与 uid/selector 互斥，可与 dataType/dataSubtype 组合",
+          "type": "string",
+          "minLength": 1
+        },
+        "dataType": {
+          "description": "思源 data-type（如 NodeParagraph / NodeHeading / NodeListItem）；命中需唯一",
+          "type": "string",
+          "minLength": 1
+        },
+        "dataSubtype": {
+          "description": "思源 data-subtype（如 h2）；通常配合 dataType 或 blockId 缩小范围",
+          "type": "string",
+          "minLength": 1
+        },
+        "value": {
+          "type": "string",
+          "description": "输入值；select 传选项 value 或 label"
+        },
+        "timeout": {
+          "description": "动作超时 ms",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "includeSnapshot": {
+          "description": "动作后是否附带 take_snapshot 文本",
+          "type": "boolean"
+        },
+        "dialogPolicy": {
+          "description": "动作期间出现原生 JS dialog（alert/confirm/prompt/beforeunload）时的策略：dismiss 取消（默认），accept 接受",
+          "type": "string",
+          "enum": [
+            "dismiss",
+            "accept"
+          ]
+        },
+        "promptText": {
+          "description": "dialogPolicy=accept 且出现 prompt 时输入的文本，默认空字符串",
+          "type": "string"
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "press_key",
+    "title": "Press key",
+    "description": "向页面发送按键，如 Enter、Escape、Control+A、ArrowDown。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pageId": {
+          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Playwright 按键名或组合键，如 Enter、Escape、Control+A、ArrowDown"
+        },
+        "dialogPolicy": {
+          "description": "动作期间出现原生 JS dialog（alert/confirm/prompt/beforeunload）时的策略：dismiss 取消（默认），accept 接受",
+          "type": "string",
+          "enum": [
+            "dismiss",
+            "accept"
+          ]
+        },
+        "promptText": {
+          "description": "dialogPolicy=accept 且出现 prompt 时输入的文本，默认空字符串",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "drag",
+    "title": "Drag",
+    "description": "把 from 元素拖拽到 to 元素；两端均支持 uid（来自 take_snapshot）、唯一 selector 或思源语义定位（blockId/dataType/dataSubtype）。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pageId": {
+          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "from": {
+          "type": "object",
+          "properties": {
+            "uid": {
+              "description": "take_snapshot 返回的元素 uid",
+              "type": "string",
+              "minLength": 1
+            },
+            "selector": {
+              "description": "CSS 选择器；与 uid/语义定位互斥",
+              "type": "string",
+              "minLength": 1
+            },
+            "blockId": {
+              "description": "思源块 ID（data-node-id）",
+              "type": "string",
+              "minLength": 1
+            },
+            "dataType": {
+              "description": "思源 data-type",
+              "type": "string",
+              "minLength": 1
+            },
+            "dataSubtype": {
+              "description": "思源 data-subtype",
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "起点元素"
+        },
+        "to": {
+          "type": "object",
+          "properties": {
+            "uid": {
+              "description": "take_snapshot 返回的元素 uid",
+              "type": "string",
+              "minLength": 1
+            },
+            "selector": {
+              "description": "CSS 选择器；与 uid/语义定位互斥",
+              "type": "string",
+              "minLength": 1
+            },
+            "blockId": {
+              "description": "思源块 ID（data-node-id）",
+              "type": "string",
+              "minLength": 1
+            },
+            "dataType": {
+              "description": "思源 data-type",
+              "type": "string",
+              "minLength": 1
+            },
+            "dataSubtype": {
+              "description": "思源 data-subtype",
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "终点元素"
+        },
+        "timeout": {
+          "description": "动作超时 ms",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "dialogPolicy": {
+          "description": "动作期间出现原生 JS dialog（alert/confirm/prompt/beforeunload）时的策略：dismiss 取消（默认），accept 接受",
+          "type": "string",
+          "enum": [
+            "dismiss",
+            "accept"
+          ]
+        },
+        "promptText": {
+          "description": "dialogPolicy=accept 且出现 prompt 时输入的文本，默认空字符串",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "get_css_styles",
+    "title": "Get CSS styles",
+    "description": "读取元素的 computed style、inline style、盒模型和可见性，常用于确认颜色、尺寸、间距、字体与主题令牌。\n\n目标支持 uid、selector 或思源语义定位（blockId、dataType、dataSubtype）。可用 computedProperties 追加属性，用 customProperties 读取 -- 开头的 CSS 变量（如 --b3-theme-background）。\n\n传 pseudo 时读取伪元素的 computed/customProperties/box/visible；伪元素未渲染时 box 为 null、visible 为 false。tag/id/className 与 inline 始终属于宿主元素。\n\n排查层叠/来源时传 includeMatchedRules 与 includeInherited，按页面规则分页返回规则文件、行号、声明是否生效（active）及变量解析后的 computed 值（resolved）；默认不包含冗长的 user-agent 规则。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pageId": {
+          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "uid": {
+          "description": "take_snapshot 返回的元素 uid（推荐）",
+          "type": "string",
+          "minLength": 1
+        },
+        "selector": {
+          "description": "CSS 选择器；与 uid/语义定位互斥，要求唯一命中",
+          "type": "string",
+          "minLength": 1
+        },
+        "blockId": {
+          "description": "思源块 ID（匹配 data-node-id）；与 uid/selector 互斥，可与 dataType/dataSubtype 组合",
+          "type": "string",
+          "minLength": 1
+        },
+        "dataType": {
+          "description": "思源 data-type（如 NodeParagraph / NodeHeading / NodeListItem）；命中需唯一",
+          "type": "string",
+          "minLength": 1
+        },
+        "dataSubtype": {
+          "description": "思源 data-subtype（如 h2）；通常配合 dataType 或 blockId 缩小范围",
+          "type": "string",
+          "minLength": 1
+        },
+        "computedProperties": {
+          "description": "额外要读的 computed style 属性名（kebab-case，如 border-top-width）",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "customProperties": {
+          "description": "要读取的 CSS 自定义属性名（-- 开头）",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "pseudo": {
+          "description": "读取 ::before / ::after 伪元素；computed、customProperties、box、visible 属于伪元素，tag/id/className/inline 属于宿主元素",
+          "type": "string",
+          "enum": [
+            "before",
+            "after"
+          ]
+        },
+        "includeMatchedRules": {
+          "description": "返回匹配的 CSS 规则及来源（selector/source/line/declarations，declarations 带 active 与 resolved）",
+          "type": "boolean"
+        },
+        "includeInherited": {
+          "description": "返回继承链上的规则（inheritedDepth 表示祖先层级）；传 pseudo 时从宿主元素开始",
+          "type": "boolean"
+        },
+        "includeUserAgentRules": {
+          "description": "匹配规则中包含浏览器默认 user-agent 规则，默认过滤掉",
+          "type": "boolean"
+        },
+        "pageSize": {
+          "description": "matchedRules / inheritedRules 每页条数，默认 10",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "pageIdx": {
+          "description": "规则页码，从 0 开始，默认 0",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "evaluate_script",
+    "title": "Evaluate script",
+    "description": "在页面里执行 JavaScript 并返回 JSON 可序列化结果；format=function 时 function 是函数表达式。\n\nargs 传 take_snapshot 的 uid 数组作为函数参数；format=script 时 function 是 async 脚本体，需显式 return。任意 JS 可改 DOM/发请求，谨慎使用。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pageId": {
+          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "function": {
+          "type": "string",
+          "minLength": 1,
+          "description": "函数表达式，如 (el) => el.textContent；或 format=script 时的脚本体"
+        },
+        "format": {
+          "description": "默认 function",
+          "type": "string",
+          "enum": [
+            "function",
+            "script"
+          ]
+        },
+        "args": {
+          "description": "函数参数对应的元素 uid 列表（仅 format=function）",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "waitForStableDom": {
+          "description": "执行前后是否等待字体/动画落定，默认 true",
+          "type": "boolean"
+        },
+        "dialogPolicy": {
+          "description": "动作期间出现原生 JS dialog（alert/confirm/prompt/beforeunload）时的策略：dismiss 取消（默认），accept 接受",
+          "type": "string",
+          "enum": [
+            "dismiss",
+            "accept"
+          ]
+        },
+        "promptText": {
+          "description": "dialogPolicy=accept 且出现 prompt 时输入的文本，默认空字符串",
+          "type": "string"
+        }
+      },
+      "required": [
+        "function"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "take_screenshot",
+    "title": "Take screenshot",
+    "description": "截图整页或指定元素；不传 filePath 时返回 image content，传 filePath 时写入文件并只返回路径/字节数。\n\n优先传绝对路径（相对路径基于 server cwd）；支持 png / jpeg。filePath 只能落在 cwd、系统临时目录或 --filesystem-root 下（--allow-unrestricted-paths 可放开）。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pageId": {
+          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "uid": {
+          "description": "take_snapshot 返回的元素 uid（推荐）",
+          "type": "string",
+          "minLength": 1
+        },
+        "selector": {
+          "description": "CSS 选择器；与 uid/语义定位互斥，要求唯一命中",
+          "type": "string",
+          "minLength": 1
+        },
+        "blockId": {
+          "description": "思源块 ID（匹配 data-node-id）；与 uid/selector 互斥，可与 dataType/dataSubtype 组合",
+          "type": "string",
+          "minLength": 1
+        },
+        "dataType": {
+          "description": "思源 data-type（如 NodeParagraph / NodeHeading / NodeListItem）；命中需唯一",
+          "type": "string",
+          "minLength": 1
+        },
+        "dataSubtype": {
+          "description": "思源 data-subtype（如 h2）；通常配合 dataType 或 blockId 缩小范围",
+          "type": "string",
+          "minLength": 1
+        },
+        "fullPage": {
+          "description": "是否整页截图；与 uid/selector/语义定位互斥",
+          "type": "boolean"
+        },
+        "format": {
+          "description": "默认 png",
+          "type": "string",
+          "enum": [
+            "png",
+            "jpeg"
+          ]
+        },
+        "quality": {
+          "description": "jpeg 质量 0–100",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "filePath": {
+          "description": "保存路径；优先传绝对路径（相对路径基于 server cwd）。只能写入 cwd、系统临时目录或 --filesystem-root",
+          "type": "string",
+          "minLength": 1
+        },
+        "omitBackground": {
+          "description": "是否透明背景，默认 false",
+          "type": "boolean"
+        }
+      },
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "emulate",
+    "title": "Emulate",
+    "description": "调整当前页面的视口与外观：viewport（宽x高）、思源 theme（light/dark）、density（default/compact）、colorScheme 与 reducedMotion。\n\n每次调用是整组替换：没传的字段会被清除并回退到首次 override 前的状态（一次传全）。theme/density 会记为该页的显式 override（navigate_page 后回放）；返回的 appearance 是现读的 observed 状态。electron launch 模式调整桌面窗口内容尺寸（受最小尺寸限制，以返回的 appearance.viewport 为准）；attach 模式与 browser 模式用 CDP 模拟视口。切换前端 desktop/mobile 请用 new_page(target:\"browser\", frontend:...)。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pageId": {
+          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "viewport": {
+          "description": "视口 宽x高，如 390x844",
+          "type": "string"
+        },
+        "theme": {
+          "description": "思源主题明暗",
+          "type": "string",
+          "enum": [
+            "light",
+            "dark"
+          ]
+        },
+        "density": {
+          "description": "思源 UI 密度",
+          "type": "string",
+          "enum": [
+            "default",
+            "compact"
+          ]
+        },
+        "colorScheme": {
+          "description": "prefers-color-scheme",
+          "type": "string",
+          "enum": [
+            "light",
+            "dark",
+            "no-preference"
+          ]
+        },
+        "reducedMotion": {
+          "description": "prefers-reduced-motion",
+          "type": "string",
+          "enum": [
+            "reduce",
+            "no-preference"
+          ]
+        }
+      },
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "resize_page",
+    "title": "Resize page",
+    "description": "把页面视口调整为指定宽高（CSS 像素），不改变 DPR、触摸和 UA。\n\nelectron launch 模式改桌面窗口内容尺寸（返回实际尺寸），attach/browser 模式用 CDP 模拟。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pageId": {
+          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "width": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "description": "宽度 px"
+        },
+        "height": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "description": "高度 px"
+        }
+      },
+      "required": [
+        "width",
+        "height"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "list_console_messages",
+    "title": "List console messages",
+    "description": "列出当前页面自上次导航以来的 console 与 pageerror 消息，可按类型过滤并分页。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pageId": {
+          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "types": {
+          "description": "只返回这些类型；不传返回全部",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "log",
+              "debug",
+              "info",
+              "error",
+              "warning"
+            ]
+          }
+        },
+        "pageSize": {
+          "description": "每页条数，默认 20",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "pageIdx": {
+          "description": "页码，从 0 开始，默认 0",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "get_console_message",
+    "title": "Get console message",
+    "description": "读取单条控制台消息的完整详情：完整文本、源码位置、参数摘要与堆栈。\n\n先用 list_console_messages 获取稳定 id；消息在主 frame 导航后会清空，id 不会重置。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pageId": {
+          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "id": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "description": "list_console_messages 返回的消息 id"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "list_network_requests",
+    "title": "List network requests",
+    "description": "列出当前页面最近捕获的网络请求摘要，可按资源类型、HTTP 方法、失败状态与 URL 过滤并分页。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pageId": {
+          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "resourceTypes": {
+          "description": "按资源类型过滤，如 document / stylesheet / script / xhr / fetch",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "methods": {
+          "description": "按 HTTP 方法过滤，如 GET / POST",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "onlyFailed": {
+          "description": "只返回失败请求（网络错误或 HTTP 4xx/5xx）",
+          "type": "boolean"
+        },
+        "urlContains": {
+          "description": "URL 包含该文本（不区分大小写）",
+          "type": "string",
+          "minLength": 1
+        },
+        "pageSize": {
+          "description": "每页条数，默认 20",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "pageIdx": {
+          "description": "页码，从 0 开始，默认 0",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "get_network_request",
+    "title": "Get network request",
+    "description": "读取单条网络请求的完整详情：请求/响应头、POST 数据与响应体。\n\n响应体较大会保存到 os.tmpdir()/siyuan-devtools-artifacts 并返回预览与 filePath，避免大响应塞满上下文。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pageId": {
+          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "id": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "description": "list_network_requests 返回的请求 id"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "list_dialogs",
+    "title": "List dialogs",
+    "description": "列出页面生命周期内出现过的原生 JS dialog（alert/confirm/prompt/beforeunload），包含稳定 id、类型、消息、默认输入、处理结果与时间戳。\n\n动作期间可通过 dialogPolicy/promptText 控制接受或取消；动作之外的延迟弹窗按默认策略取消并记录在这里。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pageId": {
+          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "pageIdx": {
+          "description": "分页索引，从 0 开始，默认 0",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "pageSize": {
+          "description": "每页条数，默认 20",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "get_performance_metrics",
+    "title": "Get performance metrics",
+    "description": "读取当前文档的轻量性能摘要：Navigation/Paint/LCP 时间、资源请求数量与传输体积（含最慢 5 条）、JS 堆内存，以及 CDP 累计任务/脚本/布局耗时与节点数。\n\n不启动 trace 录制、不重载页面；指标反映当前文档从导航开始累计。需要干净的加载指标时先用 navigate_page reload 再读取。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pageId": {
+          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  }
+]

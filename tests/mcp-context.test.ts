@@ -87,6 +87,7 @@ function fakeBrowserManager(pages: Page[] = []) {
     mode: 'launch',
     app,
     executablePath: 'fake-electron',
+    endpoint: 'http://127.0.0.1:51501',
   };
   const manager = {
     resolveBrowserUrl: vi.fn(async () => DESKTOP_URL),

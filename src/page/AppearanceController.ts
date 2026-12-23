@@ -123,16 +123,20 @@ export class AppearanceController {
   /** 首次 override 前记录页面现状（viewport / theme / density），整组替换清除时回退到它。 */
   async ensureBaseline(): Promise<void> {
     if (this.#baseline) return;
+    let viewport: Viewport = { ...this.#initialViewport };
     let theme: ThemeMode | null = null;
     let density: Density | null = null;
     try {
       const appearance = await this.#page.evaluate(readAppearance);
+      const width = Math.round(appearance.viewport?.width ?? 0);
+      const height = Math.round(appearance.viewport?.height ?? 0);
+      if (width > 0 && height > 0) viewport = { width, height };
       theme = parseAppearanceTheme(appearance.themeMode);
       density = parseAppearanceDensity(appearance.uiDensity);
     } catch {
-      // 读不到现状时留空，回退时使用默认值。
+      // 读不到现状时退回构造时的目标视口与默认外观。
     }
-    this.#baseline = { viewport: { ...this.#initialViewport }, theme, density };
+    this.#baseline = { viewport, theme, density };
   }
 
   async applyInitial(theme: ThemeMode | null, density: Density | null): Promise<void> {

@@ -25,7 +25,7 @@ describe('ServerConfig', () => {
     expect(config.url).toBeNull();
     expect(config.viewport).toBeNull();
     expect(config.workspace).toBeNull();
-    expect(config.electronEndpoint).toEqual({ url: 'http://127.0.0.1:9222', explicit: false });
+    expect(config.electronEndpoint).toEqual({ url: null, explicit: false });
     expect(config.electronExecutablePath).toBeNull();
     expect(config.browserChannel).toBe('chrome');
     expect(config.allowInsecure).toBe(false);

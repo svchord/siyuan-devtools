@@ -14,7 +14,9 @@ import {
   buildElectronLaunchArgs,
   findFreePort,
   findRunningSiyuanProcess,
+  readDevToolsActivePort,
   resolveElectronExecutable,
+  verifyDevToolsActivePort,
 } from './config/electron.ts';
 import { ServerConfig } from './config/ServerConfig.ts';
 import { frontendUrl, frontendUrlFromAppUrl, isSiyuanAppUrl, type Frontend } from './config/url.ts';
@@ -26,6 +28,7 @@ export type ElectronConnection =
       mode: 'launch';
       app: ElectronApplication;
       executablePath: string;
+      endpoint: string;
     }
   | {
       mode: 'attach';
@@ -46,6 +49,8 @@ export interface BrowserManagerDependencies {
   findRunningSiyuanProcess?: typeof findRunningSiyuanProcess;
   resolveElectronExecutable?: typeof resolveElectronExecutable;
   buildElectronLaunchArgs?: typeof buildElectronLaunchArgs;
+  readDevToolsActivePort?: typeof readDevToolsActivePort;
+  verifyDevToolsActivePort?: typeof verifyDevToolsActivePort;
 }
 
 function delay(ms: number, signal?: AbortSignal): Promise<void> {
@@ -143,6 +148,8 @@ export class BrowserManager {
       findRunningSiyuanProcess: dependencies.findRunningSiyuanProcess ?? findRunningSiyuanProcess,
       resolveElectronExecutable: dependencies.resolveElectronExecutable ?? resolveElectronExecutable,
       buildElectronLaunchArgs: dependencies.buildElectronLaunchArgs ?? buildElectronLaunchArgs,
+      readDevToolsActivePort: dependencies.readDevToolsActivePort ?? readDevToolsActivePort,
+      verifyDevToolsActivePort: dependencies.verifyDevToolsActivePort ?? verifyDevToolsActivePort,
     };
   }
 
@@ -351,11 +358,17 @@ export class BrowserManager {
     });
     const port = await this.dependencies.findFreePort().catch(() => 0);
     this.assertOpen();
-    // 未显式指定工作空间时不传 --workspace，让思源复用其上次使用的工作空间与配置。
-    const args = this.dependencies.buildElectronLaunchArgs({
-      ...(workspace === undefined ? {} : { workspace }),
-      ...(port ? { port } : {}),
-    });
+    // 用 --remote-debugging-port=0 让系统分配空闲端口，避免固定端口被占用导致启动失败；
+    // 启动后必须从 DevToolsActivePort 读取实际端口（跨 MCP 会话/重启后也靠它重新 attach）。
+    // Playwright 自身也会注入 --remote-debugging-port=0，这里显式追加确保该约定不依赖 Playwright 实现细节。
+    // 未显式指定工作空间时不传 --workspace，让思源复用其默认/上次工作空间与配置。
+    const args = [
+      ...this.dependencies.buildElectronLaunchArgs({
+        ...(workspace === undefined ? {} : { workspace }),
+        ...(port ? { port } : {}),
+      }),
+      '--remote-debugging-port=0',
+    ];
     this.log(`Launching SiYuan desktop: ${executablePath} ${args.join(' ')}`);
     let app: ElectronApplication;
     try {
@@ -377,7 +390,7 @@ export class BrowserManager {
       if (/single instance/i.test(detail)) {
         this.log('Electron launch blocked by single-instance lock');
         throw new EnvironmentError(
-          '已有 SiYuan 桌面客户端占用单实例锁，无法再启动第二个实例。请用 SiYuan --remote-debugging-port=9222 重启现有客户端，或关闭它后重试，或改用 target:"browser"。',
+          '已有 SiYuan 桌面客户端占用单实例锁，无法再启动第二个实例。请关闭现有客户端后重试（由 MCP 启动时会自动读取 DevToolsActivePort），或改用 target:"browser"。',
           'ELECTRON_ATTACH_REQUIRED'
         );
       }
@@ -388,9 +401,14 @@ export class BrowserManager {
       await app.close().catch(() => undefined);
       throw closedError();
     }
-    const conn: ElectronConnection = { mode: 'launch', app, executablePath };
+    const conn: ElectronConnection = { mode: 'launch', app, executablePath, endpoint: '' };
     this.registerElectronConnection(conn);
     try {
+      const endpoint = await this.waitForLaunchedDevToolsPort(timeout);
+      if (!this.isElectronConnectionAlive(conn)) {
+        throw new EnvironmentError('SiYuan 桌面客户端在读取 DevToolsActivePort 前已退出', 'ELECTRON_LAUNCH_FAILED');
+      }
+      conn.endpoint = endpoint;
       const pages = await this.waitForAppPages(conn, timeout);
       if (pages.length > 0) return conn;
       if (!this.closed) {
@@ -406,6 +424,25 @@ export class BrowserManager {
     }
   }
 
+  /** 启动后必须从 DevToolsActivePort 解析并验证实际 CDP 端口；读不到或端点无效视为启动失败。 */
+  private async waitForLaunchedDevToolsPort(timeout: number): Promise<string> {
+    const deadline = Date.now() + Math.max(timeout, 500);
+    for (;;) {
+      this.assertOpen();
+      const info = this.dependencies.readDevToolsActivePort();
+      if (info && (await this.dependencies.verifyDevToolsActivePort(info))) {
+        this.log(`Electron DevToolsActivePort resolved: ${info.url}`);
+        return info.url;
+      }
+      if (Date.now() >= deadline) break;
+      await delay(100, this.closeController.signal);
+    }
+    throw new EnvironmentError(
+      'SiYuan 桌面客户端已启动，但未从 DevToolsActivePort 读取到可用的远程调试端口；请确认 Electron 默认 userData 目录（SiYuan-Electron）可读写，且客户端以 --remote-debugging-port=0 启动',
+      'ELECTRON_DEBUG_PORT_UNAVAILABLE'
+    );
+  }
+
   async ensureElectron(workspace: string | undefined, timeout: number): Promise<ElectronConnection> {
     this.assertOpen();
     if (this.electron) {
@@ -417,12 +454,15 @@ export class BrowserManager {
     pending = (async () => {
       try {
         const endpoint = this.config.electronEndpoint;
-        const attached = await this.attachElectron(endpoint, timeout);
-        if (this.closed) {
-          if (attached) await this.closeElectronConnection(attached);
-          throw closedError();
-        }
-        if (attached) {
+        const tryAttach = async (
+          candidate: { url: string; explicit: boolean }
+        ): Promise<ElectronConnection | null> => {
+          const attached = await this.attachElectron(candidate, timeout);
+          if (!attached) return null;
+          if (this.closed) {
+            await this.closeElectronConnection(attached);
+            throw closedError();
+          }
           if (!this.isElectronConnectionAlive(attached)) {
             await this.closeElectronConnection(attached);
             throw new EnvironmentError(
@@ -430,12 +470,31 @@ export class BrowserManager {
               'ELECTRON_ATTACH_FAILED'
             );
           }
+          return attached;
+        };
+
+        let attached: ElectronConnection | null = null;
+        if (endpoint.url) {
+          attached = await tryAttach({ url: endpoint.url, explicit: endpoint.explicit });
+        } else {
+          // 默认流程：必须从 DevToolsActivePort 读取实际调试端口（适配 --remote-debugging-port=0）。
+          const portInfo = this.dependencies.readDevToolsActivePort();
+          if (portInfo) {
+            if (await this.dependencies.verifyDevToolsActivePort(portInfo)) {
+              this.log(`Attaching Electron via DevToolsActivePort: ${portInfo.url}`);
+              attached = await tryAttach({ url: portInfo.url, explicit: false });
+            } else {
+              this.log(`Ignoring stale DevToolsActivePort: ${portInfo.url}`);
+            }
+          }
+        }
+        if (attached) {
           this.electron = attached;
           return attached;
         }
         if (this.dependencies.findRunningSiyuanProcess()) {
           throw new EnvironmentError(
-            '检测到 SiYuan 桌面客户端正在运行，但它没有开启远程调试端口。请用 SiYuan --remote-debugging-port=9222 重启客户端，或关闭它后让 MCP 启动桌面客户端，或改用 target:"browser"。',
+            '检测到 SiYuan 桌面客户端正在运行，但未从 DevToolsActivePort 读取到可连接的调试端口。请关闭客户端后让 MCP 启动（会以 --remote-debugging-port=0 启动并读取 DevToolsActivePort），或显式配置 --electron-cdp-url / --electron-port，或改用 target:"browser"。',
             'ELECTRON_ATTACH_REQUIRED'
           );
         }

@@ -1,6 +1,7 @@
 /** requested（override）与 observed（页面现状）分离：不缓存观察值，导航只回放显式 override。 */
 import { describe, expect, it } from 'vitest';
 import type { BrowserContext, Page } from 'playwright-core';
+import { AppearanceController } from '../src/page/AppearanceController.ts';
 import { McpPage } from '../src/McpPage.ts';
 
 interface SetupBehavior {
@@ -155,5 +156,41 @@ describe('emulate 整组替换', () => {
       code: 'INVALID_ARGUMENT',
     });
     expect(applied).toEqual([]);
+  });
+
+  it('baseline 记录首次 override 前的真实视口，清空 override 时恢复真实视口', async () => {
+    let actualViewport = { width: 1536, height: 816 };
+    const appliedViewports: Array<{ width: number; height: number }> = [];
+    const controller = new AppearanceController({
+      page: {
+        evaluate: async (fn: { name?: string }) =>
+          fn?.name === 'readAppearance'
+            ? {
+                frontend: 'app',
+                themeMode: 'light',
+                uiDensity: null,
+                url: 'http://127.0.0.1:6806/stage/build/app/',
+                title: 'SiYuan',
+                viewport: { ...actualViewport, dpr: 2 },
+              }
+            : undefined,
+      } as unknown as Page,
+      frontend: 'app',
+      initialViewport: { width: 1600, height: 1000 },
+      initialTheme: null,
+      initialDensity: null,
+      applyViewport: async (viewport) => {
+        appliedViewports.push(viewport);
+        actualViewport = { ...viewport };
+        return actualViewport;
+      },
+      settle: async () => undefined,
+    });
+
+    await controller.emulate({ viewport: '390x844' });
+    expect(appliedViewports.at(-1)).toEqual({ width: 390, height: 844 });
+
+    await controller.emulate({});
+    expect(appliedViewports.at(-1)).toEqual({ width: 1536, height: 816 });
   });
 });

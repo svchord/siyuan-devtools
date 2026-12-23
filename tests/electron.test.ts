@@ -1,16 +1,20 @@
 /** 桌面客户端发现与连接配置（纯逻辑，不启动 Electron）。 */
+import { createServer } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, posix, win32 } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   buildElectronLaunchArgs,
+  devToolsActivePortPaths,
   electronExecutableCandidates,
   findFreePort,
   findLastSiyuanWorkspace,
   findRunningSiyuanProcess,
+  readDevToolsActivePort,
   resolveElectronEndpoint,
   resolveElectronExecutable,
+  verifyDevToolsActivePort,
 } from '../src/config/electron.ts';
 
 function errorCode(fn: () => unknown): string | undefined {
@@ -23,8 +27,8 @@ function errorCode(fn: () => unknown): string | undefined {
 }
 
 describe('resolveElectronEndpoint', () => {
-  it('未配置时探测默认 127.0.0.1:9222，且非显式', () => {
-    expect(resolveElectronEndpoint({})).toEqual({ url: 'http://127.0.0.1:9222', explicit: false });
+  it('未配置时走 DevToolsActivePort 自动发现，不预设固定端口', () => {
+    expect(resolveElectronEndpoint({})).toEqual({ url: null, explicit: false });
   });
 
   it('配置端口时变成显式地址', () => {
@@ -123,7 +127,27 @@ describe('findLastSiyuanWorkspace', () => {
       const configDir = join(home, '.config', 'siyuan');
       mkdirSync(configDir, { recursive: true });
       writeFileSync(join(configDir, 'workspace.json'), JSON.stringify([first, missing]));
-      expect(findLastSiyuanWorkspace({ home, env: {} })).toBe(first);
+      expect(findLastSiyuanWorkspace({ home, env: {}, tempRoot: join(home, 'temp-root') })).toBe(first);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('跳过临时目录下的测试工作空间，默认选择真实默认工作空间', () => {
+    const home = mkdtempSync(join(tmpdir(), 'syd-home-'));
+    try {
+      const defaultWorkspace = join(home, 'default');
+      const tempRoot = join(home, 'temp-root');
+      const tempWorkspace = join(tempRoot, 'test-workspace');
+      mkdirSync(defaultWorkspace);
+      mkdirSync(tempWorkspace, { recursive: true });
+      const configDir = join(home, '.config', 'siyuan');
+      mkdirSync(configDir, { recursive: true });
+      writeFileSync(
+        join(configDir, 'workspace.json'),
+        JSON.stringify([defaultWorkspace, tempWorkspace])
+      );
+      expect(findLastSiyuanWorkspace({ home, env: {}, tempRoot })).toBe(defaultWorkspace);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
@@ -132,11 +156,11 @@ describe('findLastSiyuanWorkspace', () => {
   it('没有 workspace.json 或文件损坏时返回 undefined', () => {
     const home = mkdtempSync(join(tmpdir(), 'syd-home-'));
     try {
-      expect(findLastSiyuanWorkspace({ home, env: {} })).toBeUndefined();
+      expect(findLastSiyuanWorkspace({ home, env: {}, tempRoot: join(home, 'temp-root') })).toBeUndefined();
       const configDir = join(home, '.config', 'siyuan');
       mkdirSync(configDir, { recursive: true });
       writeFileSync(join(configDir, 'workspace.json'), '{bad json');
-      expect(findLastSiyuanWorkspace({ home, env: {} })).toBeUndefined();
+      expect(findLastSiyuanWorkspace({ home, env: {}, tempRoot: join(home, 'temp-root') })).toBeUndefined();
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
@@ -162,10 +186,24 @@ describe('buildElectronLaunchArgs', () => {
       const configDir = join(home, '.config', 'siyuan');
       mkdirSync(configDir, { recursive: true });
       writeFileSync(join(configDir, 'workspace.json'), JSON.stringify([existing, missing]));
-      expect(buildElectronLaunchArgs({ env: {}, home, port: 9222 })).toEqual([
-        `--workspace=${existing}`,
-        '--port=9222',
-      ]);
+      expect(
+        buildElectronLaunchArgs({ env: {}, home, port: 9222, tempRoot: join(home, 'temp-root') })
+      ).toEqual([`--workspace=${existing}`, '--port=9222']);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('未指定 workspace 且 workspace.json 只有临时工作空间时省略 --workspace', () => {
+    const home = mkdtempSync(join(tmpdir(), 'syd-home-'));
+    try {
+      const tempRoot = join(home, 'temp-root');
+      const tempWorkspace = join(tempRoot, 'test-workspace');
+      mkdirSync(tempWorkspace, { recursive: true });
+      const configDir = join(home, '.config', 'siyuan');
+      mkdirSync(configDir, { recursive: true });
+      writeFileSync(join(configDir, 'workspace.json'), JSON.stringify([tempWorkspace]));
+      expect(buildElectronLaunchArgs({ env: {}, home, tempRoot })).toEqual([]);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
@@ -220,5 +258,95 @@ describe('foundation helpers', () => {
 
   it('findRunningSiyuanProcess 返回布尔值', () => {
     expect(typeof findRunningSiyuanProcess()).toBe('boolean');
+  });
+});
+
+describe('DevToolsActivePort 发现', () => {
+  it('从 Windows APPDATA/SiYuan-Electron 读取随机调试端口与浏览器路径', () => {
+    const base = mkdtempSync(join(tmpdir(), 'syd-devtools-port-'));
+    try {
+      const dir = join(base, 'SiYuan-Electron');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'DevToolsActivePort'), '51501\n/devtools/browser/abc\n');
+      const info = readDevToolsActivePort({ platform: 'win32', env: { APPDATA: base }, home: base });
+      expect(info).toEqual({
+        port: 51501,
+        browserPath: '/devtools/browser/abc',
+        url: 'http://127.0.0.1:51501',
+      });
+      expect(
+        readDevToolsActivePort({
+          platform: 'win32',
+          env: { APPDATA: join(base, 'missing') },
+          home: base,
+        })
+      ).toBeNull();
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('按 macOS 与 Linux 的 userData 约定生成候选路径', () => {
+    expect(devToolsActivePortPaths({ platform: 'darwin', home: '/Users/a', env: {} })).toEqual([
+      '/Users/a/Library/Application Support/SiYuan-Electron/DevToolsActivePort',
+    ]);
+    expect(devToolsActivePortPaths({ platform: 'linux', home: '/home/a', env: {} })).toEqual([
+      '/home/a/.config/SiYuan-Electron/DevToolsActivePort',
+    ]);
+    expect(
+      devToolsActivePortPaths({ platform: 'linux', home: '/home/a', env: { XDG_CONFIG_HOME: '/cfg' } })
+    ).toEqual(['/cfg/SiYuan-Electron/DevToolsActivePort']);
+  });
+
+  it('文件内容不是合法端口或缺少浏览器路径时返回 null', () => {
+    const base = mkdtempSync(join(tmpdir(), 'syd-devtools-badport-'));
+    try {
+      const dir = join(base, 'SiYuan-Electron');
+      mkdirSync(dir, { recursive: true });
+      const file = join(dir, 'DevToolsActivePort');
+      writeFileSync(file, 'not-a-port\n/devtools/browser/abc\n');
+      expect(readDevToolsActivePort({ platform: 'win32', env: { APPDATA: base }, home: base })).toBeNull();
+      writeFileSync(file, '51501\n');
+      expect(readDevToolsActivePort({ platform: 'win32', env: { APPDATA: base }, home: base })).toBeNull();
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('verifyDevToolsActivePort 通过 /json/version 校验端口与浏览器路径', async () => {
+    const server = createServer((_request, response) => {
+      const address = server.address();
+      const port = typeof address === 'object' && address ? address.port : 0;
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({ webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/live` }));
+    });
+    await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+    const address = server.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+    try {
+      expect(
+        await verifyDevToolsActivePort({
+          port,
+          browserPath: '/devtools/browser/live',
+          url: `http://127.0.0.1:${port}`,
+        })
+      ).toBe(true);
+      expect(
+        await verifyDevToolsActivePort({
+          port,
+          browserPath: '/devtools/browser/stale',
+          url: `http://127.0.0.1:${port}`,
+        })
+      ).toBe(false);
+      expect(
+        await verifyDevToolsActivePort({
+          port,
+          browserPath: '',
+          url: `http://127.0.0.1:${port}`,
+        })
+      ).toBe(false);
+    } finally {
+      await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+    }
   });
 });

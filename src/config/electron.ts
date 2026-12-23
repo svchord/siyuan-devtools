@@ -2,12 +2,13 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { homedir } from 'node:os';
-import { isAbsolute, posix, resolve, win32 } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { isAbsolute, posix, relative, resolve, sep, win32 } from 'node:path';
 import { EnvironmentError } from '../utils/errors.ts';
 
 export interface ElectronEndpoint {
-  url: string;
+  /** 显式 CDP 地址；null 表示默认流程：从 Electron 的 DevToolsActivePort 读取端口。 */
+  url: string | null;
   explicit: boolean;
 }
 
@@ -43,7 +44,7 @@ export interface ElectronEndpointInput {
   port?: string | number | undefined;
 }
 
-/** 解析桌面端 CDP 端点：显式 CDP URL 优先，其次端口，最后默认探测 127.0.0.1:9222。 */
+/** 解析桌面端 CDP 端点：显式 CDP URL 优先，其次端口；未配置时走 DevToolsActivePort 自动发现。 */
 export function resolveElectronEndpoint(input: ElectronEndpointInput = {}): ElectronEndpoint {
   const explicitUrl = input.cdpUrl?.trim();
   if (explicitUrl) return { url: validateElectronEndpoint(explicitUrl), explicit: true };
@@ -58,7 +59,84 @@ export function resolveElectronEndpoint(input: ElectronEndpointInput = {}): Elec
     }
     return { url: `http://127.0.0.1:${port}`, explicit: true };
   }
-  return { url: 'http://127.0.0.1:9222', explicit: false };
+  return { url: null, explicit: false };
+}
+
+export interface DevToolsActivePortOptions {
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  home?: string;
+}
+
+export interface DevToolsActivePortInfo {
+  port: number;
+  browserPath: string;
+  url: string;
+}
+
+/** Electron 默认 userData 目录下的 DevToolsActivePort 文件候选（SiYuan 桌面端的 app name 为 SiYuan-Electron）。 */
+export function devToolsActivePortPaths(options: DevToolsActivePortOptions = {}): string[] {
+  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const home = options.home ?? homedir();
+  if (platform === 'win32') {
+    const appData = env.APPDATA?.trim() || win32.join(home, 'AppData', 'Roaming');
+    return [win32.join(appData, 'SiYuan-Electron', 'DevToolsActivePort')];
+  }
+  if (platform === 'darwin') {
+    return [posix.join(home, 'Library', 'Application Support', 'SiYuan-Electron', 'DevToolsActivePort')];
+  }
+  const configHome = env.XDG_CONFIG_HOME?.trim() || posix.join(home, '.config');
+  return [posix.join(configHome, 'SiYuan-Electron', 'DevToolsActivePort')];
+}
+
+/**
+ * 读取 DevToolsActivePort：第一行是远程调试端口，第二行是浏览器 WebSocket 路径。
+ * Electron 以 `--remote-debugging-port=0` 启动时会把系统分配的实际端口写入该文件。
+ */
+export function readDevToolsActivePort(
+  options: DevToolsActivePortOptions = {}
+): DevToolsActivePortInfo | null {
+  for (const file of devToolsActivePortPaths(options)) {
+    try {
+      const lines = readFileSync(file, 'utf8').split(/\r?\n/);
+      const port = Number(lines[0]?.replace(/^\uFEFF/, '').trim() ?? '');
+      const browserPath = lines[1]?.trim() ?? '';
+      if (!Number.isInteger(port) || port < 1 || port > 65535 || !browserPath) continue;
+      return {
+        port,
+        browserPath,
+        url: `http://127.0.0.1:${port}`,
+      };
+    } catch {
+      // 文件缺失或不可读时继续尝试下一个候选
+    }
+  }
+  return null;
+}
+
+/** 校验 DevToolsActivePort 对应的 CDP 端点仍存活且确实是同一个浏览器实例（避免读到上次运行留下的旧文件）。 */
+export async function verifyDevToolsActivePort(
+  info: DevToolsActivePortInfo,
+  timeoutMs = 1_500
+): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(`${info.url}/json/version`, { signal: controller.signal });
+    if (!response.ok) return false;
+    const body = (await response.json()) as { webSocketDebuggerUrl?: unknown };
+    if (typeof body.webSocketDebuggerUrl !== 'string' || !info.browserPath) return false;
+    const parsed = new URL(body.webSocketDebuggerUrl);
+    if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') return false;
+    if (!isLoopbackHost(parsed.hostname)) return false;
+    if (Number(parsed.port) !== info.port) return false;
+    return parsed.pathname === info.browserPath;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** 按优先级排列的桌面端可执行文件候选路径。 */
@@ -124,17 +202,24 @@ export function resolveElectronExecutable(options: ResolveExecutableOptions = {}
 export interface DefaultWorkspaceOptions {
   env?: NodeJS.ProcessEnv;
   home?: string;
+  tempRoot?: string;
+}
+
+function isWithinDirectory(candidate: string, root: string): boolean {
+  const rel = relative(resolve(root), candidate);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
 /**
- * 读取 SiYuan 在 `~/.config/siyuan/workspace.json` 中记录的最后存在的工作空间。
- * 已删除或不可访问的条目会被跳过。
+ * 读取 SiYuan 在 `~/.config/siyuan/workspace.json` 中记录的最后存在的默认工作空间。
+ * 已删除/不可访问的条目以及系统临时目录下的测试工作空间会被跳过。
  */
 export function findLastSiyuanWorkspace(options: DefaultWorkspaceOptions = {}): string | undefined {
   const env = options.env ?? process.env;
   const home = options.home?.trim() || env.USERPROFILE?.trim() || env.HOME?.trim() || homedir();
   if (!home) return undefined;
   const workspaceFile = resolve(home, '.config', 'siyuan', 'workspace.json');
+  const tempRoot = options.tempRoot?.trim() || tmpdir();
   let values: unknown;
   try {
     values = JSON.parse(readFileSync(workspaceFile, 'utf8'));
@@ -145,8 +230,10 @@ export function findLastSiyuanWorkspace(options: DefaultWorkspaceOptions = {}): 
   for (let index = values.length - 1; index >= 0; index -= 1) {
     const value: unknown = values[index];
     if (typeof value !== 'string' || !isAbsolute(value)) continue;
+    const candidate = resolve(value);
+    if (isWithinDirectory(candidate, tempRoot)) continue;
     try {
-      if (statSync(value).isDirectory()) return resolve(value);
+      if (statSync(candidate).isDirectory()) return candidate;
     } catch {
       // skip missing/inaccessible workspace entries
     }
@@ -160,6 +247,7 @@ export interface ElectronLaunchArgsOptions {
   cwd?: string;
   port?: number;
   home?: string;
+  tempRoot?: string;
 }
 
 /**
@@ -178,6 +266,7 @@ export function buildElectronLaunchArgs(options: ElectronLaunchArgsOptions = {})
     const lastWorkspace = findLastSiyuanWorkspace({
       env,
       ...(options.home === undefined ? {} : { home: options.home }),
+      ...(options.tempRoot === undefined ? {} : { tempRoot: options.tempRoot }),
     });
     if (lastWorkspace) args.push(`--workspace=${lastWorkspace}`);
   }

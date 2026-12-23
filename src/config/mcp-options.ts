@@ -43,7 +43,7 @@ export const mcpOptions: Record<string, Options> = {
   },
   workspace: {
     type: 'string',
-    describe: '自动拉起 SiYuan 桌面端时使用的工作空间目录（默认复用上次工作空间）',
+    describe: '自动拉起 SiYuan 桌面端时使用的工作空间目录（默认复用思源默认/上次工作空间）',
   },
   electronPath: {
     type: 'string',
@@ -51,7 +51,7 @@ export const mcpOptions: Record<string, Options> = {
   },
   electronPort: {
     type: 'number',
-    describe: '连接已有 SiYuan 桌面客户端的远程调试端口（默认探测 9222）',
+    describe: '连接已有 SiYuan 桌面客户端的远程调试端口（默认读取 DevToolsActivePort）',
   },
   electronCdpUrl: {
     type: 'string',

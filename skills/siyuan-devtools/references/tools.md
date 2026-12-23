@@ -13,7 +13,7 @@
 | 工具 | 参数 | 说明 |
 |---|---|---|
 | `list_pages` | 无 | 返回 `{pages:[{pageId,url,title,selected,target,electronMode,frontend,viewport,device,theme,density,overrides,isolatedContext}]}`；`theme`/`density` 是页面现读到的外观，`overrides` 是完整 emulation override 集合（requested：viewport/theme/density/colorScheme/reducedMotion）；不启动浏览器或桌面客户端 |
-| `new_page` | `target?` (`electron`/`browser`), `url?`, `frontend?` (`app`/`desktop`/`mobile`), `viewport?`, `device?`, `theme?`, `density?`, `isolatedContext?`, `workspace?`, `timeout?` | 默认 `target:"electron"` + `frontend:"app"`：attach/启动桌面客户端并采纳主窗口（`/stage/build/app/`）；`target:"browser"` 时用有头 Chrome 打开思源前端，默认 URL `http://127.0.0.1:${SIYUAN_PORT:-6806}/stage/build/<frontend>/`、`frontend:"desktop"`，默认 URL 内核不可达时自动拉起桌面端（`workspace` 仅此时生效）。`electron` 不接受 `url`/`device`/`isolatedContext`；`frontend:"desktop"`/`"mobile"` 未显式传 `target` 时自动走 browser。`frontend:"mobile"` + `density:"compact"` 报 `INVALID_ARGUMENT`。页面运行期间新打开的 popup / Electron 窗口会被自动发现并注册（不抢占当前选中页） |
+| `new_page` | `target?` (`electron`/`browser`), `url?`, `frontend?` (`app`/`desktop`/`mobile`), `viewport?`, `device?`, `theme?`, `density?`, `isolatedContext?`, `workspace?`, `timeout?` | 默认 `target:"electron"` + `frontend:"app"`：attach/启动桌面客户端并采纳主窗口（`/stage/build/app/`）。默认必须读取 Electron `DevToolsActivePort`（`SiYuan-Electron/DevToolsActivePort`）并校验 `/json/version`；显式 `--electron-cdp-url`/`--electron-port` 优先。MCP launch 固定 `--remote-debugging-port=0`，启动后必须从 `DevToolsActivePort` 读取实际端口（读不到报 `ELECTRON_DEBUG_PORT_UNAVAILABLE`），可跨会话复用。`target:"browser"` 时用有头 Chrome 打开思源前端，默认 URL `http://127.0.0.1:${SIYUAN_PORT:-6806}/stage/build/<frontend>/`、`frontend:"desktop"`，默认 URL 内核不可达时自动拉起桌面端（`workspace` 仅此时生效）。`electron` 不接受 `url`/`device`/`isolatedContext`；`frontend:"desktop"`/`"mobile"` 未显式传 `target` 时自动走 browser。`frontend:"mobile"` + `density:"compact"` 报 `INVALID_ARGUMENT`。页面运行期间新打开的 popup / Electron 窗口会被自动发现并注册（不抢占当前选中页） |
 | `select_page` | `pageId`（必填）, `bringToFront?` | 设为当前选中页；`bringToFront` 带到前台 |
 | `close_page` | `pageId`（必填） | browser 关闭页面（最后一个不能关）；electron 只解除 MCP 跟踪、不关闭桌面窗口，且同一窗口之后不会被自动发现重新注册 |
 | `navigate_page` | `pageId`, `type?` (`url` / `back` / `forward` / `reload`), `url?`, `timeout?`, `dialogPolicy?`, `promptText?` | 导航后只回放该页显式请求过的 `theme` / `density` override，不改没请求过的外观；等待思源前端就绪；结果可附带 `dialogs` / `consoleErrors` 等动作反馈 |
@@ -66,8 +66,9 @@
 - `BROWSER_LAUNCH_FAILED`：Chrome 启动失败（检查安装与 `SIYUAN_DEVTOOLS_BROWSER_CHANNEL`）。
 - `SIYUAN_SERVER_UNAVAILABLE`：browser 模式无法连接或拉起思源内核（显式 `url`/`SIYUAN_PORT` 不可达，或拉起桌面端后仍无法访问前端服务）。
 - `ELECTRON_NOT_FOUND`：找不到思源桌面可执行文件；安装桌面端或设置 `SIYUAN_DEVTOOLS_ELECTRON_PATH`。
-- `ELECTRON_ATTACH_REQUIRED`：已有桌面客户端在运行但未开启远程调试端口；用 `SiYuan --remote-debugging-port=9222` 重启、关闭后让 MCP 启动，或改用 `target:"browser"`。
+- `ELECTRON_ATTACH_REQUIRED`：已有桌面客户端在运行，但 `DevToolsActivePort` 缺失或指向失效端点；关闭它后让 MCP 启动、显式配置 `--electron-cdp-url`/`--electron-port`，或改用 `target:"browser"`。
 - `ELECTRON_ATTACH_FAILED` / `ELECTRON_INVALID_ENDPOINT`：显式 CDP 地址连接失败或配置不合法（只接受 loopback 的 http/https）。
+- `ELECTRON_DEBUG_PORT_UNAVAILABLE`：MCP launch 后未能从 `DevToolsActivePort` 读取并校验到可用的远程调试端口。
 - `ELECTRON_LAUNCH_FAILED`：桌面端启动失败或未出现主窗口。
 - `INVALID_ARGUMENT` / `INVALID_TARGET` / `INVALID_VIEWPORT` / `INVALID_URL`：参数问题（含移动端 `density=compact`）。
 - `CANCELLED`：请求被取消（`AbortSignal`）；底层已经开始的动作会继续占住队列直到结束。
@@ -76,8 +77,8 @@
 
 - `SIYUAN_DEVTOOLS_TARGET`：默认目标，`electron`（默认）或 `browser`。
 - `SIYUAN_DEVTOOLS_ELECTRON_PATH`：桌面端可执行文件路径。
-- `SIYUAN_DEVTOOLS_ELECTRON_CDP_URL` / `SIYUAN_DEVTOOLS_ELECTRON_PORT`：显式 attach 地址/端口（未配置时只探测默认 `http://127.0.0.1:9222`）。
-- `SIYUAN_DEVTOOLS_ELECTRON_WORKSPACE`：launch 或 browser 自动拉起桌面端时使用的工作空间路径（优先用 `new_page(workspace)`）；不配置则读取 `~/.config/siyuan/workspace.json` 中最后存在的思源工作空间，保留其主题与插件配置。
+- `SIYUAN_DEVTOOLS_ELECTRON_CDP_URL` / `SIYUAN_DEVTOOLS_ELECTRON_PORT`：显式 attach 地址/端口；未配置时默认读取 Electron userData 下的 `SiYuan-Electron/DevToolsActivePort` 并通过 `/json/version` 校验后连接。
+- `SIYUAN_DEVTOOLS_ELECTRON_WORKSPACE`：launch 或 browser 自动拉起桌面端时使用的工作空间路径（优先用 `new_page(workspace)`）；不配置则读取 `~/.config/siyuan/workspace.json` 中最后存在的默认思源工作空间，保留其主题与插件配置，不自动创建临时工作空间。
 
 ## browser 环境变量
 

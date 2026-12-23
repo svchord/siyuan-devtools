@@ -1,0 +1,40 @@
+{
+  "listedPages": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"pages\":[]}"
+      }
+    ],
+    "structuredContent": {
+      "pages": []
+    }
+  },
+  "missingPage": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"code\":\"PAGE_NOT_FOUND\",\"message\":\"pageId 999 不存在；当前页面: (无)。先调用 list_pages 或 new_page。\"}"
+      }
+    ],
+    "isError": true
+  },
+  "missingArg": {
+    "content": [
+      {
+        "type": "text",
+        "text": "MCP error -32602: Input validation error: Invalid arguments for tool wait_for: Invalid input: expected array, received undefined at text"
+      }
+    ],
+    "isError": true
+  },
+  "unknownArg": {
+    "content": [
+      {
+        "type": "text",
+        "text": "MCP error -32602: Input validation error: Invalid arguments for tool wait_for: Unrecognized key: \"unknownFlag\""
+      }
+    ],
+    "isError": true
+  }
+}

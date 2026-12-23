@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { TOOL_NAMES } from '../src/tools/toolNames.ts';
+import { ALL_TOOLS } from '../src/tools/tools.ts';
 
 const root = join(import.meta.dirname, '..');
 
@@ -43,6 +44,32 @@ describe('docs', () => {
       expect(text, name).not.toMatch(/siyuan-devtools\s+(read|do|audit|shot|open|ensure|status|reload)\b/);
       expect(text, name).not.toContain('playwright-cli');
     }
+  });
+
+  it('tools.md 每个工具的参数列覆盖 schema 全部字段，且没有多余或过期的工具行', () => {
+    const rows = new Map<string, string>();
+    for (const line of toolsRef.split('\n')) {
+      const match = /^\|\s*`([a-z0-9_]+)`\s*\|([^|]*)\|/.exec(line);
+      if (match) rows.set(match[1]!, match[2]!);
+    }
+    expect([...rows.keys()].sort()).toEqual([...TOOL_NAMES].sort());
+
+    // 表格里用「目标字段」缩写指代一组公共元素定位参数。
+    const targetFields = new Set(['uid', 'selector', 'blockId', 'dataType', 'dataSubtype']);
+    const missing: string[] = [];
+    for (const tool of ALL_TOOLS) {
+      const paramsCell = rows.get(tool.name) ?? '';
+      const tokens = new Set(
+        [...paramsCell.matchAll(/`([^`]+)`/g)].map((match) =>
+          match[1]!.replace(/\?$/, '').replace(/\[\]$/, '').split(':')[0]!.trim()
+        )
+      );
+      for (const key of Object.keys(tool.inputSchema)) {
+        const covered = tokens.has(key) || (paramsCell.includes('目标字段') && targetFields.has(key));
+        if (!covered) missing.push(`${tool.name}.${key}`);
+      }
+    }
+    expect(missing, 'tools.md 漏写的 schema 参数；补进参数列或对应说明').toEqual([]);
   });
 
   it('package bin 暴露 MCP、skill 安装入口与 sdc 别名', () => {

@@ -33,14 +33,14 @@ node dist/bin/siyuan-devtools-mcp.js
 
 要求 Node >= 22.18，以及：
 
-- 默认 `target:"electron"`：本机已安装思源桌面客户端；MCP 会优先 attach 已有客户端（需带 `--remote-debugging-port=9222`），否则自动启动一个桌面客户端（默认读取 `~/.config/siyuan/workspace.json`，复用最后存在的思源工作空间，保留主题、外观和个人插件配置）。
+- 默认 `target:"electron"`：本机已安装思源桌面客户端；MCP 会先读取 Electron userData 下的 `SiYuan-Electron/DevToolsActivePort`（并通过 `/json/version` 校验端点存活）attach 已有客户端，读取不到或无效且没有运行中客户端时自动启动一个桌面客户端。MCP 拉起客户端固定使用 `--remote-debugging-port=0`（由系统分配空闲端口，避免端口占用），启动后必须从 `DevToolsActivePort` 读取实际端口；之后的 MCP 会话也通过同一文件重新 attach。默认工作空间读取 `~/.config/siyuan/workspace.json` 中最后存在的思源工作空间，保留主题、外观和个人插件配置，不自动创建临时工作空间。
 - `target:"browser"`：本机已安装 Chrome（默认 `channel: "chrome"`）；默认访问本地思源内核（`http://127.0.0.1:${SIYUAN_PORT:-6806}`）。内核未运行时 MCP 会自动启动（或复用已带调试端口的）思源桌面客户端；也可传 `url` 或设置 `SIYUAN_PORT` 指向已运行实例。
 
-如果本机已有思源桌面客户端在运行但没有开启远程调试端口，`new_page` 会报 `ELECTRON_ATTACH_REQUIRED`：用 `SiYuan --remote-debugging-port=9222` 重启即可让 MCP attach，或关闭它后让 MCP 启动，或显式使用 `target:"browser"`。
+如果本机已有思源桌面客户端在运行，但 `DevToolsActivePort` 缺失或指向失效端点，`new_page` 会报 `ELECTRON_ATTACH_REQUIRED`：关闭它后让 MCP 启动（MCP 会用 `--remote-debugging-port=0` 启动并读取 `DevToolsActivePort`），或显式配置 `--electron-cdp-url` / `--electron-port`，或使用 `target:"browser"`。若 MCP 启动客户端后读不到有效的 `DevToolsActivePort`，会关闭刚启动的客户端并报 `ELECTRON_DEBUG_PORT_UNAVAILABLE`。
 
 ## 锁屏密码与鉴权
 
-思源开启锁屏密码（访问授权码）时，新建的 browser context 或由 MCP 拉起的 Electron 可能停在 `/check-auth`，导致等待主窗口超时或测量到锁屏页。建议**在专用开发 / 测试工作空间关闭锁屏密码**；也可以先手动启动带 `--remote-debugging-port=9222` 的思源并解锁后让 MCP attach，或在可见的 browser 窗口中登录后复用同名 context。
+思源开启锁屏密码（访问授权码）时，新建的 browser context 或由 MCP 拉起的 Electron 可能停在 `/check-auth`，导致等待主窗口超时或测量到锁屏页。建议**在专用开发 / 测试工作空间关闭锁屏密码**；也可以先手动启动带 `--remote-debugging-port=0` 的思源并解锁后让 MCP attach，或在可见的 browser 窗口中登录后复用同名 context。
 
 API Token 只用于外部 HTTP API，siyuan-devtools 通过 CDP 操作页面，不会使用 API Token。
 
@@ -111,8 +111,8 @@ API Token 只用于外部 HTTP API，siyuan-devtools 通过 CDP 操作页面，�
 | `SIYUAN_DEVTOOLS_TARGET` | `electron` | 默认目标；`--target` 优先 |
 | `SIYUAN_DEVTOOLS_ELECTRON_PATH` | 自动查找 | 思源桌面端可执行文件路径（`--electron-path` 优先） |
 | `SIYUAN_DEVTOOLS_ELECTRON_CDP_URL` | 未设置 | 显式指定桌面端 CDP 地址；显式配置失败会直接报错 |
-| `SIYUAN_DEVTOOLS_ELECTRON_PORT` | `9222`（仅探测） | 显式指定桌面端 CDP 端口；未设置时只探测默认 9222 |
-| `SIYUAN_DEVTOOLS_ELECTRON_WORKSPACE` | 自动探测（思源上次工作空间） | 自动拉起桌面端的工作空间；`--workspace` / `new_page(workspace)` 优先 |
+| `SIYUAN_DEVTOOLS_ELECTRON_PORT` | 未设置（读取 `DevToolsActivePort`） | 显式指定桌面端 CDP 端口；未设置时按默认流程读取 `DevToolsActivePort` |
+| `SIYUAN_DEVTOOLS_ELECTRON_WORKSPACE` | 思源默认/上次工作空间 | 自动拉起桌面端的工作空间；`--workspace` / `new_page(workspace)` 优先 |
 | `SIYUAN_PORT` | `6806` | browser 模式下思源端口；显式设置后不可达时不会自动拉起桌面端（`--port` 优先） |
 | `SIYUAN_DEVTOOLS_HEADED` | 有头（显示窗口） | 设为 `0` / `false` / `no` / `off` 时浏览器改用 headless；`--headless` / `--no-headless` 优先 |
 | `SIYUAN_DEVTOOLS_BROWSER_CHANNEL` | `chrome` | Playwright 浏览器 channel（`--browser-channel` 优先） |
@@ -125,8 +125,8 @@ API Token 只用于外部 HTTP API，siyuan-devtools 通过 CDP 操作页面，�
 
 electron 两种模式的生命周期：
 
-- **launch**：没有已有客户端时由 MCP 启动；默认从 `~/.config/siyuan/workspace.json` 取最后一个仍存在的工作空间并传 `--workspace`，同时传 `--port`。显式 `workspace` 或环境变量优先。关闭 MCP 或执行 `sdc stop` 时关闭本次启动的桌面端，不删除工作空间。
-- **attach**：连接已开启远程调试端口的客户端；`close_page` 只解除跟踪、不关闭窗口，MCP 断开时也不会关闭用户客户端。
+- **launch**：没有已有客户端时由 MCP 启动；固定传 `--remote-debugging-port=0` 与 `--port`，启动后必须从 `DevToolsActivePort` 读取并校验实际调试端口。默认从 `~/.config/siyuan/workspace.json` 取最后一个仍存在的默认工作空间并传 `--workspace`，不自动创建临时工作空间；显式 `workspace` 或环境变量优先。关闭 MCP 或执行 `sdc stop` 时关闭本次启动的桌面端，不删除工作空间。
+- **attach**：默认读取 `DevToolsActivePort` 并校验端点存活后连接；显式 `--electron-cdp-url` / `--electron-port` 优先。`close_page` 只解除跟踪、不关闭窗口，MCP 断开时也不会关闭用户客户端。
 
 browser 模式默认以有头 Chrome 打开思源前端；页面通过常驻 CDP 会话做视口/设备模拟与截图，`take_screenshot` 不会重置移动端模拟，并开启 CDP focus emulation，使页面在后台或失焦时仍按聚焦状态运行 rAF/动画。页面由 MCP server 进程持有，MCP 断开时关闭；若过程中自动拉起过桌面客户端，也会一并关闭。
 
@@ -168,12 +168,16 @@ sdc install --skills                            # 等价短命令
 
 ```bash
 pnpm install
-pnpm run check                            # type-check + vitest（源码/协议测试）
+pnpm run check                            # type-check + vitest（源码/协议/契约快照测试）
+pnpm run test:update-snapshots            # 显式更新 tests/__snapshots__ 契约快照（变更需逐行审查 diff）
 pnpm run test:smoke                       # 先 build，再跑构建产物冒烟（MCP 握手 + CLI）
-pnpm run test:e2e                         # 无需思源客户端：本地夹具 + 真实 Chrome 遍历全部 23 个工具
+pnpm run test:e2e                         # 无需思源客户端：本地夹具 + 真实 Chrome 遍历全部 MCP 工具
+pnpm run test:memory                      # 先 build，再跑 daemon 内存基准（RSS 增长超过 10% 失败）
 node scripts/electron-smoke.mjs           # 桌面端 launch 冒烟（需先关闭已有客户端）
 node scripts/electron-attach-smoke.mjs    # 桌面端 attach 冒烟（自带临时客户端）
-node scripts/mcp-smoke.mjs                # browser 模式全量工具回归（遍历全部 23 个工具 + 回归夹具）
+node scripts/mcp-smoke.mjs                # browser 模式全量回归（思源真实页面 + 夹具页全部工具）
+node scripts/mcp-smoke.mjs --list         # 列出冒烟场景
+node scripts/mcp-smoke.mjs --fixture-only --scenario fixture-core   # 只跑单个场景
 ```
 
 结构：
@@ -207,4 +211,8 @@ src/utils/                   错误类型、TaskRunner 队列树（per-page queu
 src/skills/install.ts        skill 安装/校验
 src/version.ts               包根目录与版本号
 tests/smoke/                 构建产物 Vitest 冒烟（pnpm run test:smoke）
+tests/__snapshots__/         契约快照（MCP 工具清单/调用结果、响应壳层、伪元素几何、wait_for 输出）
+scripts/mcp-smoke.mjs        场景化端到端冒烟入口（--list / --scenario / --fixture-only）
+scripts/smoke_scenarios/     冒烟场景与本地夹具 HTTP 服务
+scripts/profile/             daemon 内存基准（daemon-memory.mjs）
 ```

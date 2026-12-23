@@ -44,6 +44,12 @@ describe('MCP server', () => {
     }
   });
 
+  it('工具面上下文预算：tools/list 序列化后不超过 30k 字符（约 7.5k tokens）', async () => {
+    const listed = await client.listTools();
+    const serialized = JSON.stringify(listed.tools);
+    expect(serialized.length).toBeLessThanOrEqual(30_000);
+  });
+
   it('只读工具标记与高危工具标记正确', async () => {
     const listed = await client.listTools();
     const byName = new Map(listed.tools.map((tool) => [tool.name, tool]));

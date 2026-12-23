@@ -1,0 +1,144 @@
+/** 本地夹具 HTTP 服务：供 mcp-smoke 的浏览器场景使用，不依赖思源客户端/内核。 */
+import { createServer } from 'node:http';
+
+function fixtureHtml(second = false) {
+  if (second) {
+    return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Second</title></head><body><h1>第二页</h1><a id="back-link" href="/fixture.html">返回夹具</a></body></html>';
+  }
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fixture</title>
+<link rel="stylesheet" href="/fixture.css">
+<style>
+  body { margin: 0; font-family: sans-serif; }
+  #switch-host { position: relative; width: 40px; height: 24px; margin: 20px; background: #ddd; }
+  #switch-host::after { content: ''; position: absolute; width: 18px; height: 18px; left: 26px; top: 10px; transform: translate(-9px, -9px); background: #00f; }
+  #nogen { position: relative; width: 40px; height: 24px; margin: 20px; background: #eee; }
+  #nogen::before { content: none; position: absolute; width: 10px; height: 10px; left: 20px; top: 5px; }
+  #modal-wrap { width: 1208px; height: 0; }
+  #modal-panel { position: fixed; left: 100px; top: 100px; width: 300px; height: 200px; background: #fff; border: 1px solid #ccc; }
+  #hover-target, #drag-from, #drag-to, #open-dialog, #key-button, #native-confirm, #native-prompt, #delayed-dialog, #semantic-block { display: inline-block; padding: 4px 8px; border: 1px solid #999; }
+</style>
+</head>
+<body>
+<h1>交互夹具</h1>
+<div id="switch-host"></div>
+<div id="nogen"></div>
+<button id="key-button">按键目标</button>
+<button id="open-dialog">打开弹窗</button>
+<button id="native-confirm">原生确认</button>
+<button id="native-prompt">原生输入</button>
+<button id="delayed-dialog">延迟弹窗</button>
+<div id="semantic-block" data-node-id="20241222-smoke-block" data-type="NodeParagraph">思源语义块</div>
+<div id="hover-target">Hover target</div><span id="hovered">no</span>
+<input id="text-input" aria-label="测试输入" />
+<select id="select-input" aria-label="测试下拉"><option value="a">Alpha</option><option value="b">Beta</option></select>
+<div id="drag-from" draggable="true">drag from</div><div id="drag-to" draggable="true">drag to</div><span id="drop-result">not-dropped</span>
+<span id="hidden-text" style="display:none">隐藏文本</span>
+<a id="next-link" href="/second.html">下一页</a>
+<script>
+  console.log('fixture-console');
+  console.error(new Error('fixture-console-error'));
+  fetch('/api/ping').then((response) => response.json()).then((data) => { window.__ping = data.pong; }).catch(() => {});
+  window.__keyCount = 0;
+  window.__nativeConfirmResults = [];
+  window.__nativePromptValues = [];
+  window.__semanticClicks = 0;
+  window.addEventListener('keydown', (event) => {
+    if (event.key === 'k') window.__keyCount += 1;
+  });
+  document.getElementById('native-confirm').addEventListener('click', () => {
+    window.__nativeConfirmResults.push(window.confirm('原生确认'));
+  });
+  document.getElementById('native-prompt').addEventListener('click', () => {
+    window.__nativePromptValues.push(window.prompt('原生输入', '默认值'));
+  });
+  document.getElementById('delayed-dialog').addEventListener('click', () => {
+    setTimeout(() => { window.confirm('延迟确认'); }, 500);
+  });
+  document.getElementById('semantic-block').addEventListener('click', () => {
+    window.__semanticClicks += 1;
+  });
+  document.getElementById('hover-target').addEventListener('mouseenter', () => {
+    document.getElementById('hovered').textContent = 'yes';
+  });
+  document.getElementById('open-dialog').addEventListener('click', () => {
+    if (document.getElementById('modal-wrap')) return;
+    const wrap = document.createElement('div');
+    wrap.id = 'modal-wrap';
+    wrap.className = 'b3-dialog--open';
+    const panel = document.createElement('div');
+    panel.id = 'modal-panel';
+    panel.className = 'config__panel';
+    const button = document.createElement('button');
+    button.textContent = '弹窗按钮';
+    const text = document.createElement('p');
+    text.textContent = '设置页文字';
+    panel.appendChild(button);
+    panel.appendChild(text);
+    wrap.appendChild(panel);
+    document.body.appendChild(wrap);
+  });
+  document.getElementById('drag-from').addEventListener('dragstart', (event) => {
+    event.dataTransfer.setData('text/plain', 'drag');
+    event.dataTransfer.effectAllowed = 'move';
+  });
+  document.getElementById('drag-to').addEventListener('dragover', (event) => {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+  });
+  document.getElementById('drag-to').addEventListener('drop', (event) => {
+    event.preventDefault();
+    document.getElementById('drop-result').textContent = 'dropped';
+  });
+</script>
+</body>
+</html>`;
+}
+
+export async function startFixtureServer() {
+  const server = createServer((request, response) => {
+    const path = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
+    if (path === '/fixture.html') {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      response.end(fixtureHtml(false));
+      return;
+    }
+    if (path === '/second.html') {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      response.end(fixtureHtml(true));
+      return;
+    }
+    if (path === '/fixture.css') {
+      response.writeHead(200, { 'content-type': 'text/css; charset=utf-8' });
+      response.end('/* fixture stylesheet */\n#hover-target { color: rgb(1, 2, 3); }\n');
+      return;
+    }
+    if (path === '/api/ping') {
+      response.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+      response.end('{"pong":true}');
+      return;
+    }
+    if (path === '/api/large') {
+      response.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+      response.end(JSON.stringify({ data: 'x'.repeat(12_000) }));
+      return;
+    }
+    response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+    response.end('not found');
+  });
+  await new Promise((resolveListen, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolveListen);
+  });
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  return {
+    fixtureUrl: `http://127.0.0.1:${port}/fixture.html`,
+    secondUrl: `http://127.0.0.1:${port}/second.html`,
+    close: () => new Promise((resolveClose) => server.close(resolveClose)),
+  };
+}

@@ -1,0 +1,80 @@
+{
+  "responses": {
+    "object": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"pages\":[]}"
+        }
+      ],
+      "structuredContent": {
+        "pages": []
+      }
+    },
+    "array": {
+      "content": [
+        {
+          "type": "text",
+          "text": "[1,2]"
+        }
+      ]
+    },
+    "primitive": {
+      "content": [
+        {
+          "type": "text",
+          "text": "null"
+        }
+      ]
+    },
+    "textWithStructured": {
+      "content": [
+        {
+          "type": "text",
+          "text": "snapshot text"
+        }
+      ],
+      "structuredContent": {
+        "pageId": 1,
+        "snapshot": "snapshot text",
+        "count": 0,
+        "truncated": false
+      }
+    },
+    "errorPageNotFound": {
+      "isError": true,
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"code\":\"PAGE_NOT_FOUND\",\"message\":\"页面不存在: 7\"}"
+        }
+      ]
+    },
+    "errorWaitTimeout": {
+      "isError": true,
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"code\":\"WAIT_TIMEOUT\",\"message\":\"等待文本超时（400ms）：设置\"}"
+        }
+      ]
+    },
+    "errorStaleUid": {
+      "isError": true,
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"code\":\"STALE_UID\",\"message\":\"uid 已过期: 1_2\"}"
+        }
+      ]
+    }
+  },
+  "cli": {
+    "jsonObject": "{\"pages\":[]}",
+    "jsonArray": "[\"[1,2]\"]",
+    "jsonError": "{\"code\":\"PAGE_NOT_FOUND\",\"message\":\"页面不存在: 7\"}",
+    "mdObject": "{\"pages\":[]}",
+    "mdError": "{\"code\":\"PAGE_NOT_FOUND\",\"message\":\"页面不存在: 7\"}",
+    "mdText": "snapshot text"
+  }
+}

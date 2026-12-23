@@ -1,0 +1,30 @@
+{
+  "tag": "input",
+  "id": "switch",
+  "className": "b3-switch",
+  "computed": {
+    "display": "block",
+    "visibility": "visible",
+    "color": "rgb(1, 2, 3)"
+  },
+  "inline": {
+    "color": "red"
+  },
+  "customProperties": {},
+  "missingCustomProperties": [],
+  "box": {
+    "x": 27,
+    "y": 10,
+    "width": 18,
+    "height": 18,
+    "top": 10,
+    "right": 45,
+    "bottom": 28,
+    "left": 27
+  },
+  "visible": true,
+  "pseudo": "after",
+  "target": {
+    "selector": ".b3-switch"
+  }
+}

@@ -12,8 +12,14 @@ import {
   type BrowserManagerDependencies,
 } from '../src/BrowserManager.ts';
 import { ServerConfig } from '../src/config/ServerConfig.ts';
+import type { DevToolsActivePortInfo } from '../src/config/electron.ts';
 
 const APP_URL = 'http://127.0.0.1:6806/stage/build/app/';
+const DEVTOOLS_PORT_INFO: DevToolsActivePortInfo = {
+  port: 51501,
+  browserPath: '/devtools/browser/test',
+  url: 'http://127.0.0.1:51501',
+};
 
 function deferred<T>(): {
   promise: Promise<T>;
@@ -36,7 +42,7 @@ function fakePage(): Page {
   } as unknown as Page;
 }
 
-function fakeBrowser() {
+function fakeBrowser(pages: Page[] = []) {
   const emitter = new EventEmitter();
   let connected = true;
   const close = vi.fn(async (): Promise<void> => {
@@ -48,6 +54,7 @@ function fakeBrowser() {
     isConnected: () => connected,
     close,
     newContext,
+    contexts: () => [{ pages: () => pages }],
   }) as unknown as Browser;
   return { browser, close, newContext };
 }
@@ -81,12 +88,18 @@ function dependencies(
     findRunningSiyuanProcess: vi.fn(() => false),
     resolveElectronExecutable: vi.fn(() => 'fake-electron'),
     buildElectronLaunchArgs: vi.fn(() => []),
+    readDevToolsActivePort: vi.fn(() => DEVTOOLS_PORT_INFO),
+    verifyDevToolsActivePort: vi.fn(async () => true),
     ...overrides,
   };
 }
 
-function createManager(deps: BrowserManagerDependencies, options = {}): BrowserManager {
-  return new BrowserManager(ServerConfig.create({ env: {} }), () => undefined, options, deps);
+function createManager(
+  deps: BrowserManagerDependencies,
+  options = {},
+  config = ServerConfig.create({ env: {} })
+): BrowserManager {
+  return new BrowserManager(config, () => undefined, options, deps);
 }
 
 describe('BrowserManager lifecycle', () => {
@@ -228,5 +241,125 @@ describe('BrowserManager lifecycle', () => {
     await expect(manager.ensureElectron(undefined, 1_000)).rejects.toMatchObject({
       code: 'BROWSER_MANAGER_CLOSED',
     });
+  });
+
+  it('默认流程必须读取 DevToolsActivePort 并直接 attach，不探测 9222', async () => {
+    const browser = fakeBrowser([fakePage()]);
+    const connectOverCdp = vi.fn(async (_url: string) => browser.browser);
+    const readDevToolsActivePort = vi.fn(() => DEVTOOLS_PORT_INFO);
+    const verifyDevToolsActivePort = vi.fn(async () => true);
+    const manager = createManager(
+      dependencies({
+        connectOverCdp: connectOverCdp as never,
+        readDevToolsActivePort,
+        verifyDevToolsActivePort,
+      })
+    );
+
+    const connection = await manager.ensureElectron(undefined, 1_000);
+    expect(connection).toMatchObject({ mode: 'attach', endpoint: DEVTOOLS_PORT_INFO.url });
+    expect(readDevToolsActivePort).toHaveBeenCalled();
+    expect(verifyDevToolsActivePort).toHaveBeenCalledWith(DEVTOOLS_PORT_INFO);
+    expect(connectOverCdp).toHaveBeenCalledTimes(1);
+    expect(connectOverCdp.mock.calls[0]?.[0]).toBe(DEVTOOLS_PORT_INFO.url);
+  });
+
+  it('缺少 DevToolsActivePort 时不猜测 9222，运行中的客户端报 ELECTRON_ATTACH_REQUIRED', async () => {
+    const connectOverCdp = vi.fn(async () => fakeBrowser([fakePage()]).browser);
+    const manager = createManager(
+      dependencies({
+        connectOverCdp: connectOverCdp as never,
+        readDevToolsActivePort: vi.fn(() => null),
+        findRunningSiyuanProcess: vi.fn(() => true),
+      })
+    );
+
+    await expect(manager.ensureElectron(undefined, 1_000)).rejects.toMatchObject({
+      code: 'ELECTRON_ATTACH_REQUIRED',
+    });
+    expect(connectOverCdp).not.toHaveBeenCalled();
+  });
+
+  it('DevToolsActivePort 指向失效端点时忽略并报 ELECTRON_ATTACH_REQUIRED', async () => {
+    const connectOverCdp = vi.fn(async () => fakeBrowser([fakePage()]).browser);
+    const manager = createManager(
+      dependencies({
+        connectOverCdp: connectOverCdp as never,
+        verifyDevToolsActivePort: vi.fn(async () => false),
+        findRunningSiyuanProcess: vi.fn(() => true),
+      })
+    );
+
+    await expect(manager.ensureElectron(undefined, 1_000)).rejects.toMatchObject({
+      code: 'ELECTRON_ATTACH_REQUIRED',
+    });
+    expect(connectOverCdp).not.toHaveBeenCalled();
+  });
+
+  it('显式调试端点连不上时不会回退读取 DevToolsActivePort', async () => {
+    const readDevToolsActivePort = vi.fn(() => DEVTOOLS_PORT_INFO);
+    const manager = createManager(
+      dependencies({ readDevToolsActivePort }),
+      {},
+      ServerConfig.create({ env: { SIYUAN_DEVTOOLS_ELECTRON_PORT: '9333' } })
+    );
+
+    await expect(manager.ensureElectron(undefined, 1_000)).rejects.toMatchObject({
+      code: 'ELECTRON_ATTACH_FAILED',
+    });
+    expect(readDevToolsActivePort).not.toHaveBeenCalled();
+  });
+
+  it('MCP 拉起客户端使用 --remote-debugging-port=0，并通过 DevToolsActivePort 解析实际端点', async () => {
+    const app = fakeElectronApp([fakePage()]);
+    const launchElectron = vi.fn(async () => app.app);
+    const buildElectronLaunchArgs = vi.fn(() => ['--port=51498']);
+    const manager = createManager(
+      dependencies({
+        launchElectron: launchElectron as never,
+        buildElectronLaunchArgs,
+      })
+    );
+
+    const connection = await manager.ensureElectron(undefined, 1_000);
+    expect(connection).toMatchObject({ mode: 'launch', endpoint: DEVTOOLS_PORT_INFO.url });
+    expect(buildElectronLaunchArgs).toHaveBeenCalledWith({});
+    expect(launchElectron).toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: ['--port=51498', '--remote-debugging-port=0'],
+      })
+    );
+  });
+
+  it('启动后读不到有效 DevToolsActivePort 时报 ELECTRON_DEBUG_PORT_UNAVAILABLE 并关闭客户端', async () => {
+    const app = fakeElectronApp([fakePage()]);
+    const launchElectron = vi.fn(async () => app.app);
+    const manager = createManager(
+      dependencies({
+        launchElectron: launchElectron as never,
+        readDevToolsActivePort: vi.fn(() => null),
+      })
+    );
+
+    await expect(manager.ensureElectron(undefined, 500)).rejects.toMatchObject({
+      code: 'ELECTRON_DEBUG_PORT_UNAVAILABLE',
+    });
+    expect(launchElectron).toHaveBeenCalledTimes(1);
+    expect(app.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('启动后 DevToolsActivePort 验证失败时报 ELECTRON_DEBUG_PORT_UNAVAILABLE 并关闭客户端', async () => {
+    const app = fakeElectronApp([fakePage()]);
+    const manager = createManager(
+      dependencies({
+        launchElectron: vi.fn(async () => app.app) as never,
+        verifyDevToolsActivePort: vi.fn(async () => false),
+      })
+    );
+
+    await expect(manager.ensureElectron(undefined, 500)).rejects.toMatchObject({
+      code: 'ELECTRON_DEBUG_PORT_UNAVAILABLE',
+    });
+    expect(app.close).toHaveBeenCalledTimes(1);
   });
 });

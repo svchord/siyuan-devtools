@@ -153,8 +153,8 @@ describe('toolSchemaHash', () => {
     expect(first).toMatch(HASH_PATTERN);
   });
 
-  it('真实工具集合的 hash 稳定且为 16 位十六进制', () => {
-    expect(ALL_TOOLS.length).toBeGreaterThan(0);
+  it('真实工具集合的 hash 稳定且固定为当前契约指纹', () => {
+    expect(ALL_TOOLS.length).toBe(23);
 
     const first = toolSchemaHash(ALL_TOOLS);
     const second = toolSchemaHash(ALL_TOOLS);
@@ -162,5 +162,8 @@ describe('toolSchemaHash', () => {
     expect(first).toBe(second);
     expect(first).toHaveLength(16);
     expect(first).toMatch(HASH_PATTERN);
+    // 契约指纹：工具名或 inputSchema 变化会让这里失败。
+    // 确认变更是有意为之（可能需要同步 README / tools.md 与 tests/__snapshots__/mcp-tools-list.json）后再更新常量。
+    expect(first).toBe('814a2430007e7a40');
   });
 });
