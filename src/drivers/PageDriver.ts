@@ -18,6 +18,7 @@ import type { TargetKind } from '../config/target.ts';
 import type { Viewport } from '../config/viewport.ts';
 import type { ElectronMode } from '../types.ts';
 import { UserError } from '../utils/errors.ts';
+import { activateDesktopWindowByTitle, type WindowActivator } from '../utils/windowActivation.ts';
 
 export type DriverScreenshotTarget = { kind: 'snapshot'; handle: ElementHandle } | { kind: 'selector'; locator: Locator };
 
@@ -45,6 +46,8 @@ export interface CreatePageDriverOptions {
   target: TargetKind;
   electronMode: ElectronMode | null;
   electronApp?: ElectronApplication | null | undefined;
+  /** 仅测试注入；attach 模式默认按页面标题激活系统窗口。 */
+  activateWindow?: WindowActivator | undefined;
   viewport: Viewport;
   deviceProfile: DeviceProfile | null;
 }
@@ -189,6 +192,7 @@ export class ElectronPageDriver implements PageDriver {
   readonly #page: Page;
   readonly #mode: ElectronMode;
   readonly #app: ElectronApplication | null;
+  readonly #activateWindow: WindowActivator;
   #attachCdp: CDPSession | null = null;
   #attachDpr: number | null = null;
   #focusCdp: CDPSession | null = null;
@@ -197,6 +201,7 @@ export class ElectronPageDriver implements PageDriver {
     this.#page = options.page;
     this.#mode = options.electronMode ?? 'launch';
     this.#app = options.electronApp ?? null;
+    this.#activateWindow = options.activateWindow ?? activateDesktopWindowByTitle;
   }
 
   async initialize(): Promise<void> {
@@ -292,6 +297,15 @@ export class ElectronPageDriver implements PageDriver {
         // 窗口已关闭等场景退回 Playwright 的 bringToFront。
       } finally {
         if (windowHandle) await windowHandle.dispose().catch(() => undefined);
+      }
+    }
+    if (this.#mode === 'attach') {
+      // CDP Page.bringToFront 在 Electron 里只聚焦 renderer，不会激活系统窗口。
+      try {
+        const title = await this.#page.title();
+        await this.#activateWindow(title);
+      } catch {
+        // 窗口标题读取失败或无桌面激活能力时，保留页面级聚焦。
       }
     }
     await this.#page.bringToFront();

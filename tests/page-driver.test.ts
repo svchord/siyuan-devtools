@@ -27,6 +27,7 @@ type FakeCdp = ReturnType<typeof fakeCdpSession>;
 
 interface FakePageOptions {
   url?: string;
+  title?: string;
   sessions?: FakeCdp[];
 }
 
@@ -38,6 +39,7 @@ function fakePage(options: FakePageOptions = {}) {
   });
   const context = { newCDPSession };
   const url = vi.fn((): string => options.url ?? 'http://127.0.0.1:6806/');
+  const title = vi.fn(async (): Promise<string> => options.title ?? 'SiYuan');
   const evaluate = vi.fn(async (fn: (...args: any[]) => unknown, ...args: any[]): Promise<any> => {
     return await fn(...args);
   });
@@ -48,12 +50,13 @@ function fakePage(options: FakePageOptions = {}) {
   const page = {
     context: () => context,
     url,
+    title,
     evaluate,
     setViewportSize,
     screenshot,
     bringToFront,
   } as unknown as Page;
-  return { page, context, newCDPSession, url, evaluate, setViewportSize, screenshot, bringToFront, shot };
+  return { page, context, newCDPSession, url, title, evaluate, setViewportSize, screenshot, bringToFront, shot };
 }
 
 const DEFAULT_VIEWPORT = { width: 1024, height: 768 };
@@ -536,16 +539,39 @@ describe('ElectronPageDriver', () => {
       expect(page.bringToFront).toHaveBeenCalledTimes(1);
     });
 
-    it('attach 模式即使带 electronApp 也直接走 page.bringToFront', async () => {
-      const page = fakePage();
+    it('attach 模式按页面标题激活系统窗口，同时保留页面级聚焦', async () => {
+      const page = fakePage({ title: '基期量与现期量 - siyuan - 思源笔记 v3.9.0' });
       const app = fakeElectronApp(new Map([[page.page, fakeBrowserWindow({ url: page.url() })]]));
+      const activateWindow = vi.fn(async () => true);
       const driver = new ElectronPageDriver(
-        createOptions(page.page, { target: 'electron', electronMode: 'attach', electronApp: app.app })
+        createOptions(page.page, {
+          target: 'electron',
+          electronMode: 'attach',
+          electronApp: app.app,
+          activateWindow,
+        })
       );
 
       await driver.bringToFront();
 
       expect(app.browserWindow).not.toHaveBeenCalled();
+      expect(activateWindow).toHaveBeenCalledTimes(1);
+      expect(activateWindow).toHaveBeenCalledWith('基期量与现期量 - siyuan - 思源笔记 v3.9.0');
+      expect(page.bringToFront).toHaveBeenCalledTimes(1);
+    });
+
+    it('attach 模式系统窗口激活失败时不抛错，仍保留页面级聚焦', async () => {
+      const page = fakePage({ title: 'SiYuan' });
+      const activateWindow = vi.fn(async () => {
+        throw new Error('window not found');
+      });
+      const driver = new ElectronPageDriver(
+        createOptions(page.page, { target: 'electron', electronMode: 'attach', activateWindow })
+      );
+
+      await expect(driver.bringToFront()).resolves.toBeUndefined();
+
+      expect(activateWindow).toHaveBeenCalledTimes(1);
       expect(page.bringToFront).toHaveBeenCalledTimes(1);
     });
 
