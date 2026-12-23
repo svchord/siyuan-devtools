@@ -5,6 +5,7 @@
  * - `EnvironmentError`：浏览器/磁盘/权限等环境问题。
  * - 其它异常：内部 bug，统一归为 `INTERNAL_ERROR`。
  */
+import { stripAnsi } from './util.ts';
 
 export class UserError extends Error {
   override readonly name = 'UserError';
@@ -24,18 +25,22 @@ export class EnvironmentError extends Error {
   }
 }
 
+/** 取异常的原始消息。 */
+export function errorMessage(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
+}
+
 /** 去掉 ANSI 颜色码并取第一条非空行。 */
 export function firstLine(text: string): string {
-  const clean = text.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '');
+  const clean = stripAnsi(text);
   const line = clean.split('\n').find((item) => item.trim().length > 0);
   return line === undefined ? clean.trim() : line.trim();
 }
 
 /** 把任意异常转成一行人读消息。 */
 export function describeError(cause: unknown): string {
-  return firstLine(cause instanceof Error ? cause.message : String(cause));
+  return firstLine(errorMessage(cause));
 }
-
 
 /** 把异常渲染成人读文本（install CLI 使用）。 */
 export function renderError(cause: unknown): string {

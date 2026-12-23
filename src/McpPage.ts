@@ -24,7 +24,7 @@ import {
   type Density,
   type PerformanceSnapshot,
   type ThemeMode,
-} from './PageScripts.ts';
+} from './page-scripts/index.ts';
 import { AccessibilitySnapshotBuilder } from './page/AccessibilitySnapshotBuilder.ts';
 import { AppearanceController, parseAppearanceDensity, parseAppearanceTheme } from './page/AppearanceController.ts';
 import { CssInspector } from './page/CssInspector.ts';

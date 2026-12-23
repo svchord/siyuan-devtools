@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserContext, Page } from 'playwright-core';
 import { McpPage } from '../src/McpPage.ts';
-import { takeSnapshot, textPresent } from '../src/PageScripts.ts';
+import { takeSnapshot, textPresent } from '../src/page-scripts/index.ts';
 
 afterEach(() => {
   vi.unstubAllGlobals();

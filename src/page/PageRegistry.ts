@@ -32,10 +32,6 @@ export class PageRegistry {
     return this.#pages.has(pageId);
   }
 
-  getSelected(): McpPage | undefined {
-    return this.#selectedId === null ? undefined : this.#pages.get(this.#selectedId);
-  }
-
   get selectedId(): number | null {
     return this.#selectedId;
   }

@@ -12,7 +12,7 @@ import { handleResponse } from '../src/daemon/client.ts';
 import { McpContext, createSiyuanMcpServer } from '../src/index.ts';
 import { McpPage } from '../src/McpPage.ts';
 import { jsonResult, textWithStructuredResult, toolError } from '../src/McpResponse.ts';
-import { readElementStyles } from '../src/PageScripts.ts';
+import { readElementStyles } from '../src/page-scripts/index.ts';
 import { ALL_TOOLS } from '../src/tools/tools.ts';
 import { UserError } from '../src/utils/errors.ts';
 import type { StyleBox } from '../src/utils/geometry.ts';

@@ -7,11 +7,11 @@ import path from 'node:path';
 import process from 'node:process';
 import { randomUUID } from 'node:crypto';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { errorMessage } from '../utils/errors.ts';
 import type { DaemonMessage, DaemonResponse, DaemonStatusResult } from './types.ts';
 import {
   DAEMON_SCRIPT_PATH,
   DAEMON_SESSION_ID_ENV_VAR,
-  IS_WINDOWS,
   assertSecureRuntimeDir,
   assertSecureSocketPath,
   assertValidSessionId,
@@ -30,10 +30,6 @@ const SEND_COMMAND_TIMEOUT = 60_000;
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function errorMessage(cause: unknown): string {
-  return cause instanceof Error ? cause.message : String(cause);
 }
 
 async function waitFor(
@@ -88,11 +84,7 @@ export async function startDaemon(mcpArgs: string[] = [], sessionId = ''): Promi
 
   const runtimeDir = getRuntimeHome(sessionId);
   fs.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
-  try {
-    assertSecureRuntimeDir(runtimeDir);
-  } catch (error) {
-    if (IS_WINDOWS) throw error;
-  }
+  assertSecureRuntimeDir(runtimeDir);
 
   const child = spawn(process.execPath, [DAEMON_SCRIPT_PATH, ...mcpArgs], {
     detached: true,
@@ -276,10 +268,6 @@ export async function verifyDaemonStatus(
     // 检查失败不阻断调用。
     return {};
   }
-}
-
-export function stripTerminalEscapes(text: string): string {
-  return text.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '');
 }
 
 function getTempFilePath(name: string): string {

@@ -19,8 +19,6 @@ describe('deviceProfile', () => {
   it('iPhone 13 的关键参数', () => {
     const profile = deviceProfile('iPhone 13');
     expect(profile).toMatchObject({
-      width: 390,
-      height: 664,
       screenWidth: 390,
       screenHeight: 844,
       deviceScaleFactor: 3,

@@ -9,8 +9,6 @@ import type { Frontend } from './url.ts';
 export const MOBILE_DEVICE = 'iPhone 13';
 
 export interface DeviceProfile {
-  width: number;
-  height: number;
   screenWidth: number;
   screenHeight: number;
   deviceScaleFactor: number;
@@ -35,8 +33,6 @@ export function deviceProfile(name: string): DeviceProfile {
   const device = devices[resolved]!;
   const screen = (device as { screen?: { width: number; height: number } }).screen;
   return {
-    width: device.viewport.width,
-    height: device.viewport.height,
     screenWidth: screen?.width ?? device.viewport.width,
     screenHeight: screen?.height ?? device.viewport.height,
     deviceScaleFactor: device.deviceScaleFactor,

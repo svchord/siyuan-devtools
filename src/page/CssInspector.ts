@@ -162,6 +162,20 @@ function authoredProperties(style: CssStyle | undefined): CssProperty[] {
   return result;
 }
 
+function buildDecls(props: CssProperty[], options: RuleBuildOptions): DeclRef[] {
+  return props.map((prop) => {
+    const out: Record<string, unknown> = {
+      property: prop.name,
+      value: prop.value,
+      active: false,
+    };
+    if (prop.important) out.important = true;
+    const resolved = options.computed?.[prop.name];
+    if (resolved !== undefined) out.resolved = resolved;
+    return { property: prop.name, important: prop.important === true, out };
+  });
+}
+
 function markActive(entries: RuleEntry[]): void {
   const normal = new Map<string, DeclRef>();
   const inlineNormal = new Map<string, DeclRef>();
@@ -214,19 +228,7 @@ function buildRuleEntries(
       .map((item) => item.text)
       .filter((text): text is string => typeof text === 'string' && text.trim().length > 0);
 
-    const decls: DeclRef[] = [];
-    for (const prop of props) {
-      const out: Record<string, unknown> = {
-        property: prop.name,
-        value: prop.value,
-        active: false,
-      };
-      if (prop.important) out.important = true;
-      const resolved = options.computed?.[prop.name];
-      if (resolved !== undefined) out.resolved = resolved;
-      decls.push({ property: prop.name, important: prop.important === true, out });
-    }
-    if (decls.length === 0) continue;
+    const decls = buildDecls(props, options);
 
     const out: Record<string, unknown> = {
       selector: rule.selectorList?.text ?? '',
@@ -243,18 +245,7 @@ function buildRuleEntries(
   if (inlineStyle) {
     const props = authoredProperties(inlineStyle);
     if (props.length > 0) {
-      const decls: DeclRef[] = [];
-      for (const prop of props) {
-        const out: Record<string, unknown> = {
-          property: prop.name,
-          value: prop.value,
-          active: false,
-        };
-        if (prop.important) out.important = true;
-        const resolved = options.computed?.[prop.name];
-        if (resolved !== undefined) out.resolved = resolved;
-        decls.push({ property: prop.name, important: prop.important === true, out });
-      }
+      const decls = buildDecls(props, options);
       entries.push({
         out: {
           selector: '(inline style)',

@@ -23,7 +23,6 @@ import {
   sendCommand,
   startDaemon,
   stopDaemon,
-  stripTerminalEscapes,
   verifyDaemonStatus,
 } from './daemon/client.ts';
 import type { DaemonStatusResult } from './daemon/types.ts';
@@ -36,7 +35,8 @@ import {
   serializeArgs,
 } from './daemon/utils.ts';
 import { install } from './skills/install.ts';
-import { renderError } from './utils/errors.ts';
+import { errorMessage, renderError } from './utils/errors.ts';
+import { stripAnsi } from './utils/util.ts';
 import { VERSION } from './version.ts';
 
 const TOOL_SCHEMA_HASH = toolSchemaHash(ALL_TOOLS);
@@ -49,10 +49,6 @@ class CliExitError extends Error {
   constructor() {
     super('CLI exited with a non-zero status');
   }
-}
-
-function errorMessage(cause: unknown): string {
-  return cause instanceof Error ? cause.message : String(cause);
 }
 
 function sessionIdOf(argv: Record<string, unknown>): string {
@@ -206,8 +202,7 @@ export async function runCli(
   );
 
   for (const tool of ALL_TOOLS) {
-    const spec = toolSpecs.get(tool.name);
-    if (!spec) continue;
+    const spec = toolSpecs.get(tool.name)!;
     const summary = tool.description.split('\n')[0]?.trim() || tool.title;
     y.command(
       tool.name,
@@ -218,7 +213,7 @@ export async function runCli(
           .option('output-format', {
             choices: ['md', 'json'] as const,
             default: 'md',
-            describe: '工具结果输出格式：md 为文本/JSON 内容，json 为 JSON 字符串',
+            describe: '工具结果输出格式：md 为文本/JSON 内容，json 为结构化 JSON 对象',
           })
           .option('rpc-timeout', {
             type: 'string',
@@ -253,9 +248,9 @@ export async function runCli(
             const toolResult = JSON.parse(response.result) as CallToolResult;
             toolFailed = toolResult.isError === true;
             const outputFormat = outputFormatOf(argv as Record<string, unknown>);
-            console.log(stripTerminalEscapes(await handleResponse(toolResult, outputFormat)));
+            console.log(stripAnsi(await handleResponse(toolResult, outputFormat)));
           } else {
-            console.error('Error:', stripTerminalEscapes(String(response.error ?? 'unknown error')));
+            console.error('Error:', stripAnsi(String(response.error ?? 'unknown error')));
           }
           if (daemonStatus.versionWarning) console.warn(daemonStatus.versionWarning);
           if (!response.success || toolFailed) exitCode = 1;

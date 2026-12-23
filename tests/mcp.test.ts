@@ -209,6 +209,10 @@ describe('MCP server', () => {
     const missingPage = await server.callTool('take_snapshot', { pageId: 999 });
     expect(missingPage.isError).toBe(true);
     expect(JSON.parse(textOf(missingPage))).toMatchObject({ code: 'PAGE_NOT_FOUND' });
+
+    const unknownTool = await server.callTool('not_a_tool');
+    expect(unknownTool.isError).toBe(true);
+    expect(JSON.parse(textOf(unknownTool))).toEqual({ code: 'UNKNOWN_TOOL', message: '工具不存在：not_a_tool' });
   });
 
   it('未知参数被 strict schema 拒绝（协议路径与 callTool 路径一致）', async () => {

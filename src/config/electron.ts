@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
-import { isAbsolute, posix, relative, resolve, sep, win32 } from 'node:path';
+import { isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path';
 import { EnvironmentError } from '../utils/errors.ts';
 
 export interface ElectronEndpoint {
@@ -80,8 +80,10 @@ export function devToolsActivePortPaths(options: DevToolsActivePortOptions = {})
   const platform = options.platform ?? process.platform;
   const home = options.home ?? homedir();
   if (platform === 'win32') {
-    const appData = env.APPDATA?.trim() || win32.join(home, 'AppData', 'Roaming');
-    return [win32.join(appData, 'SiYuan-Electron', 'DevToolsActivePort')];
+    // 这里的结果要直接交给本地 fs 读取，用运行时 path.join 解析：
+    // Windows 上仍是 win32 分隔符，POSIX 上模拟 win32 时也能读到真实临时目录（不能拼出反斜杠路径）。
+    const appData = env.APPDATA?.trim() || join(home, 'AppData', 'Roaming');
+    return [join(appData, 'SiYuan-Electron', 'DevToolsActivePort')];
   }
   if (platform === 'darwin') {
     return [posix.join(home, 'Library', 'Application Support', 'SiYuan-Electron', 'DevToolsActivePort')];

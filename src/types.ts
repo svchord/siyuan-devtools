@@ -5,7 +5,7 @@
 import type { TargetKind } from './config/target.ts';
 import type { Frontend } from './config/url.ts';
 import type { Viewport } from './config/viewport.ts';
-import type { Density, ThemeMode } from './PageScripts.ts';
+import type { Density, ThemeMode } from './page-scripts/index.ts';
 
 export type { NewPageArgs, NavigateArgs, WaitForArgs } from './tools/pages.ts';
 export type { ClickArgs, HoverArgs, FillArgs, PressKeyArgs, DragArgs } from './tools/input.ts';

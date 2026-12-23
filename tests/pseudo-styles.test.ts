@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserContext, Page } from 'playwright-core';
 import { McpPage } from '../src/McpPage.ts';
-import { readElementStyles } from '../src/PageScripts.ts';
+import { readElementStyles } from '../src/page-scripts/index.ts';
 import type { StyleBox } from '../src/utils/geometry.ts';
 
 afterEach(() => {

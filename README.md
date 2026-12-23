@@ -198,8 +198,7 @@ src/SnapshotStore.ts         Node 侧快照引用表：uid（快照代次_序号
 src/collectors/PageCollector.ts  页面事件收集器（PageCollector / ConsoleCollector）；NetworkCollector；DialogCollector
 src/McpResponse.ts           MCP 返回结果：content + structuredContent、统一 {code,message} 错误
 src/ToolHandler.ts           单工具处理器：参数校验复用、显式并发策略与页面注入、取消信号与结果归一化
-src/PageScripts.ts           浏览器端脚本兼容导出入口（按领域拆分到 src/page-scripts/*）
-src/page-scripts/            就绪/稳定等待、外观、快照、DOM 路径解析、样式、性能与文本匹配的页面内函数
+src/page-scripts/            就绪/稳定等待、外观、快照、DOM 路径解析、样式、性能与文本匹配的页面内函数（统一从 index.ts 导入）
 src/ArtifactStore.ts         大型结果受管临时文件存储（截图自动落盘与过期清理）
 src/types.ts                 工具参数类型从 zod schema 推导；页面信息与结果类型
 src/tools/                   工具定义：按领域拆分为 pages / snapshot / input / css / script /

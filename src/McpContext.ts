@@ -135,10 +135,8 @@ export class McpContext {
       electronMode: 'attach',
       electronApp: null,
     };
-    if (conn.mode === 'attach') {
-      const contexts = conn.browser && typeof conn.browser.contexts === 'function' ? conn.browser.contexts() : [];
-      for (const context of contexts) this.watchContext(context, meta);
-    }
+    const contexts = conn.browser && typeof conn.browser.contexts === 'function' ? conn.browser.contexts() : [];
+    for (const context of contexts) this.watchContext(context, meta);
   }
 
   private scheduleDiscovery(page: Page, meta: PageDiscoveryMeta): void {
@@ -433,9 +431,7 @@ export class McpContext {
     const timeout = args.timeout ?? READY_TIMEOUT_MS;
 
     if (target === 'electron') {
-      if (frontend !== 'app') {
-        throw new UserError('target=electron 只支持 app 前端；desktop/mobile 请用 target=browser', 'INVALID_ARGUMENT');
-      }
+      // resolveTargetChoice 已保证 target=electron 时 frontend 固定为 app，并拒绝了非 app 前端。
       if (explicitUrl) {
         throw new UserError('target=electron 不支持 url；桌面客户端入口由自身决定，需要自定义 URL 请用 target:"browser"', 'INVALID_ARGUMENT');
       }

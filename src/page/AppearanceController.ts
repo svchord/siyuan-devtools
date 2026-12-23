@@ -11,7 +11,7 @@ import {
   readAppearance,
   type Density,
   type ThemeMode,
-} from '../PageScripts.ts';
+} from '../page-scripts/index.ts';
 import type { EmulateArgs, EmulationOverrides, OperationOptions } from '../types.ts';
 import { UserError, describeError } from '../utils/errors.ts';
 import { isRecord } from '../utils/util.ts';
@@ -174,7 +174,8 @@ export class AppearanceController {
       reducedMotion: args.reducedMotion ?? null,
     };
     const needsBaseline = hasAnyOverride(next) || hasAnyOverride(previous);
-    if (needsBaseline) await this.ensureBaseline();
+    // 校验阶段要以 baseline 为期望值（空 override 也要对账），所以无论是否需要应用都先捕获。
+    await this.ensureBaseline();
     const changes: string[] = [];
     try {
       if (needsBaseline) {
@@ -238,13 +239,11 @@ export class AppearanceController {
     const wantColorScheme = target.colorScheme;
     const wantReducedMotion = target.reducedMotion;
     if (wantColorScheme !== current.colorScheme || wantReducedMotion !== current.reducedMotion) {
-      if (wantColorScheme !== null || wantReducedMotion !== null || current.colorScheme !== null || current.reducedMotion !== null) {
-        await this.#page.emulateMedia({
-          colorScheme: wantColorScheme,
-          reducedMotion: wantReducedMotion,
-        });
-        changes.push('media');
-      }
+      await this.#page.emulateMedia({
+        colorScheme: wantColorScheme,
+        reducedMotion: wantReducedMotion,
+      });
+      changes.push('media');
     }
 
     const wantTheme = target.theme ?? baseline.theme ?? 'light';

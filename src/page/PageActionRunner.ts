@@ -83,9 +83,7 @@ export class PageActionRunner {
     const onPopup = (popup: Page): void => {
       const adopt = this.#hooks.adoptPopup;
       if (!adopt) return;
-      const pending = adopt(popup)
-        .then((info) => info)
-        .catch(() => null);
+      const pending = adopt(popup).catch(() => null);
       popupPromises.push(pending);
     };
     const unsubscribeConsole = this.#hooks.subscribeConsole?.((message) => {
@@ -104,7 +102,7 @@ export class PageActionRunner {
       signal?.throwIfAborted();
       await this.#wait(options.waitFor ?? 'dom', signal);
       signal?.throwIfAborted();
-      await Promise.allSettled(popupPromises);
+      const popupResults = await Promise.allSettled(popupPromises);
       await this.#hooks.flushDialogs?.();
       signal?.throwIfAborted();
 
@@ -116,7 +114,7 @@ export class PageActionRunner {
         seenIds.add(info.pageId);
         openedPages.push(info);
       }
-      for (const settled of await Promise.allSettled(popupPromises)) {
+      for (const settled of popupResults) {
         if (settled.status === 'fulfilled' && settled.value && !seenIds.has(settled.value.pageId)) {
           seenIds.add(settled.value.pageId);
           openedPages.push(settled.value);

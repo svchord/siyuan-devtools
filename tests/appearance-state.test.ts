@@ -7,12 +7,16 @@ import { McpPage } from '../src/McpPage.ts';
 interface SetupBehavior {
   theme?: 'ok' | 'fail' | 'stale';
   density?: 'ok' | 'ignore';
+  initialDensity?: 'default' | 'compact';
   frontend?: 'app' | 'desktop' | 'mobile';
 }
 
 function setup(behavior: SetupBehavior = {}) {
   const applied: string[] = [];
-  const state = { themeMode: 'light', uiDensity: 'default' };
+  const state: { themeMode: string; uiDensity: string } = {
+    themeMode: 'light',
+    uiDensity: behavior.initialDensity ?? 'default',
+  };
   const page = {
     on() {
       return page;
@@ -148,6 +152,15 @@ describe('emulate 整组替换', () => {
     });
     expect(mcpPage.overrides).toEqual(EMPTY_OVERRIDES);
     expect(applied).toEqual(['theme:dark', 'theme:light']);
+  });
+
+  it('compact 密度的页面调用空 emulate 不会误报校验失败', async () => {
+    const { mcpPage, applied } = setup({ initialDensity: 'compact' });
+    const result = await mcpPage.emulate({});
+    expect(result.overrides).toEqual(EMPTY_OVERRIDES);
+    expect(result.appearance).toMatchObject({ uiDensity: 'compact' });
+    expect(applied).toEqual([]);
+    expect(mcpPage.overrides).toEqual(EMPTY_OVERRIDES);
   });
 
   it('移动端禁用 density=compact', async () => {

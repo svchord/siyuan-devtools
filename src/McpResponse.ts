@@ -1,7 +1,7 @@
 /** MCP 工具返回值与错误归一化。 */
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { EnvironmentError, UserError, describeError } from './utils/errors.ts';
-import { isRecord, stripAnsi } from './utils/util.ts';
+import { isRecord } from './utils/util.ts';
 
 /** 紧凑 JSON 文本结果（不给模型额外排版，省 token）；对象同时写入 structuredContent。 */
 export function jsonResult(data: unknown): CallToolResult {
@@ -10,11 +10,6 @@ export function jsonResult(data: unknown): CallToolResult {
   if (isRecord(value)) {
     return { content: [{ type: 'text', text }], structuredContent: value };
   }
-  return { content: [{ type: 'text', text }] };
-}
-
-/** 纯文本结果。 */
-export function textResult(text: string): CallToolResult {
   return { content: [{ type: 'text', text }] };
 }
 
@@ -29,7 +24,7 @@ export function textWithStructuredResult(
 /** 把 Playwright / 内部异常映射成稳定错误码。 */
 export function codeForError(cause: unknown): string {
   if (cause instanceof UserError || cause instanceof EnvironmentError) return cause.code;
-  const message = stripAnsi(describeError(cause));
+  const message = describeError(cause);
   if (/strict mode violation/i.test(message)) return 'SELECTION_AMBIGUOUS';
   if (/timeout|timed out/i.test(message)) return 'TIMEOUT';
   if (/not attached|detached|element is not attached/i.test(message)) return 'STALE_UID';
@@ -40,7 +35,7 @@ export function codeForError(cause: unknown): string {
 
 /** MCP 工具错误：isError=true，正文为 `{code,message}` JSON。 */
 export function toolError(cause: unknown): CallToolResult {
-  const message = stripAnsi(describeError(cause));
+  const message = describeError(cause);
   return {
     isError: true,
     content: [{ type: 'text', text: JSON.stringify({ code: codeForError(cause), message }) }],

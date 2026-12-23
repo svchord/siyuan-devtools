@@ -68,7 +68,7 @@ export class McpServer {
     if (this.#closed) return toolError(new UserError('MCP server 已关闭', 'SERVER_CLOSED'));
     const handler = this.#handlers.get(name);
     if (!handler) {
-      return { isError: true, content: [{ type: 'text', text: `工具不存在：${name}` }] };
+      return toolError(new UserError(`工具不存在：${name}`, 'UNKNOWN_TOOL'));
     }
     return handler.handle(args, this.getContext(), options);
   }

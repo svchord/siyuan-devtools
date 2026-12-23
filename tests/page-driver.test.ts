@@ -166,8 +166,6 @@ async function captureError(promise: Promise<unknown>): Promise<unknown> {
 }
 
 const MOBILE_PROFILE: DeviceProfile = {
-  width: 390,
-  height: 844,
   screenWidth: 390,
   screenHeight: 844,
   deviceScaleFactor: 3,

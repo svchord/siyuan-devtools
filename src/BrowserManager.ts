@@ -361,7 +361,7 @@ export class BrowserManager {
     // 用 --remote-debugging-port=0 让系统分配空闲端口，避免固定端口被占用导致启动失败；
     // 启动后必须从 DevToolsActivePort 读取实际端口（跨 MCP 会话/重启后也靠它重新 attach）。
     // Playwright 自身也会注入 --remote-debugging-port=0，这里显式追加确保该约定不依赖 Playwright 实现细节。
-    // 未显式指定工作空间时不传 --workspace，让思源复用其默认/上次工作空间与配置。
+    // 未显式指定工作空间时由 buildElectronLaunchArgs 读取 workspace.json 中最后仍存在的默认工作空间并传 --workspace（读不到则省略）。
     const args = [
       ...this.dependencies.buildElectronLaunchArgs({
         ...(workspace === undefined ? {} : { workspace }),
