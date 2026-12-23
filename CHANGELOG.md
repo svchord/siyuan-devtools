@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.7.0](https://github.com/svchord/siyuan-devtools/compare/v0.6.0...v0.7.0) (2026-12-23)
+
+
+### Features
+
+* align Electron attach via DevToolsActivePort and test contracts ([2929bf7](https://github.com/svchord/siyuan-devtools/commit/2929bf7395df3f935f5507ab46dbe1f46f3f93b0))
+
+
+### Bug Fixes
+
+* activate Electron window on attach bringToFront ([17b4713](https://github.com/svchord/siyuan-devtools/commit/17b4713d36b3537b4ea8221c33ee861808f19cb8))
+* resolve audit issues and Linux CI DevToolsActivePort failure ([1c252cd](https://github.com/svchord/siyuan-devtools/commit/1c252cd073f7e13164e0026085a3fca30529c4ed))
+
 ## [0.6.0](https://github.com/svchord/siyuan-devtools/compare/v0.5.3...v0.6.0) (2026-12-22)
 
 
