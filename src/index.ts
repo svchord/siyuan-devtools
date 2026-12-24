@@ -1,16 +1,14 @@
-/** 创建 siyuan-devtools MCP Server / 库入口。 */
+/** MCP Server 创建与 stdio 启动入口（供 bin 入口脚本和测试内部使用，非 npm 库导入入口）。 */
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { BrowserManager } from './BrowserManager.ts';
 import { ServerConfig } from './config/ServerConfig.ts';
 import { McpContext } from './McpContext.ts';
 import { McpServer } from './McpServer.ts';
-import { TOOL_NAMES } from './tools/toolNames.ts';
 import { createLogger } from './utils/logger.ts';
 import { VERSION } from './version.ts';
 
-export { BrowserManager, McpContext, McpServer, ServerConfig, TOOL_NAMES };
+export { McpContext, McpServer, ServerConfig };
 
-/** 创建一个注册完全部工具的 MCP Server（测试可注入自定义 McpContext）。 */
+/** 创建一个注册完全部工具的 MCP Server（供测试注入自定义 McpContext）。 */
 export function createSiyuanMcpServer(context: McpContext = new McpContext()): McpServer {
   return McpServer.from(context.config, { context });
 }

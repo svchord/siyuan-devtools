@@ -18,6 +18,7 @@ export const performanceTools: AnyToolDefinition[] = [
       + '不启动 trace 录制、不重载页面；指标反映当前文档从导航开始累计。需要干净的加载指标时先用 navigate_page reload 再读取。',
     annotations: READ_ONLY,
     concurrency: 'page',
+    blockedByDialog: true,
     handler: async ({ page, signal }) => page.getPerformanceMetrics(signal ? { signal } : {}),
   }),
 ];

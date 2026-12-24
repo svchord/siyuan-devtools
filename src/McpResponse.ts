@@ -3,7 +3,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { EnvironmentError, UserError, describeError } from './utils/errors.ts';
 import { isRecord } from './utils/util.ts';
 
-/** 紧凑 JSON 文本结果（不给模型额外排版，省 token）；对象同时写入 structuredContent。 */
+/** 紧凑 JSON 文本结果；对象同时写入 structuredContent 供程序化消费（文本类结果注意不要在两处重复整段正文）。 */
 export function jsonResult(data: unknown): CallToolResult {
   const value = data === undefined ? null : data;
   const text = JSON.stringify(value) ?? 'null';

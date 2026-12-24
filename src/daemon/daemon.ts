@@ -10,7 +10,7 @@ import { ConfigParser } from '../config/ConfigParser.ts';
 import { McpServer } from '../McpServer.ts';
 import { createLogger, type Logger } from '../utils/logger.ts';
 import { ALL_TOOLS } from '../tools/tools.ts';
-import { toolSchemaHash } from '../tools/toolSchemaHash.ts';
+import { toolSchemaHashes } from '../tools/toolSchemaHash.ts';
 import { VERSION } from '../version.ts';
 import type { DaemonMessage, DaemonResponse, DaemonStatusResult } from './types.ts';
 import {
@@ -35,7 +35,7 @@ const runtimeDir = getRuntimeHome(sessionId);
 const socketPath = getSocketPath(sessionId);
 const rawArgs = process.argv.slice(2);
 const startDate = new Date();
-const TOOL_SCHEMA_HASH = toolSchemaHash(ALL_TOOLS);
+const TOOL_SCHEMA_HASHES = toolSchemaHashes(ALL_TOOLS);
 
 let log: Logger = () => undefined;
 let running: McpServer | null = null;
@@ -142,7 +142,7 @@ async function handleRequest(
         socketPath,
         startDate: startDate.toISOString(),
         version: VERSION,
-        toolSchemaHash: TOOL_SCHEMA_HASH,
+        toolSchemaHashes: TOOL_SCHEMA_HASHES,
         args: rawArgs,
       };
       return { response: { success: true, result: JSON.stringify(status) } };

@@ -27,8 +27,8 @@ export interface PageActionRunnerHooks {
   listKnownPages?: () => OpenedPageInfo[];
   /** 订阅页面新产生的 console 消息。 */
   subscribeConsole?: (listener: (message: ConsoleMessage) => void) => () => void;
-  /** 动作期间覆盖 dialog 处理策略；返回恢复函数。 */
-  setDialogPolicy?: (policy: DialogPolicy) => () => void;
+  /** 动作期间覆盖 dialog 处理策略（null 恢复 manual）；返回恢复原策略的函数。 */
+  setDialogPolicy?: (policy: DialogPolicy | null) => () => void;
   /** 订阅动作期间产生的 dialog 记录。 */
   subscribeDialog?: (listener: (record: DialogRecord) => void) => () => void;
   /** 等待已触发的 dialog accept/dismiss 完成，确保反馈中的 outcome 已落定。 */

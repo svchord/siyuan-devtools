@@ -1,4 +1,4 @@
-/** daemon 工具函数与动态 CLI 参数生成。 */
+/** daemon 工具函数、原子启动锁、强 token 与动态 CLI 参数生成。 */
 import { afterEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -10,7 +10,7 @@ import {
   shieldToolLiteralArgs,
 } from '../src/config/tool-cli.ts';
 import { mcpOptions } from '../src/config/mcp-options.ts';
-import { toolSchemaHash } from '../src/tools/toolSchemaHash.ts';
+import { toolSchemaHash, toolSchemaHashes } from '../src/tools/toolSchemaHash.ts';
 import { z } from 'zod';
 import {
   acquireDaemonLock,
@@ -27,6 +27,7 @@ import {
   removeDaemonPidFile,
   serializeArgs,
   writeDaemonPidFile,
+  type AcquireDaemonLockOptions,
 } from '../src/daemon/utils.ts';
 
 describe('daemon utils', () => {
@@ -127,87 +128,126 @@ describe('daemon 启动锁', () => {
   function newSession(): string {
     const id = randomUUID();
     sessions.push(id);
+    fs.mkdirSync(getRuntimeHome(id), { recursive: true, mode: 0o700 });
     return id;
   }
+
+  function fakeProcesses(initial: Record<number, string> = {}) {
+    const processes = new Map<number, string>(Object.entries(initial).map(([k, v]) => [Number(k), v]));
+    return {
+      processes,
+      isProcessAlive: (pid: number) => processes.has(pid),
+      getProcessIdentity: (pid: number) =>
+        processes.has(pid) ? { startedAt: processes.get(pid)!, commandLine: 'node daemon.js' } : null,
+    };
+  }
+
+  function writeOwnerDir(id: string, record: { pid: number; token: string; processStartedAt: string | null }): void {
+    const dir = getLockFilePath(id);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(
+      join(dir, 'owner.json'),
+      JSON.stringify({ ...record, startedAt: new Date(0).toISOString() }),
+      { mode: 0o600 }
+    );
+  }
+
   afterEach(() => {
     for (const id of sessions.splice(0)) {
-      try {
-        fs.rmSync(getRuntimeHome(id), { recursive: true, force: true });
-      } catch {
-        // ignore
-      }
+      fs.rmSync(getRuntimeHome(id), { recursive: true, force: true });
     }
   });
 
   it('同一 session 只允许一个持锁者，release 后可重新获取', () => {
     const id = newSession();
-    fs.mkdirSync(getRuntimeHome(id), { recursive: true, mode: 0o700 });
-    const first = acquireDaemonLock(id);
+    const procs = fakeProcesses({ 101: 'start-1', 202: 'start-2' });
+    const first = acquireDaemonLock(id, { pid: 101, token: 't1', ...procs });
     expect(first).not.toBeNull();
     expect(first!.isHeld()).toBe(true);
-    expect(acquireDaemonLock(id)).toBeNull();
+    expect(acquireDaemonLock(id, { pid: 202, token: 't2', ...procs })).toBeNull();
     expect(join(getRuntimeHome(id), 'daemon.lock')).toBe(getLockFilePath(id));
     first!.release();
     expect(first!.isHeld()).toBe(false);
-    const again = acquireDaemonLock(id);
+    first!.release();
+    const again = acquireDaemonLock(id, { pid: 202, token: 't2b', ...procs });
     expect(again).not.toBeNull();
     expect(again!.isHeld()).toBe(true);
     again!.release();
   });
 
-  it('持有者已退出的历史锁记录会被忽略并重新获取', () => {
+  it('持有者已退出的历史锁目录会被回收；旧版锁文件同样视为可清理历史', () => {
     const id = newSession();
-    fs.mkdirSync(getRuntimeHome(id), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(
-      getLockFilePath(id),
-      JSON.stringify({ pid: 999999, token: 'stale', startedAt: new Date(0).toISOString() })
-    );
-    const lock = acquireDaemonLock(id);
+    const procs = fakeProcesses({ 303: 'start-303' });
+    writeOwnerDir(id, { pid: 999999, token: 'stale', processStartedAt: 'old-start' });
+    const lock = acquireDaemonLock(id, { pid: 303, token: 'fresh', ...procs });
     expect(lock).not.toBeNull();
-    const records = fs
-      .readFileSync(getLockFilePath(id), 'utf8')
-      .split(/\r?\n/)
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as { type: string; pid: number; token: string });
-    expect(records.at(-1)).toMatchObject({ type: 'claim', pid: process.pid, token: lock!.token });
+    expect(JSON.parse(fs.readFileSync(join(getLockFilePath(id), 'owner.json'), 'utf8'))).toMatchObject({
+      pid: 303,
+      token: 'fresh',
+    });
+    lock!.release();
+
+    fs.writeFileSync(getLockFilePath(id), '{"type":"claim","pid":888888,"token":"old-file","startedAt":"x"}\n');
+    const fromLegacy = acquireDaemonLock(id, { pid: 303, token: 'from-legacy', ...procs });
+    expect(fromLegacy).not.toBeNull();
+    fromLegacy!.release();
+  });
+
+  it('PID 被无关进程复用时旧 owner 不会误判为存活（启动时间不一致）', () => {
+    const id = newSession();
+    writeOwnerDir(id, { pid: 4242, token: 'crashed-owner', processStartedAt: 'process-A-start' });
+    // pid 4242 仍活着，但启动时间已变成另一个进程（B）的。
+    const procs = fakeProcesses({ 4242: 'process-B-start', 303: 'new-daemon-start' });
+    const lock = acquireDaemonLock(id, { pid: 303, token: 'new-daemon', ...procs });
+    expect(lock).not.toBeNull();
+    expect(lock!.isHeld()).toBe(true);
     lock!.release();
   });
 
-  it('陈旧记录与新鲜 claim 并存时不会误删新持有者（ABA 回归）', () => {
+  it('回收死锁与 release 都走原子隔离区：并发换锁不会误删新持有者（ABA 回归）', () => {
     const id = newSession();
-    fs.mkdirSync(getRuntimeHome(id), { recursive: true, mode: 0o700 });
-    const stale = { type: 'claim', pid: 101, token: 'stale', startedAt: new Date(0).toISOString() };
-    const fresh = { type: 'claim', pid: 202, token: 'fresh', startedAt: new Date(1).toISOString() };
-    fs.writeFileSync(getLockFilePath(id), `${JSON.stringify(stale)}\n${JSON.stringify(fresh)}\n`, {
-      mode: 0o600,
-    });
-    const alive = new Set([202]);
-    const isAlive = (pid: number): boolean => alive.has(pid);
-
-    const contender = acquireDaemonLock(id, { pid: 303, token: 'contender', isProcessAlive: isAlive });
+    writeOwnerDir(id, { pid: 101, token: 'dead-owner', processStartedAt: 'S101' });
+    const lockPath = getLockFilePath(id);
+    const procs = fakeProcesses({ 202: 'S202', 303: 'S303' });
+    let swapped = false;
+    const isProcessAlive = (pid: number): boolean => {
+      if (pid === 101 && !swapped) {
+        swapped = true;
+        // 模拟在检查与回收之间，另一个 daemon 已经把旧目录换成自己的新锁。
+        fs.rmSync(lockPath, { recursive: true, force: true });
+        writeOwnerDir(id, { pid: 202, token: 'new-live-owner', processStartedAt: 'S202' });
+      }
+      return procs.isProcessAlive(pid);
+    };
+    const contenderOpts: AcquireDaemonLockOptions = {
+      pid: 303,
+      token: 'contender',
+      isProcessAlive,
+      getProcessIdentity: procs.getProcessIdentity,
+    };
+    const contender = acquireDaemonLock(id, contenderOpts);
     expect(contender).toBeNull();
-    expect(fs.readFileSync(getLockFilePath(id), 'utf8')).toContain(JSON.stringify(fresh));
+    expect(fs.existsSync(lockPath)).toBe(true);
+    expect(
+      JSON.parse(fs.readFileSync(join(lockPath, 'owner.json'), 'utf8')).token
+    ).toBe('new-live-owner');
 
-    alive.delete(202);
-    alive.add(404);
-    const next = acquireDaemonLock(id, { pid: 404, token: 'next', isProcessAlive: isAlive });
-    expect(next).not.toBeNull();
-    expect(next!.isHeld()).toBe(true);
-    next!.release();
   });
 
-  it('release 只撤销自己的 token，不影响其它持有者', () => {
+  it('持锁目录被外部替换后 release 不会删除替换者目录', () => {
     const id = newSession();
-    fs.mkdirSync(getRuntimeHome(id), { recursive: true, mode: 0o700 });
-    const alive = new Set([101, 202]);
-    const isAlive = (pid: number): boolean => alive.has(pid);
-    const first = acquireDaemonLock(id, { pid: 101, token: 'first', isProcessAlive: isAlive })!;
+    const procs = fakeProcesses({ 101: 'S101', 202: 'S202' });
+    const first = acquireDaemonLock(id, { pid: 101, token: 'first', ...procs })!;
+    const lockPath = getLockFilePath(id);
+    fs.rmSync(lockPath, { recursive: true, force: true });
+    writeOwnerDir(id, { pid: 202, token: 'second', processStartedAt: 'S202' });
     first.release();
-    const other = acquireDaemonLock(id, { pid: 202, token: 'other', isProcessAlive: isAlive })!;
-    first.release();
-    expect(other.isHeld()).toBe(true);
-    expect(acquireDaemonLock(id, { pid: 303, token: 'late', isProcessAlive: isAlive })).toBeNull();
-    other.release();
+    expect(fs.existsSync(lockPath)).toBe(true);
+    expect(JSON.parse(fs.readFileSync(join(lockPath, 'owner.json'), 'utf8')).token).toBe('second');
+    expect(first.isHeld()).toBe(false);
+    expect(
+      acquireDaemonLock(id, { pid: 202, token: 'third', ...procs })
+    ).toBeNull();
   });
 
   it('PID 文件记录 owner token，旧 token 不能删除新 daemon 的记录', () => {
@@ -220,9 +260,7 @@ describe('daemon 启动锁', () => {
     expect(getDaemonPid(id)).toBe(4321);
     const observed = getDaemonProcessRecord(id);
     expect(observed).toMatchObject({ pid: 4321, token: 'owner-a' });
-    expect(
-      isSameDaemonProcess({ pid: 4321, token: 'owner-b' }, observed!)
-    ).toBe(false);
+    expect(isSameDaemonProcess({ pid: 4321, token: 'owner-b' }, observed!)).toBe(false);
     expect(removeDaemonPidFile(id, 'owner-b')).toBe(false);
     expect(fs.existsSync(getPidFilePath(id))).toBe(true);
     expect(removeDaemonPidFile(id, 'owner-a')).toBe(true);
@@ -231,28 +269,29 @@ describe('daemon 启动锁', () => {
 
   it('兼容历史纯数字 PID 文件', () => {
     const id = newSession();
-    fs.mkdirSync(getRuntimeHome(id), { recursive: true, mode: 0o700 });
     fs.writeFileSync(getPidFilePath(id), '9876', { mode: 0o600 });
     expect(getDaemonProcessRecord(id)).toEqual({ pid: 9876, token: null });
   });
 
-  it('stop 请求必须匹配当前 daemon 的 owner token', () => {
-    expect(isDaemonStopAuthorized(undefined, 'owner-a')).toBe(true);
+  it('stop 请求必须显式匹配当前 daemon 的 owner token（缺省 token 不再放行）', () => {
+    expect(isDaemonStopAuthorized(undefined, 'owner-a')).toBe(false);
     expect(isDaemonStopAuthorized('owner-a', 'owner-a')).toBe(true);
     expect(isDaemonStopAuthorized('owner-b', 'owner-a')).toBe(false);
     expect(isDaemonStopAuthorized('owner-a', null)).toBe(false);
   });
 });
 
-
 describe('toolSchemaHash', () => {
-  it('稳定、16 位十六进制，且随 schema 变化', () => {
-    const first = toolSchemaHash(ALL_TOOLS);
+  it('按单工具稳定、16 位十六进制，且互不影响', () => {
+    const click = ALL_TOOLS.find((tool) => tool.name === 'click')!;
+    const fill = ALL_TOOLS.find((tool) => tool.name === 'fill')!;
+    const first = toolSchemaHash(click);
     expect(first).toMatch(/^[0-9a-f]{16}$/);
-    expect(toolSchemaHash(ALL_TOOLS)).toBe(first);
-    const tweaked = ALL_TOOLS.map((tool) =>
-      tool.name === 'click' ? { ...tool, inputSchema: { ...tool.inputSchema, extra: z.boolean() } } : tool
-    );
-    expect(toolSchemaHash(tweaked)).not.toBe(first);
+    expect(toolSchemaHash(click)).toBe(first);
+    const tweakedFill = { ...fill, inputSchema: { ...fill.inputSchema, extra: z.boolean() } };
+    expect(toolSchemaHash(tweakedFill)).not.toBe(toolSchemaHash(fill));
+    const map = toolSchemaHashes([click, fill, tweakedFill]);
+    expect(map.click).toBe(first);
+    expect(map.fill).toBe(toolSchemaHash(tweakedFill));
   });
 });

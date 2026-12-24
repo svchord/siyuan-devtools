@@ -49,6 +49,8 @@ interface ToolMetadata<Shape extends ZodRawShape> {
   annotations: ToolAnnotations;
   /** 并发策略需要每个工具显式声明，不由 schema 推断。 */
   concurrency: ToolConcurrency;
+  /** 访问页面 JS/DOM/渲染的工具在存在 pending 弹窗时提前报 DIALOG_OPEN，避免渲染主线程被模态框卡住。 */
+  blockedByDialog?: boolean;
 }
 
 export interface ContextToolDefinition<Shape extends ZodRawShape = ZodRawShape> extends ToolMetadata<Shape> {
@@ -73,6 +75,7 @@ export type AnyToolDefinition = {
   inputSchema: ZodRawShape;
   annotations: ToolAnnotations;
   concurrency: ToolConcurrency;
+  blockedByDialog?: boolean;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   handler: (...args: any[]) => Promise<unknown>;
 };
@@ -111,23 +114,11 @@ export function definePageTool<Shape extends PageInputSchema>(inputSchema: Shape
 }
 
 export const targetFields = {
-  uid: z.string().min(1).optional().describe('take_snapshot 返回的元素 uid（推荐）'),
-  selector: z.string().min(1).optional().describe('CSS 选择器；与 uid/语义定位互斥，要求唯一命中'),
-  blockId: z
-    .string()
-    .min(1)
-    .optional()
-    .describe('思源块 ID（匹配 data-node-id）；与 uid/selector 互斥，可与 dataType/dataSubtype 组合'),
-  dataType: z
-    .string()
-    .min(1)
-    .optional()
-    .describe('思源 data-type（如 NodeParagraph / NodeHeading / NodeListItem）；命中需唯一'),
-  dataSubtype: z
-    .string()
-    .min(1)
-    .optional()
-    .describe('思源 data-subtype（如 h2）；通常配合 dataType 或 blockId 缩小范围'),
+  uid: z.string().min(1).optional().describe('take_snapshot 的元素 uid（推荐）'),
+  selector: z.string().min(1).optional().describe('CSS 选择器；与 uid/语义定位互斥，需唯一命中'),
+  blockId: z.string().min(1).optional().describe('思源块 ID（data-node-id）；可与 dataType/dataSubtype 组合'),
+  dataType: z.string().min(1).optional().describe('思源 data-type（如 NodeParagraph）；需唯一命中'),
+  dataSubtype: z.string().min(1).optional().describe('思源 data-subtype（如 h2），配合 dataType/blockId'),
 };
 
 /** 动作期间原生 JS dialog 的处理策略。 */
@@ -153,7 +144,7 @@ export const pageIdField = z
   .int()
   .positive()
   .optional()
-  .describe('页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）');
+  .describe('页面 ID（list_pages 获取）；省略用当前选中页');
 
 /** select_page / close_page 等生命周期工具仍需显式给出 pageId。 */
 export const requiredPageIdField = z.number().int().positive().describe('页面 ID，由 list_pages / new_page 返回');

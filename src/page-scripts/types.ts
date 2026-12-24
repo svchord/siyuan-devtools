@@ -10,6 +10,8 @@ export interface SiyuanWindow extends Window {
       appearance?: {
         themeDark?: string;
         themeLight?: string;
+        compactMode?: boolean;
+        mode?: number;
       };
     };
   };

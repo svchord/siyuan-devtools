@@ -183,6 +183,13 @@ describe('CLI built artifact', () => {
         success: false,
         error: 'Daemon owner mismatch',
       });
+      const missingToken = await sendRawDaemonCommand(getSocketPath(sessionId), {
+        method: 'stop',
+      });
+      expect(missingToken).toMatchObject({
+        success: false,
+        error: 'Daemon owner mismatch',
+      });
       expect(run(['status', '--session-id', sessionId]).stdout).toContain(
         'daemon is running.'
       );

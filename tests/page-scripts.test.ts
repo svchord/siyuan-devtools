@@ -1,8 +1,8 @@
-/** 页面脚本回归测试：wait_for 的真值判断、可见文本匹配与零高弹窗包装层的快照遍历。 */
+/** 页面脚本与 wait_for 行为：快照业务属性输出、shadow DOM 遍历与 wait_for 匹配/错误分类。 */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserContext, Page } from 'playwright-core';
 import { McpPage } from '../src/McpPage.ts';
-import { takeSnapshot, textPresent } from '../src/page-scripts/index.ts';
+import { takeSnapshot } from '../src/page-scripts/index.ts';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -16,11 +16,14 @@ interface FakeNodeOptions {
   style?: Record<string, string>;
   rect?: { x?: number; y?: number; width?: number; height?: number };
   children?: FakeNode[];
+  shadowChildren?: FakeNode[];
 }
 
 interface FakeNode {
   tagName: string;
   children: FakeNode[];
+  shadowRoot: { children: FakeNode[] } | null;
+  getRootNode(): unknown;
   parentElement: FakeNode | null;
   style: Record<string, string>;
   innerText: string;
@@ -54,6 +57,10 @@ function fakeNode(options: FakeNodeOptions): FakeNode {
   const node: FakeNode = {
     tagName: options.tag.toUpperCase(),
     children: [],
+    shadowRoot: options.shadowChildren ? { children: options.shadowChildren } : null,
+    getRootNode() {
+      return null;
+    },
     parentElement: null,
     style: {},
     innerText: options.text ?? '',
@@ -91,11 +98,15 @@ function fakeNode(options: FakeNodeOptions): FakeNode {
       };
     },
   };
-  for (const child of options.children ?? []) {
+  for (const child of [...(options.children ?? []), ...(options.shadowChildren ?? [])]) {
     child.parentElement = node;
-    node.children.push(child);
   }
+  node.children.push(...(options.children ?? []));
   return node;
+}
+
+function bodyWithChildren(children: FakeNode[]): FakeNode {
+  return fakeNode({ tag: 'body', children });
 }
 
 function stubSnapshotDom(body: FakeNode): void {
@@ -104,15 +115,13 @@ function stubSnapshotDom(body: FakeNode): void {
     body,
     documentElement: body,
     querySelector: () => body,
+    querySelectorAll: () => [],
+    getElementById: () => null,
   });
   vi.stubGlobal('getComputedStyle', (el: FakeNode) => el.__style);
 }
 
-/** 最小 McpPage：用假的 waitForFunction 复现 Playwright “谓词返回真值才结束等待”的语义。 */
-function setupWaitPage(
-  predicateValue: (fn: (arg: unknown) => unknown, arg: unknown) => unknown,
-  waitError?: Error
-) {
+function newFakeMcpPage(pageOverrides: Record<string, unknown>): McpPage {
   const page: Record<string, unknown> = {
     on() {
       return page;
@@ -127,14 +136,7 @@ function setupWaitPage(
       return {};
     },
     evaluate: async () => true,
-    waitForFunction: async (fn: (arg: unknown) => unknown, arg: unknown) => {
-      if (waitError) throw waitError;
-      const value = predicateValue(fn, arg);
-      if (value) {
-        return { jsonValue: async () => value, dispose: async () => undefined };
-      }
-      throw new Error('Timeout');
-    },
+    ...pageOverrides,
   };
   return new McpPage({
     id: 1,
@@ -153,94 +155,101 @@ function setupWaitPage(
   });
 }
 
-describe('wait_for', () => {
-  it('未命中文本时返回 null（falsy），waitForFunction 不会立即结束', () => {
-    vi.stubGlobal('document', { body: { innerText: '帮助 设置' } });
-    expect(textPresent({ texts: ['__definitely_missing_12345__'], visible: false })).toBeNull();
-  });
-
-  it('命中时返回原始文本', () => {
-    vi.stubGlobal('document', { body: { innerText: '打开  设置 面板' } });
-    expect(textPresent({ texts: ['设置 面板'], visible: false })).toBe('设置 面板');
-  });
-
-  it('visible=true 时只匹配可见文本节点', () => {
-    const visibleParent = {
-      __style: { display: 'block', visibility: 'visible', opacity: '1' },
-      getBoundingClientRect: () => ({ width: 100, height: 20 }),
+describe('wait_for 匹配与错误分类', () => {
+  function makeWaitPage(options: {
+    hiddenText?: string;
+    visibleText?: string;
+    closed?: () => boolean;
+    failCountWith?: Error;
+    onCount?: () => void;
+  }) {
+    const hiddenText = options.hiddenText ?? '';
+    const visibleText = options.visibleText ?? '';
+    const frame = {
+      getByText: (regex: RegExp) => {
+        expect(regex.flags).not.toContain('i'); // 大小写敏感匹配
+        interface FakeLoc {
+          filter(): FakeLoc;
+          count(): Promise<number>;
+        }
+        const makeLocator = (visibleOnly: boolean): FakeLoc => ({
+          filter: () => makeLocator(true),
+          count: async () => {
+            options.onCount?.();
+            if (options.failCountWith) throw options.failCountWith;
+            if (visibleOnly) return regex.test(visibleText) ? 1 : 0;
+            return regex.test(`${visibleText} ${hiddenText}`) ? 1 : 0;
+          },
+        });
+        return makeLocator(false);
+      },
     };
-    const hiddenParent = {
-      __style: { display: 'none', visibility: 'visible', opacity: '1' },
-      getBoundingClientRect: () => ({ width: 100, height: 20 }),
-    };
-    const nodes = [
-      { parentElement: hiddenParent, textContent: '隐藏文字' },
-      { parentElement: visibleParent, textContent: '可见文字' },
-    ];
-    let cursor = 0;
-    vi.stubGlobal('getComputedStyle', (el: { __style: Record<string, string> }) => el.__style);
-    vi.stubGlobal('NodeFilter', { SHOW_TEXT: 4 });
-    vi.stubGlobal('document', {
-      body: {},
-      documentElement: {},
-      createTreeWalker: () => ({
-        nextNode: () => {
-          const node = nodes[cursor] ?? null;
-          cursor += 1;
-          return node;
-        },
-      }),
+    return newFakeMcpPage({
+      isClosed: options.closed ?? (() => false),
+      frames: () => [frame],
     });
-    const first = textPresent({ texts: ['隐藏文字'], visible: true });
-    cursor = 0;
-    const second = textPresent({ texts: ['可见文字'], visible: true });
-    expect(first).toBeNull();
-    expect(second).toBe('可见文字');
-  });
+  }
 
-  it('缺失文本会按 timeout 超时并抛出 WAIT_TIMEOUT，而不是返回 matched', async () => {
-    vi.stubGlobal('document', { body: { innerText: '帮助 设置' } });
-    const mcpPage = setupWaitPage((fn, arg) => fn(arg));
-    await expect(mcpPage.waitFor({ text: ['__definitely_missing_12345__'], visible: true, timeout: 1200 })).rejects.toMatchObject({
-      code: 'WAIT_TIMEOUT',
-    });
-  });
-
-  it('文本出现后返回命中的原始文本', async () => {
-    vi.stubGlobal('document', { body: { innerText: '主题设置 面板' } });
-    const mcpPage = setupWaitPage((fn, arg) => fn(arg));
-    await expect(mcpPage.waitFor({ text: ['主题设置'], visible: false, timeout: 1000 })).resolves.toEqual({
+  it('visible=false 能匹配隐藏文本，visible=true 只匹配可见文本', async () => {
+    const page = makeWaitPage({ hiddenText: 'SecretHiddenText', visibleText: '打开  设置 面板' });
+    await expect(page.waitFor({ text: ['SecretHiddenText'], visible: false, timeout: 500 })).resolves.toEqual({
       ok: true,
-      matched: '主题设置',
-      text: ['主题设置'],
+      matched: 'SecretHiddenText',
+      text: ['SecretHiddenText'],
       visible: false,
     });
+    await expect(
+      page.waitFor({ text: ['SecretHiddenText'], visible: true, timeout: 150 })
+    ).rejects.toMatchObject({ code: 'WAIT_TIMEOUT' });
+  });
+
+  it('使用正则转义后的 \s+ 处理查询空白归一化', async () => {
+    const page = makeWaitPage({ visibleText: '打开   设置 面板' });
+    await expect(
+      page.waitFor({ text: ['  打开 设置  '], visible: true, timeout: 500 })
+    ).resolves.toMatchObject({ matched: '  打开 设置  ', visible: true });
+  });
+
+  it('非超时/非导航异常报 PAGE_ACTION_FAILED，不伪装成 WAIT_TIMEOUT', async () => {
+    const page = makeWaitPage({ failCountWith: new Error('unexpected locator failure') });
+    await expect(
+      page.waitFor({ text: ['设置'], visible: false, timeout: 1000 })
+    ).rejects.toMatchObject({ code: 'PAGE_ACTION_FAILED' });
+  });
+
+  it('导航导致的瞬态 frame 异常会被容忍并继续轮询直至超时', async () => {
+    const page = makeWaitPage({ failCountWith: new Error('Execution context was destroyed, most likely because of a navigation') });
+    await expect(
+      page.waitFor({ text: ['设置'], visible: false, timeout: 150 })
+    ).rejects.toMatchObject({ code: 'WAIT_TIMEOUT' });
   });
 
   it('页面在等待期间关闭时映射为 PAGE_CLOSED，而不是 WAIT_TIMEOUT', async () => {
-    const mcpPage = setupWaitPage(
-      () => null,
-      new Error('Target page, context or browser has been closed')
-    );
-    await expect(mcpPage.waitFor({ text: ['设置'], visible: false, timeout: 1000 })).rejects.toMatchObject({
+    let closed = false;
+    const page = makeWaitPage({
+      closed: () => closed,
+      onCount: () => {
+        closed = true;
+      },
+    });
+    await expect(page.waitFor({ text: ['设置'], visible: false, timeout: 1000 })).rejects.toMatchObject({
       code: 'PAGE_CLOSED',
     });
   });
 
-  it('等待被 AbortSignal 取消时保留取消错误，不伪装成超时', async () => {
+  it('等待被 AbortSignal 取消时保留取消原因，不伪装成超时', async () => {
     const controller = new AbortController();
     const abortError = new Error('aborted');
-    const mcpPage = setupWaitPage(() => {
-      controller.abort(abortError);
-      throw abortError;
+    const page = makeWaitPage({
+      onCount: () => controller.abort(abortError),
     });
     await expect(
-      mcpPage.waitFor({ text: ['设置'], visible: false, timeout: 1000 }, { signal: controller.signal })
+      page.waitFor({ text: ['设置'], visible: false, timeout: 1000 }, { signal: controller.signal })
     ).rejects.toThrow('aborted');
   });
 });
 
-describe('take_snapshot 遍历', () => {
+describe('take_snapshot 遍历与业务属性', () => {
   it('零高包装层内的 fixed 弹窗子树仍会被遍历并分配 uid', () => {
     const dialogButton = fakeNode({ tag: 'button', text: '外观', interesting: true, rect: { width: 80, height: 24 } });
     const dialogPanel = fakeNode({ tag: 'div', attrs: { class: 'config__panel' }, children: [dialogButton], rect: { width: 300, height: 200 } });
@@ -271,5 +280,36 @@ describe('take_snapshot 遍历', () => {
     expect(snapshot.text).not.toContain('隐藏弹窗');
     expect(snapshot.text).not.toContain('零高按钮');
     expect(snapshot.count).toBe(0);
+  });
+
+  it('输出 blockId/dataType/dataSubtype 属性，shadow DOM 子树元素也分配 uid 且 selector 为 null', () => {
+    const shadowButton = fakeNode({
+      tag: 'button',
+      text: '影子按钮',
+      attrs: { 'data-node-id': 'shadow-node-1', 'data-type': 'NodeParagraph' },
+    });
+    const heading = fakeNode({
+      tag: 'div',
+      text: '标题',
+      attrs: { 'data-node-id': '20261224-abc', 'data-type': 'NodeHeading', 'data-subtype': 'h2' },
+    });
+    const host = fakeNode({ tag: 'div', attrs: {}, shadowChildren: [shadowButton] });
+    class FakeShadowRoot {}
+    const shadowRootObj = Object.assign(new FakeShadowRoot(), host.shadowRoot);
+    host.shadowRoot = shadowRootObj;
+    shadowButton.getRootNode = () => shadowRootObj;
+    stubSnapshotDom(bodyWithChildren([heading, host]));
+    vi.stubGlobal('ShadowRoot', FakeShadowRoot);
+
+    // fakeNode.matches 默认看 __interesting；真实浏览器用选择器匹配，这里模拟匹配规则。
+    for (const node of [heading, shadowButton]) {
+      node.__interesting = true;
+      node.matches = () => true;
+    }
+    const snapshot = takeSnapshot({});
+    expect(snapshot.text).toContain('blockId="20261224-abc" dataType="NodeHeading" dataSubtype="h2"');
+    expect(snapshot.text).toContain('blockId="shadow-node-1"');
+    expect(snapshot.count).toBe(2);
+    expect(snapshot.selectors[1]).toBeNull();
   });
 });

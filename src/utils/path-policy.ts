@@ -1,5 +1,5 @@
 /**
- * 输出路径策略：写盘工具（take_screenshot 的 filePath）只能写到允许的根目录下。
+ * 文件路径策略：写盘工具（take_screenshot 的 filePath）与上传读取路径限制在允许的根目录下。
  *
  * 默认根：server cwd 与系统临时目录；可用 --filesystem-root 追加；
  * --allow-unrestricted-paths 显式放开（对应 chrome-devtools-mcp 的 validatePath）。
@@ -54,8 +54,8 @@ export class PathPolicy {
     return [...this.#roots];
   }
 
-  /** 解析并校验输出路径；不在允许范围内时抛 UserError('PATH_NOT_ALLOWED')。 */
-  resolve(filePath: string): string {
+  /** 解析并校验读写路径；不在允许范围内时抛 UserError('PATH_NOT_ALLOWED')。 */
+  resolve(filePath: string, kind: 'write' | 'read' = 'write'): string {
     const resolved = path.resolve(this.#cwd, filePath);
     if (this.#unrestricted) return resolved;
     const canonical = comparable(canonicalizePath(resolved));
@@ -64,8 +64,9 @@ export class PathPolicy {
       const prefix = canonicalRoot.endsWith(path.sep) ? canonicalRoot : canonicalRoot + path.sep;
       if (canonical === canonicalRoot || canonical.startsWith(prefix)) return resolved;
     }
+    const label = kind === 'read' ? '上传读取' : '写入';
     throw new UserError(
-      `路径不在允许的写入范围内：${filePath}。允许的根目录：${this.#roots.join('、')}；` +
+      `路径不在允许的${label}范围内：${filePath}。允许的根目录：${this.#roots.join('、')}；` +
         '可传 --filesystem-root 追加目录，或显式开启 --allow-unrestricted-paths。',
       'PATH_NOT_ALLOWED'
     );

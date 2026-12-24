@@ -5,7 +5,8 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { McpContext, createSiyuanMcpServer, TOOL_NAMES } from '../src/index.ts';
+import { McpContext, createSiyuanMcpServer } from '../src/index.ts';
+import { TOOL_NAMES } from '../src/tools/toolNames.ts';
 
 let client: Client;
 let server: ReturnType<typeof createSiyuanMcpServer>;
@@ -55,6 +56,7 @@ describe('MCP server', () => {
     const byName = new Map(listed.tools.map((tool) => [tool.name, tool]));
     expect(byName.get('get_css_styles')?.annotations?.readOnlyHint).toBe(true);
     expect(byName.get('list_pages')?.annotations?.readOnlyHint).toBe(true);
+    expect(byName.get('select_page')?.annotations?.readOnlyHint).toBe(true);
     expect(byName.get('list_dialogs')?.annotations?.readOnlyHint).toBe(true);
     expect(byName.get('get_performance_metrics')?.annotations?.readOnlyHint).toBe(true);
     expect(byName.get('evaluate_script')?.annotations?.destructiveHint).toBe(true);
@@ -168,6 +170,7 @@ describe('MCP server', () => {
       },
       getPage: (pageId: number) => ({
         id: pageId,
+        hasOpenDialog: () => false,
         buildSnapshot: async (params: unknown) => {
           events.push(`snapshot:${pageId}:${(params as { pageId: number }).pageId}`);
           return { text: '', count: 0, truncated: false };

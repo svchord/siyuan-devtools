@@ -18,16 +18,11 @@ export interface SnapshotResult {
   error: string | null;
   /** 与文本行一一对应的元素引用；只在页面内短暂存在，由 Node 侧 SnapshotStore 持有。 */
   elements: Element[];
-  /** 与 elements 对齐的快照时 CSS 路径（仅用于 CDP 伪元素几何等必须走选择器的路径）。 */
-  selectors: string[];
+  /** 与 elements 对齐的 CSS 路径；shadow DOM 内元素为 null。 */
+  selectors: Array<string | null>;
 }
 
-/**
- * 生成紧凑 DOM 快照并给命中元素分配 uid（`${snapshotId}_${序号}`）。
- * 元素引用与 CSS 路径随返回值交给 Node 侧 SnapshotStore 持有，页面里不留下任何全局引用表。
- *
- * 不往 DOM 上写属性，避免影响 CSS 选择器与样式测量。
- */
+/** 生成紧凑 DOM 快照并给命中元素分配 uid（`${snapshotId}_${序号}`），输出思源业务属性。 */
 export function takeSnapshot(options: SnapshotOptions): SnapshotResult {
   const snapshotId = options.snapshotId ?? 1;
   const maxElements = options.maxElements && options.maxElements > 0 ? Math.floor(options.maxElements) : 300;
@@ -41,7 +36,8 @@ export function takeSnapshot(options: SnapshotOptions): SnapshotResult {
     return value.replace(/[^a-zA-Z0-9_-]/g, (ch) => `\\${ch}`);
   };
 
-  const cssPath = (el: Element): string => {
+  const cssPath = (el: Element): string | null => {
+    if (typeof ShadowRoot !== 'undefined' && el.getRootNode() instanceof ShadowRoot) return null;
     if (el === document.documentElement) return 'html';
     const id = el.getAttribute('id');
     if (id) {
@@ -161,14 +157,15 @@ export function takeSnapshot(options: SnapshotOptions): SnapshotResult {
     return rect.width > 0 && rect.height > 0;
   };
 
+  // 裸 [data-type] 会命中大量内联格式 span；只取块级 Node* 或带 data-node-id 的块。
   const baseInteresting =
-    'a[href],button,input,select,textarea,summary,label,h1,h2,h3,h4,h5,h6,[role],[contenteditable="true"],[tabindex],[data-type],[data-node-id],[data-menu-id],[aria-label],img[alt],.b3-button,.b3-menu__item,.dock__item,.b3-list-item,.b3-tab-bar-item,.protyle-toolbar__item,.b3-chip';
+    'a[href],button,input,select,textarea,summary,label,h1,h2,h3,h4,h5,h6,[role],[contenteditable="true"],[tabindex],[data-node-id],[data-type^="Node"],[data-menu-id],[aria-label],img[alt],.b3-button,.b3-menu__item,.dock__item,.b3-list-item,.b3-tab-bar-item,.protyle-toolbar__item,.b3-chip';
   const interesting = options.verbose
     ? `${baseInteresting},p,pre,code,blockquote,caption,figure,figcaption,article,section`
     : baseInteresting;
 
   const elements: Element[] = [];
-  const selectors: string[] = [];
+  const selectors: Array<string | null> = [];
 
   const lines: string[] = [];
   let count = 0;
@@ -185,18 +182,26 @@ export function takeSnapshot(options: SnapshotOptions): SnapshotResult {
     selectors.push(cssPath(el));
     const role = roleFor(el);
     const name = nameFor(el);
+    const attrs: string[] = [];
+    const blockId = el.getAttribute('data-node-id');
+    const dataType = el.getAttribute('data-type');
+    const dataSubtype = el.getAttribute('data-subtype');
+    if (blockId) attrs.push(`blockId=${JSON.stringify(blockId)}`);
+    if (dataType) attrs.push(`dataType=${JSON.stringify(dataType)}`);
+    if (dataSubtype) attrs.push(`dataSubtype=${JSON.stringify(dataSubtype)}`);
     const flags: string[] = [];
     const input = el as HTMLInputElement;
     if (el.hasAttribute('disabled') || input.disabled === true) flags.push('disabled');
     if (input.checked === true) flags.push('checked');
     const expanded = el.getAttribute('aria-expanded');
     if (expanded) flags.push(`expanded=${expanded}`);
+    const attrText = attrs.length ? ` ${attrs.join(' ')}` : '';
     const suffix = flags.length ? ` (${flags.join(', ')})` : '';
-    lines.push(`- ${role}${name ? ` "${name}"` : ''} [uid=${uid}]${suffix}`);
+    lines.push(`- ${role}${name ? ` "${name}"` : ''} [uid=${uid}]${attrText}${suffix}`);
   };
 
   const skipTags = new Set(['script', 'style', 'noscript', 'template']);
-  const walk = (node: Element, isRoot: boolean): void => {
+  const walk = (node: Element): void => {
     if (truncated) return;
     if (skipTags.has(node.tagName.toLowerCase())) return;
     const style = getComputedStyle(node);
@@ -208,15 +213,20 @@ export function takeSnapshot(options: SnapshotOptions): SnapshotResult {
     } catch {
       matched = false;
     }
-    const includeRoot = isRoot && node !== document.body;
-    if (matched && isVisible(node) && (node !== root || includeRoot)) emit(node);
+    if (matched && isVisible(node) && node !== document.body) emit(node);
     if (truncated) return;
     for (const child of Array.from(node.children)) {
-      walk(child, false);
+      walk(child);
       if (truncated) return;
+    }
+    if (node.shadowRoot) {
+      for (const child of Array.from(node.shadowRoot.children)) {
+        walk(child);
+        if (truncated) return;
+      }
     }
   };
 
-  walk(root, true);
+  walk(root);
   return { text: lines.join('\n'), count, truncated, error: null, elements, selectors };
 }

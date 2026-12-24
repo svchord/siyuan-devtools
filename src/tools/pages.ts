@@ -108,7 +108,7 @@ export const pageTools: AnyToolDefinition[] = [
     name: 'select_page',
     title: 'Select page',
     description: '把一个已有页面设为当前选中页；可同时把它带到前台（桌面客户端窗口会激活）。',
-    annotations: MUTATING,
+    annotations: READ_ONLY,
     concurrency: 'exclusive',
     handler: async (args, manager) => ({
       page: await manager.selectPage(args.pageId, args.bringToFront === true),
@@ -133,6 +133,7 @@ export const pageTools: AnyToolDefinition[] = [
       + 'type=url 需要 url；back / forward / reload 不需要 url。pageId 省略时使用当前选中页；beforeunload 弹窗可用 dialogPolicy/promptText 控制。',
     annotations: MUTATING,
     concurrency: 'page',
+    blockedByDialog: true,
     handler: async ({ page, params, signal }) => {
       const { navigationType, feedback } = await page.navigate(params, signal ? { signal } : {});
       return { page: { ...(await page.info()) }, navigationType, ...page.formatActionFeedback(feedback) };
@@ -142,9 +143,10 @@ export const pageTools: AnyToolDefinition[] = [
   waitFor({
     name: 'wait_for',
     title: 'Wait for text',
-    description: '等待页面文本出现；visible=true 时要求包含该文本的元素可见。',
+    description: '等待页面文本出现（大小写敏感子串匹配，支持跨内联标签与跨 frame）；visible=false（默认）匹配隐藏文本，visible=true 时要求可见；成功后不自动附快照。',
     annotations: READ_ONLY,
     concurrency: 'page',
+    blockedByDialog: true,
     handler: async ({ page, params, signal }) => page.waitFor(params, signal ? { signal } : {}),
   }),
 ];

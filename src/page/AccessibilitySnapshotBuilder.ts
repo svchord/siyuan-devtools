@@ -1,9 +1,10 @@
-/** 可选的 Accessibility Tree 快照：通过 CDP 读取完整 AX 树并映射回 DOM 元素句柄。 */
+/** 可选的 Accessibility Tree 快照：通过 CDP 读取完整 AX 树并按 backendNodeId 解析回元素句柄。 */
 import type { CDPSession, ElementHandle, Page } from 'playwright-core';
-import { resolveDomPaths, settle, type DomPathStep } from '../page-scripts/index.ts';
+import { settle } from '../page-scripts/index.ts';
 import type { SnapshotEntry, SnapshotStore } from '../SnapshotStore.ts';
 import { UserError, describeError } from '../utils/errors.ts';
 import type { BuiltSnapshot, SnapshotArgs } from './SnapshotBuilder.ts';
+import { elementsForBackendIds } from './cdpNode.ts';
 
 interface AxValue {
   value?: unknown;
@@ -26,22 +27,9 @@ interface AxNode {
   childIds?: string[];
 }
 
-interface DomTreeNode {
-  nodeId: number;
-  backendNodeId?: number;
-  nodeType: number;
-  children?: DomTreeNode[];
-  shadowRoots?: DomTreeNode[];
-}
-
-interface BackendInfo {
-  path: DomPathStep[];
-  isElement: boolean;
-}
-
 type SnapshotItem =
-  | { kind: 'text'; text: string }
-  | { kind: 'element'; role: string; name: string; flags: string[]; path: DomPathStep[]; elementIndex: number };
+  | { kind: 'text'; text: string; ownerCandidateIndex: number | null }
+  | { kind: 'element'; candidateIndex: number; role: string; name: string; flags: string[] };
 
 const SKIP_ROLES = new Set(['InlineTextBox', 'none', 'presentation', 'RootWebArea']);
 const ALWAYS_EMIT_ROLES = new Set([
@@ -100,59 +88,6 @@ function truncateText(value: string, max: number): string {
   return value.length > max ? `${value.slice(0, max)}…` : value;
 }
 
-function buildDomPathMap(root: DomTreeNode): {
-  backendInfo: Map<number, BackendInfo>;
-  nodeIdToBackend: Map<number, number>;
-} {
-  const backendInfo = new Map<number, BackendInfo>();
-  const nodeIdToBackend = new Map<number, number>();
-
-  const record = (node: DomTreeNode, path: DomPathStep[], isElement: boolean): void => {
-    if (typeof node.backendNodeId === 'number') backendInfo.set(node.backendNodeId, { path, isElement });
-    if (typeof node.nodeId === 'number' && typeof node.backendNodeId === 'number') {
-      nodeIdToBackend.set(node.nodeId, node.backendNodeId);
-    }
-  };
-
-  const visitElement = (node: DomTreeNode, path: DomPathStep[]): void => {
-    record(node, path, true);
-    let childIndex = 0;
-    for (const child of node.children ?? []) {
-      if (child.nodeType === 1) {
-        visitElement(child, [...path, { kind: 'child', index: childIndex }]);
-        childIndex += 1;
-      } else if (child.nodeType === 3 || child.nodeType === 8) {
-        record(child, path, false);
-      }
-    }
-    for (const shadow of node.shadowRoots ?? []) {
-      const shadowPath: DomPathStep[] = [...path, { kind: 'shadow' }];
-      record(shadow, shadowPath, false);
-      let shadowChildIndex = 0;
-      for (const child of shadow.children ?? []) {
-        if (child.nodeType === 1) {
-          visitElement(child, [...shadowPath, { kind: 'child', index: shadowChildIndex }]);
-          shadowChildIndex += 1;
-        } else if (child.nodeType === 3 || child.nodeType === 8) {
-          record(child, shadowPath, false);
-        }
-      }
-    }
-  };
-
-  record(root, [], false);
-  let rootChildIndex = 0;
-  for (const child of root.children ?? []) {
-    if (child.nodeType === 1) {
-      visitElement(child, [{ kind: 'child', index: rootChildIndex }]);
-      rootChildIndex += 1;
-    } else if (child.nodeType === 3 || child.nodeType === 8) {
-      record(child, [], false);
-    }
-  }
-  return { backendInfo, nodeIdToBackend };
-}
-
 function collectFlags(node: AxNode): string[] {
   const props = new Map<string, unknown>();
   for (const prop of node.properties ?? []) props.set(prop.name, prop.value?.value);
@@ -167,7 +102,7 @@ function collectFlags(node: AxNode): string[] {
   if (selected === true) flags.push('selected');
   const pressed = props.get('pressed');
   if (typeof pressed === 'boolean') flags.push(`pressed=${pressed}`);
-  else if (pressed === 'mixed') flags.push('pressed=mixed');
+  else if (pressed === 'mixed') flags.push(`pressed=mixed`);
   const level = props.get('level');
   if (typeof level === 'number' || (typeof level === 'string' && level !== '')) flags.push(`level=${String(level)}`);
   const value = normalizeWhitespace(node.value?.value);
@@ -214,194 +149,141 @@ export class AccessibilitySnapshotBuilder {
     const cdp = await this.ensureCdp();
 
     let nodes: AxNode[];
-    let root: DomTreeNode;
     try {
-      const [ax, dom] = await Promise.all([
-        cdp.send('Accessibility.getFullAXTree') as Promise<unknown>,
-        cdp.send('DOM.getDocument', { depth: -1, pierce: true }) as Promise<unknown>,
-      ]);
-      nodes = ((ax as { nodes?: AxNode[] }).nodes ?? []).slice();
-      root = (dom as { root: DomTreeNode }).root;
+      const ax = (await cdp.send('Accessibility.getFullAXTree')) as { nodes?: AxNode[] };
+      nodes = (ax.nodes ?? []).slice();
     } catch (cause) {
       throw new UserError(`读取 Accessibility 快照失败：${describeError(cause)}`, 'PAGE_ACTION_FAILED');
     }
     options.signal?.throwIfAborted();
-    const { backendInfo, nodeIdToBackend } = buildDomPathMap(root);
 
-    let rootPath: DomPathStep[] | null = null;
+    let rootElement: ElementHandle | null = null;
     if (args.selector) {
-      let nodeId = 0;
-      try {
-        const result = (await cdp.send('DOM.querySelector', {
-          nodeId: root.nodeId,
-          selector: args.selector,
-        })) as { nodeId?: number };
-        nodeId = result.nodeId ?? 0;
-      } catch (cause) {
-        throw new UserError(`take_snapshot 的 selector 不合法：${args.selector}（${describeError(cause)}）`, 'INVALID_SELECTOR');
-      }
-      if (!nodeId) {
+      rootElement = await this.#page.$(args.selector);
+      if (!rootElement) {
         throw new UserError(`take_snapshot 的 selector 找不到元素：${args.selector}`, 'ELEMENT_NOT_FOUND');
       }
-      const backendId = nodeIdToBackend.get(nodeId);
-      const info = backendId === undefined ? undefined : backendInfo.get(backendId);
-      if (!info) {
-        throw new UserError(`take_snapshot 的 selector 找不到元素：${args.selector}`, 'ELEMENT_NOT_FOUND');
-      }
-      rootPath = info.path;
     }
 
-    const allowedBackend = (backendId: number | undefined): boolean => {
-      if (!rootPath) return true;
-      if (backendId === undefined) return false;
-      const info = backendInfo.get(backendId);
-      if (!info || rootPath.length > info.path.length) return false;
-      for (let index = 0; index < rootPath.length; index += 1) {
-        const left = rootPath[index]!;
-        const right = info.path[index]!;
-        if (left.kind !== right.kind) return false;
-        if (left.kind === 'child' && left.index !== right.index) return false;
-      }
-      return true;
-    };
+    try {
+      const maxElements = args.maxElements && args.maxElements > 0 ? Math.floor(args.maxElements) : 300;
+      const byId = new Map(nodes.map((node) => [node.nodeId, node]));
+      const roots = nodes.filter((node) => !node.parentId);
+      const visited = new Set<string>();
+      const items: SnapshotItem[] = [];
+      const candidates: Array<number | null> = [];
+      let truncated = false;
+      let stopped = false;
 
-    const maxElements = args.maxElements && args.maxElements > 0 ? Math.floor(args.maxElements) : 300;
-    const byId = new Map(nodes.map((node) => [node.nodeId, node]));
-    const roots = nodes.filter((node) => !node.parentId);
-    const visited = new Set<string>();
-    const items: SnapshotItem[] = [];
-    let elementCount = 0;
-    let truncated = false;
-    let stopped = false;
+      const walk = (node: AxNode | undefined, ancestorName: string | null, ownerIndex: number | null): void => {
+        if (!node || stopped || visited.has(node.nodeId)) return;
+        visited.add(node.nodeId);
+        const ignored = node.ignored === true;
+        const role = ignored ? '' : normalizeWhitespace(node.role?.value);
+        const nameRaw = ignored ? '' : normalizeWhitespace(node.name?.value);
+        const name = truncateText(nameRaw, 160);
+        let nextOwner = ownerIndex;
 
-    const walk = (node: AxNode | undefined, ancestorName: string | null): void => {
-      if (!node || stopped || visited.has(node.nodeId)) return;
-      visited.add(node.nodeId);
-      const ignored = node.ignored === true;
-      const role = ignored ? '' : normalizeWhitespace(node.role?.value);
-      const nameRaw = ignored ? '' : normalizeWhitespace(node.name?.value);
-      const name = truncateText(nameRaw, 160);
-
-      if (!ignored) {
-        if (role === 'StaticText') {
-          if (allowedBackend(node.backendDOMNodeId) && name && !(ancestorName && (ancestorName === name || ancestorName.includes(name)))) {
-            items.push({ kind: 'text', text: `text "${name}"` });
-          }
-        } else if (role && !SKIP_ROLES.has(role)) {
-          if (allowedBackend(node.backendDOMNodeId)) {
+        if (!ignored) {
+          if (role === 'StaticText') {
+            if (name && !(ancestorName && (ancestorName === name || ancestorName.includes(name)))) {
+              items.push({ kind: 'text', text: `text "${name}"`, ownerCandidateIndex: ownerIndex });
+            }
+          } else if (role && !SKIP_ROLES.has(role)) {
             const roleForbidden = role === 'Iframe' && args.verbose !== true;
             const includeGeneric = role === 'generic' && args.verbose === true && name.length > 0;
             const shouldEmitRole = role !== 'generic' || includeGeneric;
             if (shouldEmitRole && !roleForbidden && (name.length > 0 || ALWAYS_EMIT_ROLES.has(role))) {
-              const backendId = node.backendDOMNodeId;
-              const info = backendId === undefined ? undefined : backendInfo.get(backendId);
-              if (info?.isElement) {
-                if (elementCount >= maxElements) {
-                  truncated = true;
-                  stopped = true;
-                  return;
-                }
-                items.push({
-                  kind: 'element',
-                  role,
-                  name,
-                  flags: collectFlags(node),
-                  path: info.path,
-                  elementIndex: elementCount,
-                });
-                elementCount += 1;
+              if (candidates.length >= maxElements) {
+                truncated = true;
+                stopped = true;
+                return;
               }
+              const candidateIndex = candidates.length;
+              candidates.push(node.backendDOMNodeId ?? null);
+              nextOwner = candidateIndex;
+              items.push({ kind: 'element', candidateIndex, role, name, flags: collectFlags(node) });
             }
           }
         }
-      }
 
-      const nextAncestor = !ignored && role !== 'StaticText' && nameRaw ? nameRaw : ancestorName;
-      for (const childId of node.childIds ?? []) {
-        walk(byId.get(childId), nextAncestor);
-        if (stopped) return;
-      }
-    };
+        const nextAncestor = !ignored && role !== 'StaticText' && nameRaw ? nameRaw : ancestorName;
+        for (const childId of node.childIds ?? []) {
+          walk(byId.get(childId), nextAncestor, nextOwner);
+          if (stopped) return;
+        }
+      };
 
-    if (roots.length > 0) {
-      for (const rootNode of roots) {
-        walk(rootNode, null);
+      const rootList = roots.length > 0 ? roots : nodes[0] ? [nodes[0]] : [];
+      for (const rootNode of rootList) {
+        walk(rootNode, null, null);
         if (stopped) break;
       }
-    } else if (nodes[0]) {
-      walk(nodes[0], null);
-    }
 
-    const elements = items.filter((item): item is Extract<SnapshotItem, { kind: 'element' }> => item.kind === 'element');
-    const paths = elements.map((item) => item.path);
-    const entries: SnapshotEntry[] = [];
-    const resolved = new Array<boolean>(paths.length).fill(false);
-    let committed = false;
+      const resolved = await elementsForBackendIds(this.#page, cdp, candidates);
+      let committed = false;
+      try {
+        const keptCandidates = new Set<number>();
+        const entries: SnapshotEntry[] = [];
+        const uidByCandidate = new Map<number, string>();
 
-    try {
-      if (paths.length > 0) {
-        const resultHandle = await this.#page.evaluateHandle(resolveDomPaths, paths);
-        try {
-          const selectors =
-            ((await resultHandle.evaluate(
-              (result: { selectors: Array<string | null> }) => result.selectors
-            )) as Array<string | null>) ?? [];
-          const elementsHandle = await resultHandle.getProperty('elements');
-          try {
-            const properties = await elementsHandle.getProperties();
-            try {
-              for (let index = 0; index < paths.length; index += 1) {
-                const property = properties.get(String(index));
-                const element: ElementHandle | null = property?.asElement() ?? null;
-                if (element) {
-                  entries.push({ handle: element, selector: selectors[index] ?? null });
-                  resolved[index] = true;
-                } else {
-                  await property?.dispose().catch(() => undefined);
-                }
-              }
-            } finally {
-              for (const [key, property] of properties) {
-                if (!/^\d+$/.test(key) || Number(key) >= paths.length) {
-                  await property.dispose().catch(() => undefined);
-                }
-              }
-            }
-          } finally {
-            await elementsHandle.dispose().catch(() => undefined);
+        const inRoot = await this.subtreeFlags(rootElement, resolved);
+        for (let index = 0; index < resolved.length; index++) {
+          if (!inRoot[index]) continue;
+          keptCandidates.add(index);
+        }
+        for (let index = 0; index < resolved.length; index++) {
+          if (!keptCandidates.has(index)) continue;
+          const entry = resolved[index]!;
+          uidByCandidate.set(index, `${snapshotId}_${entries.length + 1}`);
+          entries.push({
+            handle: entry.handle,
+            selector: entry.selector,
+            ...(entry.nodeId !== null ? { nodeId: entry.nodeId } : {}),
+            backendNodeId: entry.backendNodeId,
+          });
+        }
+
+        const lines: string[] = [];
+        for (const item of items) {
+          if (item.kind === 'text') {
+            const keep = rootElement
+              ? item.ownerCandidateIndex !== null && keptCandidates.has(item.ownerCandidateIndex)
+              : true;
+            if (keep) lines.push(`- ${item.text}`);
+            continue;
           }
-        } finally {
-          await resultHandle.dispose().catch(() => undefined);
+          const uid = uidByCandidate.get(item.candidateIndex);
+          if (!uid) continue;
+          const suffix = item.flags.length > 0 ? ` (${item.flags.join(', ')})` : '';
+          lines.push(`- ${item.role}${item.name ? ` "${item.name}"` : ''} [uid=${uid}]${suffix}`);
+        }
+
+        this.#snapshots.commit(snapshotId, entries);
+        committed = true;
+        return { text: lines.join('\n'), count: entries.length, truncated };
+      } finally {
+        if (!committed) {
+          for (const entry of resolved) {
+            if (entry) await entry.handle.dispose().catch(() => undefined);
+          }
         }
       }
-
-      const uidByCandidate: Array<string | null> = new Array<string | null>(paths.length).fill(null);
-      let uidCounter = 0;
-      for (let index = 0; index < paths.length; index += 1) {
-        if (!resolved[index]) continue;
-        uidCounter += 1;
-        uidByCandidate[index] = `${snapshotId}_${uidCounter}`;
-      }
-      const lines: string[] = [];
-      for (const item of items) {
-        if (item.kind === 'text') {
-          lines.push(`- ${item.text}`);
-          continue;
-        }
-        const uid = uidByCandidate[item.elementIndex];
-        if (!uid) continue;
-        const suffix = item.flags.length > 0 ? ` (${item.flags.join(', ')})` : '';
-        lines.push(`- ${item.role}${item.name ? ` "${item.name}"` : ''} [uid=${uid}]${suffix}`);
-      }
-
-      this.#snapshots.commit(snapshotId, entries);
-      committed = true;
-      return { text: lines.join('\n'), count: entries.length, truncated };
     } finally {
-      if (!committed) {
-        for (const entry of entries) await entry.handle.dispose().catch(() => undefined);
-      }
+      await rootElement?.dispose().catch(() => undefined);
     }
+  }
+
+  private async subtreeFlags(
+    rootElement: ElementHandle | null,
+    resolved: Array<{ handle: ElementHandle } | null>
+  ): Promise<boolean[]> {
+    if (!rootElement) return resolved.map((entry) => entry !== null);
+    const handles = resolved.map((entry) => entry?.handle ?? null);
+    return this.#page.evaluate((arg: unknown): boolean[] => {
+      const [root, els] = arg as [Element, Array<Element | null>];
+      return els.map((el) => (el ? root === el || root.contains(el) : false));
+    }, [rootElement, handles] as unknown);
   }
 
   async dispose(): Promise<void> {

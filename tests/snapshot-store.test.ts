@@ -1,4 +1,4 @@
-/** SnapshotStore：uid 代次隔离与 Node 侧句柄生命周期。 */
+/** SnapshotStore：uid 代次隔离、跨页面隔离与 Node 侧句柄生命周期。 */
 import { describe, expect, it, vi } from 'vitest';
 import type { ElementHandle } from 'playwright-core';
 import { SnapshotStore } from '../src/SnapshotStore.ts';
@@ -26,12 +26,9 @@ describe('SnapshotStore', () => {
       { handle: third.handle, selector: '#c' },
     ]);
 
-    // 旧代次 uid 不会命中新快照里同序号的元素。
     expect(store.get(`${id1}_1`)).toBeUndefined();
     expect(store.get(`${id2}_1`)?.handle).toBe(second.handle);
     expect(store.get(`${id2}_2`)?.handle).toBe(third.handle);
-    expect(store.id).toBe(id2);
-    expect(store.size).toBe(2);
   });
 
   it('替换快照与 invalidate 会释放旧句柄', () => {
@@ -49,28 +46,24 @@ describe('SnapshotStore', () => {
 
     store.invalidate();
     expect(second.dispose).toHaveBeenCalledTimes(1);
-    expect(store.size).toBe(0);
-    expect(store.id).toBeNull();
     expect(store.get(`${id2}_1`)).toBeUndefined();
   });
 
-  it('allocate 不复用代次（即使随后构建失败）', () => {
-    const store = new SnapshotStore();
-    const a = store.allocate();
-    const b = store.allocate();
-    expect(b).toBe(a + 1);
-    expect(store.id).toBeNull();
-  });
-
-  it('多个页面注入共享 allocator 时 uid 代次不重叠', () => {
+  it('allocate 不复用代次，且不同页面 store 的快照互不使对方 uid 失效', () => {
     let next = 1;
     const allocate = (): number => next++;
     const page1 = new SnapshotStore(allocate);
     const page2 = new SnapshotStore(allocate);
+    const h1 = fakeHandle();
+    const h2 = fakeHandle();
     const first = page1.allocate();
     const second = page2.allocate();
+    page1.commit(first, [{ handle: h1.handle, selector: '#p1' }]);
+    page2.commit(second, [{ handle: h2.handle, selector: '#p2' }]);
+
     expect(first).toBe(1);
     expect(second).toBe(2);
-    expect(`${first}_1`).not.toBe(`${second}_1`);
+    expect(page1.get(`${first}_1`)?.handle).toBe(h1.handle);
+    expect(page2.get(`${second}_1`)?.handle).toBe(h2.handle);
   });
 });

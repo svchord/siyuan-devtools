@@ -114,9 +114,8 @@ export class BrowserManager {
   private browserPromise: Promise<Browser> | null = null;
   private electron: ElectronConnection | null = null;
   private electronPromise: Promise<ElectronConnection> | null = null;
-  private readonly electronConnections = new Set<ElectronConnection>();
-  private readonly disconnectedElectrons = new WeakSet<ElectronConnection>();
-  private readonly closedElectrons = new WeakSet<ElectronConnection>();
+  /** 仅存活的 electron 连接状态：active / closing；关闭或断开后立即从 Map 删除，避免强引用累积。 */
+  private readonly electronStates = new Map<ElectronConnection, 'active' | 'closing'>();
   private readonly contexts = new Map<string, BrowserContext>();
   private readonly pendingContexts = new Set<Promise<BrowserContext>>();
   private readonly closeController = new AbortController();
@@ -243,7 +242,7 @@ export class BrowserManager {
     const deadline = Date.now() + timeout;
     for (;;) {
       this.assertOpen();
-      if (this.disconnectedElectrons.has(conn)) return [];
+      if (this.electronStates.get(conn) !== 'active') return [];
       let appPages: Page[] = [];
       try {
         appPages = this.electronPagesList(conn).filter(
@@ -252,12 +251,7 @@ export class BrowserManager {
       } catch {
         return [];
       }
-      if (
-        appPages.length > 0 &&
-        !this.disconnectedElectrons.has(conn) &&
-        !this.closedElectrons.has(conn) &&
-        this.isElectronConnectionAlive(conn)
-      ) {
+      if (appPages.length > 0 && this.isElectronConnectionAlive(conn)) {
         return appPages;
       }
       if (appPages.length > 0) return [];
@@ -267,16 +261,15 @@ export class BrowserManager {
   }
 
   private clearElectron(conn: ElectronConnection): void {
-    this.electronConnections.delete(conn);
-    this.disconnectedElectrons.add(conn);
-    this.closedElectrons.add(conn);
+    if (!this.electronStates.has(conn)) return;
+    this.electronStates.delete(conn);
     if (this.electron !== conn) return;
     this.electron = null;
     this.options.onElectronDisconnected?.(conn);
   }
 
   private registerElectronConnection(conn: ElectronConnection): void {
-    this.electronConnections.add(conn);
+    this.electronStates.set(conn, 'active');
     if (conn.mode === 'launch') {
       conn.app.once('close', () => this.clearElectron(conn));
     } else {
@@ -285,7 +278,7 @@ export class BrowserManager {
   }
 
   private isElectronConnectionAlive(conn: ElectronConnection): boolean {
-    if (this.disconnectedElectrons.has(conn) || this.closedElectrons.has(conn)) return false;
+    if (this.electronStates.get(conn) !== 'active') return false;
     if (conn.mode === 'attach') return conn.browser.isConnected();
     try {
       const child = conn.app.process();
@@ -297,15 +290,14 @@ export class BrowserManager {
   }
 
   private async closeElectronConnection(conn: ElectronConnection): Promise<void> {
-    if (this.closedElectrons.has(conn)) return;
-    this.closedElectrons.add(conn);
-    this.electronConnections.delete(conn);
-    this.disconnectedElectrons.add(conn);
+    if (this.electronStates.get(conn) !== 'active') return;
+    this.electronStates.set(conn, 'closing');
     if (conn.mode === 'launch') {
       await closeWithTimeout(() => conn.app.close(), 5_000);
     } else {
       await closeWithTimeout(() => conn.browser.close(), 5_000);
     }
+    this.clearElectron(conn);
   }
 
   private async attachElectron(
@@ -587,7 +579,7 @@ export class BrowserManager {
       if (!this.closeController.signal.aborted) this.closeController.abort(closedError());
       const contexts = [...this.contexts.values()];
       this.contexts.clear();
-      const connections = [...this.electronConnections];
+      const connections = [...this.electronStates.keys()];
       const pending: Promise<unknown>[] = [];
       if (this.browserPromise) pending.push(this.browserPromise.then(() => undefined));
       if (this.electronPromise) pending.push(this.electronPromise.then(() => undefined));
@@ -596,12 +588,12 @@ export class BrowserManager {
       }
       this.electron = null;
       this.electronPromise = null;
-      this.electronConnections.clear();
       const browser = this.browser;
       this.browser = null;
       this.browserPromise = null;
       await Promise.allSettled(contexts.map((context) => context.close()));
       await Promise.allSettled(connections.map((connection) => this.closeElectronConnection(connection)));
+      this.electronStates.clear();
       await settleWithTimeout(pending, 5_000);
       if (browser) await closeWithTimeout(() => browser.close(), 5_000);
     })();

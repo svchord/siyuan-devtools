@@ -5,12 +5,13 @@
  */
 import type { BrowserContext, ElectronApplication, Page } from 'playwright-core';
 import { BrowserManager, type ElectronConnection } from './BrowserManager.ts';
-import { deviceNameFor, deviceProfile } from './config/device.ts';
+import { deviceNameFor, deviceProfile, type DeviceProfile } from './config/device.ts';
 import { ServerConfig } from './config/ServerConfig.ts';
 import { resolveTargetChoice, type TargetKind } from './config/target.ts';
-import { detectFrontendFromUrl, validateUrl } from './config/url.ts';
+import { detectFrontendFromUrl, validateUrl, type Frontend } from './config/url.ts';
 import { parseViewport, viewportFor, type Viewport } from './config/viewport.ts';
 import { McpPage } from './McpPage.ts';
+import type { Density, ThemeMode } from './page-scripts/types.ts';
 import { PageRegistry } from './page/PageRegistry.ts';
 import type { ElectronMode, NewPageArgs, PageInfo } from './types.ts';
 import { EnvironmentError, UserError, describeError } from './utils/errors.ts';
@@ -163,6 +164,41 @@ export class McpContext {
     return promise;
   }
 
+  private createPageEntry(input: {
+    id: number;
+    page: Page;
+    context: BrowserContext;
+    meta: PageDiscoveryMeta;
+    frontend: Frontend;
+    viewport: Viewport;
+    device?: string | null;
+    deviceProfile?: DeviceProfile | null;
+    theme?: ThemeMode | null;
+    density?: Density | null;
+  }): McpPage {
+    const { meta } = input;
+    return new McpPage({
+      id: input.id,
+      page: input.page,
+      context: input.context,
+      contextKey: meta.contextKey,
+      target: meta.target,
+      electronMode: meta.electronMode,
+      frontend: input.frontend,
+      viewport: { ...input.viewport },
+      device: input.device ?? null,
+      deviceProfile: input.deviceProfile ?? null,
+      theme: input.theme ?? null,
+      density: input.density ?? null,
+      allowInsecure: this.config.allowInsecure,
+      pathPolicy: this.pathPolicy,
+      electronApp: meta.electronApp,
+      allocateSnapshotId: this.allocateSnapshotId,
+      onClose: () => this.handlePageClosed(input.id),
+      ...this.pageDiscoveryHooks(meta),
+    });
+  }
+
   private async discoverPage(page: Page, meta: PageDiscoveryMeta): Promise<McpPage | null> {
     if (this.closing || this.closed || this.dismissedPages.has(page) || page.isClosed()) return null;
     const existing = this.registry.findByPlaywrightPage(page);
@@ -186,25 +222,13 @@ export class McpContext {
     const frontend = detectFrontendFromUrl(page.url()) ?? (meta.target === 'electron' ? 'app' : 'desktop');
     const id = this.nextPageId;
     this.nextPageId += 1;
-    const entry = new McpPage({
+    const entry = this.createPageEntry({
       id,
       page,
       context,
-      contextKey: meta.contextKey,
-      target: meta.target,
-      electronMode: meta.electronMode,
+      meta,
       frontend,
-      viewport: { ...viewportFor(frontend) },
-      device: null,
-      deviceProfile: null,
-      theme: null,
-      density: null,
-      allowInsecure: this.config.allowInsecure,
-      pathPolicy: this.pathPolicy,
-      electronApp: meta.electronApp,
-      allocateSnapshotId: this.allocateSnapshotId,
-      onClose: () => this.handlePageClosed(id),
-      ...this.pageDiscoveryHooks(meta),
+      viewport: viewportFor(frontend),
     });
     this.registry.register(entry);
     // 自动发现不抢占当前选中页；只有此前没有任何页面时才设为选中。
@@ -304,30 +328,19 @@ export class McpContext {
   ): Promise<McpPage> {
     const id = this.nextPageId;
     this.nextPageId += 1;
-    const entry = new McpPage({
+    const meta: PageDiscoveryMeta = {
+      target: 'electron',
+      contextKey: '__electron__',
+      electronMode: conn.mode,
+      electronApp: conn.mode === 'launch' ? conn.app : null,
+    };
+    const entry = this.createPageEntry({
       id,
       page,
       context: page.context(),
-      contextKey: '__electron__',
-      target: 'electron',
-      electronMode: conn.mode,
+      meta,
       frontend: 'app',
-      viewport: { ...viewportFor('desktop') },
-      device: null,
-      deviceProfile: null,
-      theme: null,
-      density: null,
-      allowInsecure: this.config.allowInsecure,
-      pathPolicy: this.pathPolicy,
-      electronApp: conn.mode === 'launch' ? conn.app : null,
-      allocateSnapshotId: this.allocateSnapshotId,
-      onClose: () => this.handlePageClosed(id),
-      ...this.pageDiscoveryHooks({
-        target: 'electron',
-        contextKey: '__electron__',
-        electronMode: conn.mode,
-        electronApp: conn.mode === 'launch' ? conn.app : null,
-      }),
+      viewport: viewportFor('desktop'),
     });
     this.registry.register(entry);
     this.initializingPages.add(id);
@@ -466,24 +479,17 @@ export class McpContext {
     const page = await context.newPage();
     const id = this.nextPageId;
     this.nextPageId += 1;
-    const entry = new McpPage({
+    const entry = this.createPageEntry({
       id,
       page,
       context,
-      contextKey: key,
-      target: 'browser',
-      electronMode: null,
+      meta: browserMeta,
       frontend,
       viewport,
       device: deviceName,
       deviceProfile: profile,
       theme: args.theme ?? null,
       density: args.density ?? null,
-      allowInsecure: this.config.allowInsecure,
-      pathPolicy: this.pathPolicy,
-      allocateSnapshotId: this.allocateSnapshotId,
-      onClose: () => this.handlePageClosed(id),
-      ...this.pageDiscoveryHooks(browserMeta),
     });
     const previousSelected = this.registry.selectedId;
     this.registry.register(entry);
@@ -521,7 +527,8 @@ export class McpContext {
   async closePage(pageId: number): Promise<{ closed: number; remaining: number[] }> {
     const entry = this.getPage(pageId);
     if (!entry.closesUnderlyingPage) {
-      // electron：只解除 MCP 跟踪，不关闭桌面窗口；窗口本身关闭仍由 page close 事件处理。
+      // electron：只解除 MCP 跟踪，不关闭桌面窗口；解除前清掉 pending 弹窗避免残留模态框。
+      await entry.dialogCollector.dismissAllPending().catch(() => undefined);
       this.dismissedPages.add(entry.page);
       this.disposePageQueue(pageId, new UserError(`页面 ${pageId} 已关闭`, 'PAGE_CLOSED'));
       try {
@@ -534,6 +541,7 @@ export class McpContext {
     if (this.registry.size <= 1) {
       throw new UserError('不能关闭最后一个页面；直接结束 MCP 会话或新建页面后再关', 'LAST_PAGE');
     }
+    await entry.dialogCollector.dismissAllPending().catch(() => undefined);
     this.disposePageQueue(pageId, new UserError(`页面 ${pageId} 已关闭`, 'PAGE_CLOSED'));
     this.registry.unregister(pageId);
     await entry.dispose().catch(() => undefined);

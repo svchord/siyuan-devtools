@@ -5,7 +5,7 @@ export const scenario = {
   name: 'fixture-core',
   description: '夹具页：语义定位、A11y 快照、性能指标、原生 dialog 与 emulate',
   async run(ctx) {
-    const { json, call, textOf, fixtureUrl, fixtureOnly } = ctx;
+    const { json, call, expectError, textOf, fixtureUrl, fixtureOnly } = ctx;
 
     const created = await json('new_page', { target: 'browser', url: fixtureUrl, frontend: 'desktop' });
     const pageId = created.page.pageId;
@@ -94,15 +94,35 @@ export const scenario = {
       (await json('evaluate_script', { pageId, function: '() => window.__nativePromptValues.at(-1)' })).result,
       '思源输入'
     );
+    // 动作之外的延迟弹窗不再被静默 dismiss：保持 pending，阻塞交互工具并可用 handle_dialog 显式处理。
     await json('click', { pageId, selector: '#delayed-dialog' });
     await new Promise((resolveWait) => setTimeout(resolveWait, 900));
-    const dialogList = await json('list_dialogs', { pageId, pageSize: 50 });
+    let dialogList = await json('list_dialogs', { pageId, pageSize: 50 });
     assert.ok(dialogList.total >= 4);
     assert.equal(dialogList.dialogs[0].id, 1);
     const delayedRecord = dialogList.dialogs.find((item) => item.message === '延迟确认');
     assert.ok(delayedRecord, 'list_dialogs should include delayed dialog outside action');
-    assert.equal(delayedRecord.action, 'dismissed');
-    assert.equal(delayedRecord.outcome, 'dismissed');
+    assert.equal(delayedRecord.action, 'pending');
+    assert.equal(delayedRecord.outcome, 'pending');
+    // 模态 confirm 阻塞渲染主线程：访问页面 JS 的工具提前报 DIALOG_OPEN 而不是挂起超时。
+    await expectError('evaluate_script', { pageId, function: '() => window.__delayedResults' }, 'DIALOG_OPEN');
+    await expectError('take_snapshot', { pageId }, 'DIALOG_OPEN');
+
+    await expectError('click', { pageId, selector: '#key-button' }, 'DIALOG_OPEN');
+    const handledLate = await json('handle_dialog', { pageId, id: delayedRecord.id, action: 'dismiss' });
+    assert.equal(handledLate.ok, true);
+    assert.equal(handledLate.dialog.outcome, 'dismissed');
+    assert.deepEqual((await json('evaluate_script', { pageId, function: '() => window.__delayedResults' })).result, [false]);
+    await expectError('handle_dialog', { pageId, id: delayedRecord.id, action: 'accept' }, 'DIALOG_NOT_FOUND');
+    assert.equal((await json('click', { pageId, selector: '#key-button' })).ok, true);
+
+    // 省略 id 时处理最近一个 pending prompt，并把 promptText 传给页面。
+    await json('click', { pageId, selector: '#delayed-prompt' });
+    await new Promise((resolveWait) => setTimeout(resolveWait, 900));
+    const acceptedLate = await json('handle_dialog', { pageId, action: 'accept', promptText: '事后输入' });
+    assert.equal(acceptedLate.dialog.type, 'prompt');
+    assert.equal(acceptedLate.dialog.outcome, 'accepted');
+    assert.deepEqual((await json('evaluate_script', { pageId, function: '() => window.__delayedPromptResults' })).result, ['事后输入']);
 
     if (fixtureOnly) {
       const fixtureEmulate = await json('emulate', {

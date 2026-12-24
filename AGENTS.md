@@ -19,7 +19,7 @@
 面向 agent 的思源前端 MCP server / daemon CLI，工具面参考 Chrome DevTools MCP（小工具、`pageId` 路由、语义摘要/JSON、重资产给路径）。
 
 - 使用 `pnpm`（Node >= 22.18）；改代码后跑 `pnpm run check`，涉及构建入口/MCP 握手/CLI 再跑 `pnpm run test:smoke`；真实思源/Chrome 不可用时说明未验证，不假装跑过。
-- 架构边界：工具 schema 在 `src/tools/` 并派生 CLI 参数；target 差异只放 `src/drivers/PageDriver.ts`；快照引用留在 Node 侧 `src/SnapshotStore.ts`；改工具面时同步 `skills/siyuan-devtools/` 和 `README.md`。
+- 架构边界：工具 schema 在 `src/tools/` 并派生 CLI 参数；页面渲染级 target 差异（视口/设备模拟、截图、焦点模拟与 bringToFront）放 `src/drivers/PageDriver.ts`，窗口采纳/新建/关闭语义差异由 `src/McpContext.ts`、`src/BrowserManager.ts` 显式处理；快照引用留在 Node 侧 `src/SnapshotStore.ts`（uid 句柄不存页面 window；CDP 桥接临时 global 必须在返回前清理）；改工具面时同步 `skills/siyuan-devtools/` 和 `README.md`。
 - 提交遵循 Conventional Commits（commitlint + husky，header <= 100，不 `--no-verify`）；保护工作区已有未提交改动，禁止 `git reset --hard`、`git checkout -- .`、`git clean -fd` 等破坏性操作，只改任务范围内文件。
 
 更多结构与命令见 `README.md`。

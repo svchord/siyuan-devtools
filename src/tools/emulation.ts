@@ -18,7 +18,6 @@ export const resizePageSchema = {
   width: z.number().int().positive().describe('宽度 px'),
   height: z.number().int().positive().describe('高度 px'),
 };
-export type ResizePageArgs = ResolvedArgs<typeof resizePageSchema>;
 
 const emulate = definePageTool(emulateSchema);
 const resizePage = definePageTool(resizePageSchema);
@@ -28,11 +27,8 @@ export const emulationTools: AnyToolDefinition[] = [
     name: 'emulate',
     title: 'Emulate',
     description:
-      '调整当前页面的视口与外观：viewport（宽x高）、思源 theme（light/dark）、density（default/compact）、colorScheme 与 reducedMotion。\n\n'
-      + '每次调用是整组替换：没传的字段会被清除并回退到首次 override 前的状态（一次传全）。'
-      + 'theme/density 会记为该页的显式 override（navigate_page 后回放）；返回的 appearance 是现读的 observed 状态。'
-      + 'electron launch 模式调整桌面窗口内容尺寸（受最小尺寸限制，以返回的 appearance.viewport 为准）；attach 模式与 browser 模式用 CDP 模拟视口。'
-      + '切换前端 desktop/mobile 请用 new_page(target:"browser", frontend:...)。',
+      '调整视口与思源外观（theme/density/colorScheme/reducedMotion），整组替换：未传字段回退首次 override 前状态。\n\n'
+      + 'overrides 成功后提交并在导航后回放；electron launch 改窗口尺寸，attach/browser 用 CDP 模拟；切换前端用 new_page。',
     annotations: MUTATING,
     // 视口模拟在 Electron 下会改真实窗口尺寸，与其它页面操作互斥。
     concurrency: 'exclusive',

@@ -39,6 +39,22 @@ describe('CLI handleResponse', () => {
     expect(await handleResponse(response, 'json')).toBe('{"pages":[]}');
   });
 
+  it('textWithStructuredResult 的 JSON 输出从 content 补回 text 字段', async () => {
+    const response = textWithStructuredResult('- button "ok" [uid=1_1]', {
+      pageId: 1,
+      mode: 'dom',
+      count: 1,
+      truncated: false,
+    });
+    expect(JSON.parse(await handleResponse(response, 'json'))).toEqual({
+      pageId: 1,
+      mode: 'dom',
+      count: 1,
+      truncated: false,
+      text: '- button "ok" [uid=1_1]',
+    });
+  });
+
   it('JSON 错误输出解析为结构化对象', async () => {
     const response = toolError(new UserError('页面不存在', 'PAGE_NOT_FOUND'));
     expect(JSON.parse(await handleResponse(response, 'json'))).toEqual({

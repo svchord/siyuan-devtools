@@ -5,7 +5,15 @@ import type { Target } from '../types.ts';
 import { UserError, describeError } from '../utils/errors.ts';
 
 export type ResolvedTarget =
-  | { kind: 'snapshot'; uid: string; handle: ElementHandle; selector: string | null; label: string }
+  | {
+      kind: 'snapshot';
+      uid: string;
+      handle: ElementHandle;
+      selector: string | null;
+      nodeId?: number;
+      backendNodeId?: number;
+      label: string;
+    }
   | { kind: 'selector'; selector: string; locator: Locator; label: string };
 
 function cssAttributeValue(value: string): string {
@@ -59,7 +67,15 @@ export class ElementResolver {
     }
     if (hasUid) {
       const entry = await this.getSnapshotEntry(uid!);
-      return { kind: 'snapshot', uid: uid!, handle: entry.handle, selector: entry.selector, label: `uid=${uid}` };
+      return {
+        kind: 'snapshot',
+        uid: uid!,
+        handle: entry.handle,
+        selector: entry.selector,
+        ...(entry.nodeId !== undefined ? { nodeId: entry.nodeId } : {}),
+        ...(entry.backendNodeId !== undefined ? { backendNodeId: entry.backendNodeId } : {}),
+        label: `uid=${uid}`,
+      };
     }
     if (hasSelector) {
       const locator = await this.resolveSelectorLocator(selector!);
@@ -115,28 +131,5 @@ export class ElementResolver {
       );
     }
     return locator;
-  }
-
-  /**
-   * uid 目标要用于必须走 CSS 选择器的路径（拖拽、伪元素 CDP）时，先确认选择器仍指向同一元素；
-   * 不一致说明 DOM 已变化，报 STALE_UID 而不是操作到别的元素。
-   */
-  async verifiedSelector(target: ResolvedTarget): Promise<string> {
-    if (target.kind === 'selector') return target.selector;
-    if (!target.selector) {
-      throw new UserError(`uid ${target.uid} 缺少快照选择器；请重新调用 take_snapshot`, 'STALE_UID');
-    }
-    const same = await target.handle
-      .evaluate((el: Element, selector: string) => document.querySelector(selector) === el, target.selector)
-      .catch(() => false);
-    if (!same) {
-      throw new UserError(`页面已变化，uid ${target.uid} 已失效；请重新调用 take_snapshot`, 'STALE_UID');
-    }
-    return target.selector;
-  }
-
-  async locatorForTarget(target: ResolvedTarget): Promise<Locator> {
-    if (target.kind === 'selector') return target.locator;
-    return this.#page.locator(await this.verifiedSelector(target));
   }
 }

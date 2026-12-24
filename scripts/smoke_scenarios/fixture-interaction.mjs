@@ -1,6 +1,6 @@
 /** 场景：夹具页交互与回归。覆盖输入、伪元素几何、wait_for 超时、快照、网络、样式来源与多页面路由。 */
 import assert from 'node:assert/strict';
-import { existsSync, rmSync, statSync } from 'node:fs';
+import { existsSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -38,6 +38,37 @@ export const scenario = {
     });
     assert.equal(selectValue.result, 'b');
 
+    // type_text：不带目标输入到当前焦点（Protyle 式 contenteditable），带目标先聚焦再逐键输入。
+    await json('click', { pageId, selector: '#protyle-like' });
+    const typed = await json('type_text', { pageId, text: '逐键ABC' });
+    assert.equal(typed.ok, true);
+    assert.equal(typed.typed, 5);
+    const protyleText = await json('evaluate_script', {
+      pageId,
+      function: '() => ({ text: document.getElementById("protyle-like").textContent, inputs: window.__protyleInputs })',
+    });
+    assert.ok(protyleText.result.text.includes('逐键ABC'), `type_text should insert text into contenteditable, got ${protyleText.result.text}`);
+    assert.ok(protyleText.result.inputs.length > 0, 'type_text should trigger real input events');
+    await json('type_text', { pageId, selector: '#text-input', text: 'XYZ' });
+    assert.equal(
+      (await json('evaluate_script', { pageId, function: '() => document.getElementById("text-input").value' })).result.includes('XYZ'),
+      true
+    );
+
+    // upload_file：input[type=file] 直传与按钮触发 filechooser 两种模式，以及错误路径。
+    const uploadA = join(tempDir, 'upload-a.txt');
+    const uploadB = join(tempDir, 'upload-b.txt');
+    writeFileSync(uploadA, 'alpha-content');
+    writeFileSync(uploadB, 'beta-content');
+    const directUpload = await json('upload_file', { pageId, selector: '#file-input', files: [uploadA] });
+    assert.equal(directUpload.mode, 'input');
+    assert.deepEqual((await json('evaluate_script', { pageId, function: '() => window.__inputFiles' })).result, ['upload-a.txt']);
+    const chooserUpload = await json('upload_file', { pageId, selector: '#file-trigger', files: [uploadB] });
+    assert.equal(chooserUpload.mode, 'filechooser');
+    assert.deepEqual((await json('evaluate_script', { pageId, function: '() => window.__chooserFiles' })).result, ['upload-b.txt']);
+    await expectError('upload_file', { pageId, selector: '#file-input', files: [join(tempDir, 'missing-upload.txt')] }, 'FILE_NOT_FOUND');
+    await expectError('upload_file', { pageId, selector: '#file-input', files: [join(homedir(), 'syd-outside-upload.txt')] }, 'PATH_NOT_ALLOWED');
+
     await json('click', { pageId, selector: '#key-button' });
     const pressed = await json('press_key', { pageId, key: 'k' });
     assert.equal(pressed.ok, true);
@@ -67,6 +98,44 @@ export const scenario = {
     );
     const uidStyles = await json('get_css_styles', { pageId, uid: keyButtonUid });
     assert.ok(uidStyles.box && uidStyles.box.width > 0, 'get_css_styles by uid should measure the element');
+    // 默认 DOM 快照直接给出思源属性令牌（可从中提取 blockId 做语义定位），且不混入内联 data-type span 噪声。
+    const domSnapForAttrs = textOf(await call('take_snapshot', { pageId, maxElements: 200 }));
+    const semanticLine = domSnapForAttrs.split('\n').find((line) => line.includes('思源语义块')) ?? '';
+    assert.ok(semanticLine.includes('blockId="20241222-smoke-block"') && semanticLine.includes('dataType="NodeParagraph"'), `DOM snapshot should output SiYuan attributes: ${semanticLine}`);
+    assert.ok(!domSnapForAttrs.includes('dataType="strong"'), 'inline data-type=strong span should not flood DOM snapshot');
+    const snapshotBlockId = /blockId="([^"]+)"/.exec(semanticLine)?.[1];
+    assert.equal(snapshotBlockId, '20241222-smoke-block');
+    await json('click', { pageId, blockId: snapshotBlockId });
+    assert.equal((await json('evaluate_script', { pageId, function: '() => window.__semanticClicks' })).result, 1);
+
+    // Shadow DOM：DOM 快照遍历到 shadow 内元素并给 uid，可用 uid 点击和读规则（句柄桥接无 CSS selector 也可读）。
+    const shadowLine = domSnapForAttrs.split('\n').find((line) => line.includes('Shadow 按钮')) ?? '';
+    assert.ok(shadowLine.includes('blockId="shadow-btn-1"'), `shadow element should appear in DOM snapshot: ${shadowLine}`);
+    const shadowUid = /\[uid=(\d+_\d+)\]/.exec(shadowLine)?.[1];
+    await json('click', { pageId, uid: shadowUid });
+    assert.equal((await json('evaluate_script', { pageId, function: '() => window.__shadowClicks' })).result, 1);
+    const shadowRules = await json('get_css_styles', { pageId, uid: shadowUid, includeMatchedRules: true, pageSize: 50 });
+    assert.ok(shadowRules.matchedRules.some((rule) => rule.selector.includes('button')), 'shadow DOM uid styles should resolve via handle bridge');
+    const axSnap = await call('take_snapshot', { pageId, mode: 'accessibility', maxElements: 200 });
+    assert.equal(axSnap.structuredContent.mode, 'accessibility');
+    const axText = textOf(axSnap);
+    const axButtonLine = axText.split('\n').find((line) => line.includes('按键目标') && line.includes('[uid=')) ?? '';
+    const axUid = /\[uid=(\d+_\d+)\]/.exec(axButtonLine)?.[1];
+    assert.ok(axUid, 'AX snapshot built via backendNodeId should include button uid');
+    await json('click', { pageId, uid: axUid });
+    // 再做一次 AX 子树快照，确认 selector 子树过滤与句柄解析无交叉污染。
+    const axSub = await call('take_snapshot', { pageId, mode: 'accessibility', selector: '#modal-panel', maxElements: 50 });
+    assert.ok(textOf(axSub).includes('弹窗按钮'), `AX subtree snapshot should contain modal button: ${textOf(axSub)}`);
+    assert.ok(axSub.structuredContent.count > 0, 'AX subtree snapshot should resolve elements');
+    // CDP 桥接临时 global 必须在返回前全部清理，页面 window 不留句柄表。
+    assert.deepEqual(
+      (await json('evaluate_script', { pageId, function: '() => Object.keys(globalThis).filter((k) => k.startsWith("__syd_"))' })).result,
+      []
+    );
+    // 语法检查只在页面侧执行，浏览器 SyntaxError 映射为 INVALID_SCRIPT。
+    await expectError('evaluate_script', { pageId, format: 'script', function: 'const broken = (' }, 'INVALID_SCRIPT');
+    // 另一次同页快照不应影响另一个页面的 uid；跨页面快照隔离在 mobile 页面创建后一并验证。
+
     const modalSnapshot = await call('take_snapshot', { pageId, selector: '#modal-panel', verbose: true });
     assert.match(textOf(modalSnapshot), /弹窗按钮/);
     assert.match(textOf(modalSnapshot), /设置页文字/);
@@ -112,6 +181,9 @@ export const scenario = {
     await expectError('wait_for', { pageId, text: ['__definitely_missing_12345__'], visible: true, timeout: 400 }, 'WAIT_TIMEOUT');
     assert.ok(Date.now() - missingStarted >= 300, 'wait_for should actually wait for the timeout');
     await expectError('wait_for', { pageId, text: ['隐藏文本'], visible: true, timeout: 300 }, 'WAIT_TIMEOUT');
+    assert.equal((await json('wait_for', { pageId, text: ['隐藏文本'], visible: false, timeout: 2000 })).ok, true, 'visible:false should match hidden text');
+    assert.equal((await json('wait_for', { pageId, text: ['跨节点文本匹配'], visible: true, timeout: 2000 })).ok, true, 'cross-span text should match');
+    await expectError('wait_for', { pageId, text: ['casesensitivetext'], visible: true, timeout: 250 }, 'WAIT_TIMEOUT');
 
     const dragged = await json('drag', {
       pageId,
@@ -145,7 +217,8 @@ export const scenario = {
     assert.equal(fixtureInlineShot.structuredContent.ok, true);
     assert.equal(fixtureInlineShot.structuredContent.pageId, pageId);
     const fixtureSnapshot = await call('take_snapshot', { pageId, selector: '#modal-panel', maxElements: 20 });
-    assert.equal(typeof fixtureSnapshot.structuredContent.snapshot, 'string');
+    assert.equal(fixtureSnapshot.structuredContent.mode, 'dom');
+    assert.equal('snapshot' in fixtureSnapshot.structuredContent, false, 'snapshot text should not be duplicated into structuredContent');
     assert.equal(typeof fixtureSnapshot.structuredContent.count, 'number');
 
     const fixtureConsole = await json('list_console_messages', { pageId, types: ['log'], pageSize: 20 });
@@ -172,9 +245,9 @@ export const scenario = {
     });
     assert.ok(
       matchedRules.matchedRules.some(
-        (rule) => rule.selector.includes('#switch-host::after') && rule.declarations.some((decl) => decl.property === 'width' && decl.active === true)
+        (rule) => rule.selector.includes('#switch-host::after') && rule.declarations.some((decl) => decl.property === 'width' && !('active' in decl))
       ),
-      'get_css_styles includeMatchedRules should locate active pseudo rule'
+      'get_css_styles includeMatchedRules should locate pseudo rule declarations without fake active tags'
     );
     const inheritedRules = await json('get_css_styles', {
       pageId,
@@ -197,10 +270,27 @@ export const scenario = {
     assert.ok(externalRule.url.endsWith('/fixture.css'));
     assert.ok(
       externalRule.declarations.some(
-        (decl) => decl.property === 'color' && decl.active === true && decl.resolved === 'rgb(1, 2, 3)'
+        (decl) => decl.property === 'color' && decl.value === 'rgb(1, 2, 3)' && !('resolved' in decl) && !('active' in decl)
       ),
-      'external rule color should be active and resolved'
+      'non-var color declaration should expose clean value without fake resolved/active'
     );
+    assert.equal(externalStyles.computed.color, 'rgb(1, 2, 3)');
+
+    // var() resolved 语义与规则优先级排序：失败声明的 resolved 是它自己的 var 值，而不是获胜颜色。
+    const varStyles = await json('get_css_styles', {
+      pageId,
+      selector: '#css-var-target',
+      includeMatchedRules: true,
+      pageSize: 50,
+    });
+    assert.equal(varStyles.computed.color, 'rgb(10, 20, 30)');
+    assert.equal(varStyles.matchedRules[0].selector, '#css-var-target', 'highest-specificity candidate rule should come first');
+    const losingRule = varStyles.matchedRules.find((rule) => rule.selector === '.losing-var');
+    assert.ok(losingRule, 'losing var rule should be present');
+    const losingColorDecl = losingRule.declarations.find((decl) => decl.property === 'color');
+    assert.equal(losingColorDecl.value, 'var(--fixture-losing)');
+    assert.match(losingColorDecl.resolved, /rgb\(200, 0, 0\)/);
+    assert.notEqual(losingColorDecl.resolved, varStyles.computed.color);
 
     // 网络列表与详情：小响应体内联，大响应体摘要 + 文件引用。
     const pingResult = await json('evaluate_script', {
@@ -262,6 +352,22 @@ export const scenario = {
     assert.equal(selectedMobile.page.selected, true);
     const selectedDesktop = await json('select_page', { pageId });
     assert.equal(selectedDesktop.page.selected, true);
+    // 在 mobile 页做快照不应使桌面页刚拿到的 uid 失效（严格代次只作用于同一页面）。
+    const freshDesktopSnap = textOf(await call('take_snapshot', { pageId, maxElements: 50 }));
+    const freshDomUid = /\[uid=(\d+_\d+)\]/.exec(freshDesktopSnap)?.[1];
+    assert.ok(freshDomUid);
+    await call('take_snapshot', { pageId: mobileId, maxElements: 20 });
+    assert.equal((await json('get_css_styles', { pageId, uid: freshDomUid })).box !== null, true);
+
+    // 额外页面遗留 pending 弹窗时 close_page 能自动 dismiss 并正常关闭，不残留模态框卡死。
+    const extraPage = await json('new_page', { target: 'browser', url: fixtureUrl, frontend: 'desktop' });
+    const extraId = extraPage.page.pageId;
+    await json('click', { pageId: extraId, selector: '#delayed-dialog' });
+    await new Promise((resolveWait) => setTimeout(resolveWait, 700));
+    assert.equal((await json('list_dialogs', { pageId: extraId })).dialogs.some((item) => item.outcome === 'pending'), true);
+    await json('select_page', { pageId });
+    const closedExtra = await json('close_page', { pageId: extraId });
+    assert.equal(closedExtra.closed, extraId);
     assert.equal((await json('list_pages')).pages.filter((page) => page.selected).length, 1);
 
     await expectError('click', { pageId, uid: '999_999' }, 'STALE_UID');

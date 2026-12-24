@@ -36,7 +36,7 @@
       ],
       "structuredContent": {
         "pageId": 1,
-        "snapshot": "snapshot text",
+        "mode": "dom",
         "count": 0,
         "truncated": false
       }
@@ -75,6 +75,7 @@
     "jsonError": "{\"code\":\"PAGE_NOT_FOUND\",\"message\":\"页面不存在: 7\"}",
     "mdObject": "{\"pages\":[]}",
     "mdError": "{\"code\":\"PAGE_NOT_FOUND\",\"message\":\"页面不存在: 7\"}",
-    "mdText": "snapshot text"
+    "mdText": "snapshot text",
+    "jsonText": "{\"pageId\":1,\"mode\":\"dom\",\"count\":0,\"truncated\":false,\"text\":\"snapshot text\"}"
   }
 }

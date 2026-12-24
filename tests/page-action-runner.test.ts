@@ -127,7 +127,7 @@ describe('PageActionRunner', () => {
 
   it('未显式传 dialog 策略时默认 accept=false，并在动作失败后恢复', async () => {
     const { page } = fakeActionPage();
-    const policies: DialogPolicy[] = [];
+    const policies: Array<DialogPolicy | null> = [];
     let restored = false;
     const runner = new PageActionRunner(page, {
       setDialogPolicy: (policy) => {

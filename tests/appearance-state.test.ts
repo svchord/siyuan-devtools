@@ -1,7 +1,8 @@
 /** requested（override）与 observed（页面现状）分离：不缓存观察值，导航只回放显式 override。 */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserContext, Page } from 'playwright-core';
-import { AppearanceController } from '../src/page/AppearanceController.ts';
+import { AppearanceController, observedDensityOf } from '../src/page/AppearanceController.ts';
+import { applyDensity } from '../src/page-scripts/appearance.ts';
 import { McpPage } from '../src/McpPage.ts';
 
 interface SetupBehavior {
@@ -71,6 +72,10 @@ function setup(behavior: SetupBehavior = {}) {
   });
   return { mcpPage, applied, state };
 }
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 const EMPTY_OVERRIDES = { viewport: null, theme: null, density: null, colorScheme: null, reducedMotion: null };
 
@@ -205,5 +210,82 @@ describe('emulate 整组替换', () => {
 
     await controller.emulate({});
     expect(appliedViewports.at(-1)).toEqual({ width: 1536, height: 816 });
+  });
+});
+
+describe('density 非循环交叉校验', () => {
+  it('data-ui-density 与内存 appearance.compactMode 不一致时返回 null，emulate 校验拒绝', async () => {
+    expect(observedDensityOf({ uiDensity: 'compact', compactMode: false })).toBeNull();
+    expect(observedDensityOf({ uiDensity: 'compact', compactMode: true })).toBe('compact');
+    expect(observedDensityOf({ uiDensity: null, compactMode: false })).toBe('default');
+
+    const controller = new AppearanceController({
+      page: {
+        evaluate: async (fn: { name?: string }) =>
+          fn?.name === 'readAppearance'
+            ? {
+                frontend: 'desktop',
+                themeMode: 'light',
+                uiDensity: 'compact',
+                compactMode: false,
+                mode: 0,
+                url: 'http://127.0.0.1:6806/stage/build/desktop/',
+                title: 'SiYuan',
+                viewport: { width: 1280, height: 800, dpr: 1 },
+              }
+            : undefined,
+      } as unknown as Page,
+      frontend: 'desktop',
+      initialViewport: { width: 1280, height: 800 },
+      initialTheme: null,
+      initialDensity: null,
+      applyViewport: async (viewport) => viewport,
+      settle: async () => undefined,
+    });
+    await expect(controller.emulate({ density: 'compact' })).rejects.toMatchObject({
+      code: 'PAGE_ACTION_FAILED',
+      message: expect.stringContaining('不一致'),
+    });
+    expect(controller.overrides).toEqual(EMPTY_OVERRIDES);
+  });
+
+  it('applyDensity 同步内存配置、data-ui-density 和开关控件，并触发 resize 而不写网络', async () => {
+    const attrs = new Map<string, string>();
+    const root = {
+      hasAttribute: (name: string) => attrs.has(name),
+      setAttribute: (name: string, value: string) => {
+        attrs.set(name, value);
+      },
+      removeAttribute: (name: string) => {
+        attrs.delete(name);
+      },
+    };
+    const input = { checked: false };
+    const config = { compactMode: false };
+    const resizeEvents: string[] = [];
+    const fakeWindow = {
+      siyuan: { isReady: true, config: { appearance: config } },
+      dispatchEvent: (event: { type: string }) => {
+        resizeEvents.push(event.type);
+        return true;
+      },
+    };
+    vi.stubGlobal('window', fakeWindow);
+    vi.stubGlobal('document', {
+      documentElement: root,
+      querySelectorAll: () => [input],
+    });
+
+    applyDensity('compact');
+    expect(attrs.get('data-ui-density')).toBe('compact');
+    expect(config.compactMode).toBe(true);
+    expect(input.checked).toBe(true);
+    expect(resizeEvents).toEqual(['resize']);
+
+    applyDensity('default');
+    expect(attrs.has('data-ui-density')).toBe(false);
+    expect(config.compactMode).toBe(false);
+    expect(input.checked).toBe(false);
+    expect(resizeEvents).toEqual(['resize', 'resize']);
   });
 });

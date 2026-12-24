@@ -54,25 +54,27 @@ export class SnapshotBuilder {
       if (meta.error === 'SELECTOR_NOT_FOUND') {
         throw new UserError(`take_snapshot 的 selector 找不到元素：${args.selector ?? ''}`, 'ELEMENT_NOT_FOUND');
       }
-      const selectors = await resultHandle.evaluate((result: { selectors: string[] }) => result.selectors);
+      const selectors = await resultHandle.evaluate(
+        (result: { selectors: Array<string | null> }) => result.selectors
+      );
       const elementsHandle = await resultHandle.getProperty('elements');
       try {
         const properties = await elementsHandle.getProperties();
+        const retained = new Set<unknown>();
         try {
           for (let index = 0; index < meta.count; index += 1) {
             const property = properties.get(String(index));
             const element: ElementHandle | null = property?.asElement() ?? null;
-            if (!element) {
+            if (!element || !property) {
               throw new Error(`take_snapshot 的第 ${index + 1} 个元素无法解析为 ElementHandle`);
             }
+            retained.add(property);
             entries.push({ handle: element, selector: selectors[index] ?? null });
           }
         } finally {
-          // 释放数组的 length / 越界属性句柄；元素句柄本身由 SnapshotStore 持有。
-          for (const [key, property] of properties) {
-            if (!/^\d+$/.test(key) || Number(key) >= meta.count) {
-              await property.dispose().catch(() => undefined);
-            }
+          // 未交给 SnapshotStore 的属性句柄（length、越界及中途失败项）全部释放。
+          for (const property of properties.values()) {
+            if (!retained.has(property)) await property.dispose().catch(() => undefined);
           }
         }
       } finally {

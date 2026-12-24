@@ -20,6 +20,8 @@ export interface ObservedAppearance {
   frontend: string | null;
   themeMode: string | null;
   uiDensity: string | null;
+  compactMode?: boolean | null;
+  mode?: number | null;
   url: string;
   title: string;
   viewport: { width: number; height: number; dpr: number };
@@ -70,6 +72,30 @@ export function parseAppearanceDensity(value: string | null): Density | null {
   if (value === 'compact') return 'compact';
   if (value === 'default' || value === null) return 'default';
   return null;
+}
+
+/** 交叉校验 data-theme-mode 与内存 appearance.mode（0=light,1=dark）；不一致时返回 null。 */
+export function observedThemeOf(appearance: Pick<ObservedAppearance, 'themeMode' | 'mode'>): ThemeMode | null {
+  const attrTheme = parseAppearanceTheme(appearance.themeMode);
+  if (typeof appearance.mode === 'number') {
+    const configTheme = appearance.mode === 1 ? 'dark' : appearance.mode === 0 ? 'light' : null;
+    if (configTheme && attrTheme && configTheme !== attrTheme) return null;
+    return attrTheme ?? configTheme;
+  }
+  return attrTheme;
+}
+
+/** 交叉校验 data-ui-density 与内存 appearance.compactMode；不一致时返回 null。 */
+export function observedDensityOf(
+  appearance: Pick<ObservedAppearance, 'uiDensity' | 'compactMode'>
+): Density | null {
+  const attrDensity = parseAppearanceDensity(appearance.uiDensity);
+  if (typeof appearance.compactMode === 'boolean') {
+    const configDensity: Density = appearance.compactMode ? 'compact' : 'default';
+    if (attrDensity !== configDensity) return null;
+    return configDensity;
+  }
+  return attrDensity;
 }
 
 export class AppearanceController {
@@ -131,8 +157,8 @@ export class AppearanceController {
       const width = Math.round(appearance.viewport?.width ?? 0);
       const height = Math.round(appearance.viewport?.height ?? 0);
       if (width > 0 && height > 0) viewport = { width, height };
-      theme = parseAppearanceTheme(appearance.themeMode);
-      density = parseAppearanceDensity(appearance.uiDensity);
+      theme = observedThemeOf(appearance);
+      density = observedDensityOf(appearance);
     } catch {
       // 读不到现状时退回构造时的目标视口与默认外观。
     }
@@ -189,14 +215,18 @@ export class AppearanceController {
       }
       const problems: string[] = [];
       const expectedTheme = next.theme ?? this.#baseline?.theme ?? null;
-      const observedTheme = parseAppearanceTheme(appearance.themeMode);
+      const observedTheme = observedThemeOf(appearance);
       if (expectedTheme !== null && observedTheme !== expectedTheme) {
-        problems.push(`theme 期望 ${expectedTheme}，实际 ${observedTheme ?? '(未设置)'}`);
+        problems.push(`theme 期望 ${expectedTheme}，实际 ${observedTheme ?? '(未设置或属性与配置不一致)'}`);
       }
       const expectedDensity = next.density ?? this.#baseline?.density ?? 'default';
-      const observedDensity = parseAppearanceDensity(appearance.uiDensity) ?? 'default';
-      if (observedDensity !== expectedDensity) {
-        problems.push(`density 期望 ${expectedDensity}，实际 ${observedDensity}`);
+      const observedDensity = observedDensityOf(appearance);
+      if (observedDensity === null) {
+        problems.push(`density 的 data-ui-density 与 appearance.compactMode 不一致`);
+      }
+      const effectiveDensity = observedDensity ?? 'default';
+      if (observedDensity !== null && effectiveDensity !== expectedDensity) {
+        problems.push(`density 期望 ${expectedDensity}，实际 ${effectiveDensity}`);
       }
       if (problems.length > 0) {
         throw new UserError(`外观校验失败：${problems.join('；')}`, 'PAGE_ACTION_FAILED');

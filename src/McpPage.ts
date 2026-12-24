@@ -3,10 +3,9 @@
  * 页面元数据、console/network/dialog 收集、设备/视口模拟、快照与输入操作都收敛在页面对象内，
  * McpContext 只负责目标解析、生命周期与任务调度。
  */
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, stat, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import type { BrowserContext, ElectronApplication, ElementHandle, Frame, JSHandle, Locator, Page } from 'playwright-core';
-import { Script } from 'node:vm';
+import type { BrowserContext, ElectronApplication, ElementHandle, Frame, Page } from 'playwright-core';
 import { defaultArtifactStore } from './ArtifactStore.ts';
 import { DialogCollector } from './collectors/DialogCollector.ts';
 import { NetworkCollector } from './collectors/NetworkCollector.ts';
@@ -18,7 +17,6 @@ import { validateViewport, type Viewport } from './config/viewport.ts';
 import {
   ready,
   settle,
-  textPresent,
   readPerformanceSnapshot as readPerformanceSnapshotScript,
   waitForDomStable as waitForDomStableScript,
   type Density,
@@ -26,7 +24,7 @@ import {
   type ThemeMode,
 } from './page-scripts/index.ts';
 import { AccessibilitySnapshotBuilder } from './page/AccessibilitySnapshotBuilder.ts';
-import { AppearanceController, parseAppearanceDensity, parseAppearanceTheme } from './page/AppearanceController.ts';
+import { AppearanceController, observedDensityOf, observedThemeOf } from './page/AppearanceController.ts';
 import { CssInspector } from './page/CssInspector.ts';
 import { ElementResolver, type ResolvedTarget } from './page/ElementResolver.ts';
 import { PageActionRunner, type ActionFeedback, type WaitStrategy } from './page/PageActionRunner.ts';
@@ -49,6 +47,7 @@ import type {
   FillArgs,
   GetConsoleMessageArgs,
   GetNetworkRequestArgs,
+  HandleDialogArgs,
   HoverArgs,
   ListDialogsArgs,
   NavigateArgs,
@@ -59,9 +58,40 @@ import type {
   ScreenshotArgs,
   ScreenshotResult,
   Target,
+  TypeTextArgs,
+  UploadFileArgs,
   WaitForArgs,
 } from './types.ts';
 import { UserError, describeError } from './utils/errors.ts';
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function hasTargetFields(target: Target): boolean {
+  return Boolean(
+    target.uid?.trim() ||
+      target.selector?.trim() ||
+      target.blockId?.trim() ||
+      target.dataType?.trim() ||
+      target.dataSubtype?.trim()
+  );
+}
 
 export interface McpPageOptions {
   id: number;
@@ -307,8 +337,8 @@ export class McpPage {
     }
     const appearance = await this.appearance.observe();
     if (appearance) {
-      observedTheme = parseAppearanceTheme(appearance.themeMode);
-      observedDensity = parseAppearanceDensity(appearance.uiDensity);
+      observedTheme = observedThemeOf(appearance);
+      observedDensity = observedDensityOf(appearance);
     }
     return {
       pageId: this.id,
@@ -323,7 +353,7 @@ export class McpPage {
       theme: observedTheme,
       density: observedDensity,
       overrides: { ...this.overrides },
-      isolatedContext: this.target === 'electron' || this.contextKey === '__default__' ? null : this.contextKey,
+      isolatedContext: this.contextKey === '__electron__' || this.contextKey === '__default__' ? null : this.contextKey,
     };
   }
 
@@ -389,8 +419,8 @@ export class McpPage {
     return this.resolver.resolveElementHandle(uid);
   }
 
-  private locatorForTarget(target: ResolvedTarget): Promise<Locator> {
-    return this.resolver.locatorForTarget(target);
+  private targetHandle(target: ResolvedTarget): Promise<ElementHandle | null> {
+    return target.kind === 'snapshot' ? Promise.resolve(target.handle) : target.locator.elementHandle();
   }
 
   async buildSnapshot(
@@ -535,15 +565,140 @@ export class McpPage {
 
   async drag(args: Omit<DragArgs, 'pageId'>, options: OperationOptions = {}): Promise<Record<string, unknown>> {
     options.signal?.throwIfAborted();
-    const from = await this.locatorForTarget(await this.resolveTarget(args.from));
-    const to = await this.locatorForTarget(await this.resolveTarget(args.to));
+    const fromTarget = await this.resolveTarget(args.from);
+    const toTarget = await this.resolveTarget(args.to);
+    const fromLocator = fromTarget.kind === 'selector' ? fromTarget.locator : null;
+    const toLocator = toTarget.kind === 'selector' ? toTarget.locator : null;
     const { feedback } = await this.actionRunner.run(
       async () => {
-        await from.dragTo(to, args.timeout === undefined ? {} : { timeout: args.timeout });
+        if (fromLocator && toLocator) {
+          await fromLocator.dragTo(toLocator, args.timeout === undefined ? {} : { timeout: args.timeout });
+          return;
+        }
+        // uid/混合目标用句柄包围盒驱动鼠标，避免把 uid 反推 CSS selector（支持 shadow DOM）。
+        const fromHandle = await this.targetHandle(fromTarget);
+        const toHandle = await this.targetHandle(toTarget);
+        if (!fromHandle || !toHandle) {
+          throw new UserError('拖拽目标句柄已失效，请重新 take_snapshot', 'STALE_UID');
+        }
+        try {
+          const fromBox = await fromHandle.boundingBox();
+          const toBox = await toHandle.boundingBox();
+          if (!fromBox || !toBox) throw new UserError('拖拽目标当前不可见或尺寸为 0', 'PAGE_ACTION_FAILED');
+          const sx = fromBox.x + fromBox.width / 2;
+          const sy = fromBox.y + fromBox.height / 2;
+          const tx = toBox.x + toBox.width / 2;
+          const ty = toBox.y + toBox.height / 2;
+          await this.page.mouse.move(sx, sy);
+          await this.page.mouse.down();
+          await this.page.mouse.move((sx + tx) / 2, (sy + ty) / 2, { steps: 5 });
+          await this.page.mouse.move(tx, ty, { steps: 10 });
+          await this.page.mouse.up();
+        } finally {
+          if (fromTarget.kind === 'selector') await fromHandle.dispose().catch(() => undefined);
+          if (toTarget.kind === 'selector') await toHandle.dispose().catch(() => undefined);
+        }
       },
       { waitFor: 'dom', dialog: this.dialogPolicy(args), ...(options.signal ? { signal: options.signal } : {}) }
     );
     return { ok: true, ...this.formatActionFeedback(feedback) };
+  }
+
+  /** 用键盘逐键输入；不传目标时输入到当前焦点元素（适合 Protyle 富文本）。 */
+  async typeText(
+    args: Omit<TypeTextArgs, 'pageId'>,
+    options: OperationOptions = {}
+  ): Promise<Record<string, unknown>> {
+    options.signal?.throwIfAborted();
+    if (!args.text) throw new UserError('type_text 的 text 不能为空', 'INVALID_ARGUMENT');
+    const target = hasTargetFields(args)
+      ? await this.resolveTarget({
+          uid: args.uid,
+          selector: args.selector,
+          blockId: args.blockId,
+          dataType: args.dataType,
+          dataSubtype: args.dataSubtype,
+        })
+      : null;
+    const waitFor: WaitStrategy = args.includeSnapshot ? 'visual' : 'dom';
+    const { feedback } = await this.actionRunner.run(
+      async () => {
+        if (target) {
+          const clickOptions = args.timeout === undefined ? {} : { timeout: args.timeout };
+          if (target.kind === 'snapshot') await target.handle.click(clickOptions);
+          else await target.locator.click(clickOptions);
+        }
+        await this.page.keyboard.type(args.text, args.delay === undefined ? {} : { delay: args.delay });
+      },
+      { waitFor, dialog: this.dialogPolicy(args), ...(options.signal ? { signal: options.signal } : {}) }
+    );
+    return this.snapshotAfterAction(
+      args.includeSnapshot,
+      { alreadySettled: waitFor === 'visual' },
+      { ok: true, typed: args.text.length, ...this.formatActionFeedback(feedback) }
+    );
+  }
+
+  /** 上传本地文件到 input[type=file]，或点击目标触发 filechooser 后选择文件。 */
+  async uploadFile(
+    args: Omit<UploadFileArgs, 'pageId'>,
+    options: OperationOptions = {}
+  ): Promise<Record<string, unknown>> {
+    options.signal?.throwIfAborted();
+    const target = await this.resolveTarget({
+      uid: args.uid,
+      selector: args.selector,
+      blockId: args.blockId,
+      dataType: args.dataType,
+      dataSubtype: args.dataSubtype,
+    });
+    if (!args.files.length) throw new UserError('upload_file 至少需要一个文件路径', 'INVALID_ARGUMENT');
+    const resolvedFiles: string[] = [];
+    for (const file of args.files) {
+      const resolved = this.pathPolicy.resolve(file, 'read');
+      const info = await stat(resolved).catch(() => null);
+      if (!info || !info.isFile()) {
+        throw new UserError(`上传文件不存在或不是普通文件：${file}`, 'FILE_NOT_FOUND');
+      }
+      resolvedFiles.push(resolved);
+    }
+    const timeout = args.timeout ?? 30_000;
+    let mode: 'input' | 'filechooser' = 'input';
+    const { feedback } = await this.actionRunner.run(
+      async () => {
+        const isInputFile = await (target.kind === 'snapshot'
+          ? target.handle.evaluate(
+              (el: Element) => el.tagName.toLowerCase() === 'input' && (el as HTMLInputElement).type === 'file'
+            )
+          : target.locator.evaluate(
+              (el: Element) => el.tagName.toLowerCase() === 'input' && (el as HTMLInputElement).type === 'file'
+            ));
+        if (isInputFile) {
+          mode = 'input';
+          const optionsArg = { timeout };
+          if (target.kind === 'snapshot') await target.handle.setInputFiles(resolvedFiles, optionsArg);
+          else await target.locator.setInputFiles(resolvedFiles, optionsArg);
+          return;
+        }
+        mode = 'filechooser';
+        const chooserPromise = this.page.waitForEvent('filechooser', { timeout });
+        try {
+          if (target.kind === 'snapshot') await target.handle.click({ timeout });
+          else await target.locator.click({ timeout });
+        } catch (cause) {
+          void chooserPromise.catch(() => undefined);
+          throw cause;
+        }
+        const chooser = await chooserPromise;
+        await chooser.setFiles(resolvedFiles, { timeout });
+      },
+      { waitFor: args.includeSnapshot ? 'visual' : 'dom', dialog: this.dialogPolicy(args), ...(options.signal ? { signal: options.signal } : {}) }
+    );
+    return this.snapshotAfterAction(
+      args.includeSnapshot,
+      { alreadySettled: Boolean(args.includeSnapshot) },
+      { ok: true, mode, count: resolvedFiles.length, ...this.formatActionFeedback(feedback) }
+    );
   }
 
   async getCssStyles(args: Omit<CssStylesArgs, 'pageId'>, options: OperationOptions = {}): Promise<Record<string, unknown>> {
@@ -567,21 +722,26 @@ export class McpPage {
             if (args.args?.length) throw new UserError('format=script 不支持 args', 'INVALID_ARGUMENT');
             const expression = `(async () => {${source}\n})()`;
             try {
-              // 只编译不执行：语法检查在 Node，脚本本身在页面里求值。
-              new Script(expression);
+              // 直接在页面侧编译执行，避免 Node 与浏览器 V8 版本差异造成误判，也不做 Node 预编译双编译。
+              return await this.page.evaluate(expression);
             } catch (cause) {
-              throw new UserError(`脚本语法错误：${describeError(cause)}`, 'INVALID_SCRIPT');
+              if (/SyntaxError/.test(describeError(cause))) {
+                throw new UserError(`脚本语法错误：${describeError(cause)}`, 'INVALID_SCRIPT');
+              }
+              throw cause;
             }
-            return await this.page.evaluate(expression);
           }
 
+          // 在页面里把源码求值成函数（Node 侧不编译也不执行用户表达式），再用真实元素句柄调用。
+          let fnHandle;
           try {
-            new Script(`(\n${source}\n)`);
+            fnHandle = await this.page.evaluateHandle(`(\n${source}\n)`);
           } catch (cause) {
-            throw new UserError(`函数语法错误：${describeError(cause)}`, 'INVALID_SCRIPT');
+            if (/SyntaxError/.test(describeError(cause))) {
+              throw new UserError(`函数语法错误：${describeError(cause)}`, 'INVALID_SCRIPT');
+            }
+            throw cause;
           }
-          // 在页面里把源码求值成函数（Node 侧不执行用户表达式），再用真实元素句柄调用。
-          const fnHandle = await this.page.evaluateHandle(`(\n${source}\n)`);
           try {
             const kind = await fnHandle.evaluate((fn: unknown) => typeof fn);
             if (kind !== 'function') {
@@ -692,31 +852,62 @@ export class McpPage {
     }
     const visible = args.visible === true;
     const timeout = args.timeout ?? 10_000;
-    let handle: JSHandle | null = null;
-    try {
-      handle = await this.page.waitForFunction(textPresent, { texts: args.text, visible }, {
-        timeout,
-        polling: 100,
-        ...(options.signal ? { signal: options.signal } : {}),
-      });
-      const matched = (await handle.jsonValue()) as string | null;
-      await this.page.evaluate(settle);
-      if (typeof matched !== 'string' || matched === '') {
-        throw new UserError(`等待文本超时（${timeout}ms）：${args.text.join(' / ')}`, 'WAIT_TIMEOUT');
-      }
-      return { ok: true, matched, text: args.text, visible };
-    } catch (cause) {
-      if (cause instanceof UserError) throw cause;
-      // 取消与页面/浏览器关闭不是 wait_for 超时，保留原来的错误语义。
-      if (options.signal?.aborted) throw cause;
-      const message = describeError(cause);
-      if (/target page, context or browser has been closed|page closed/i.test(message)) {
+    const deadline = Date.now() + timeout;
+    const patterns = args.text.map((raw) => {
+      const normalized = raw.replace(/\s+/g, ' ').trim();
+      const source = escapeRegExp(normalized).replace(/ /g, '\\s+');
+      return { raw, regex: new RegExp(source) };
+    });
+
+    while (true) {
+      options.signal?.throwIfAborted();
+      if (this.page.isClosed()) {
         throw new UserError(`等待文本失败，页面已关闭：${args.text.join(' / ')}`, 'PAGE_CLOSED');
       }
-      throw new UserError(`等待文本超时（${timeout}ms）：${args.text.join(' / ')}`, 'WAIT_TIMEOUT');
-    } finally {
-      await handle?.dispose().catch(() => undefined);
+      for (const frame of this.page.frames()) {
+        try {
+          for (const pattern of patterns) {
+            const base = frame.getByText(pattern.regex);
+            const locator = visible ? base.filter({ visible: true }) : base;
+            if ((await locator.count()) > 0) {
+              await this.settle().catch(() => undefined);
+              return { ok: true, matched: pattern.raw, text: args.text, visible };
+            }
+          }
+        } catch (cause) {
+          if (options.signal?.aborted) throw cause;
+          if (this.page.isClosed()) {
+            throw new UserError(`等待文本失败，页面已关闭：${args.text.join(' / ')}`, 'PAGE_CLOSED');
+          }
+          const message = describeError(cause);
+          // 轮询期间发生导航/执行上下文重建属于正常瞬态，下一轮继续；其余异常不伪装成超时。
+          if (!/detached|execution context was destroyed|cannot find context|navigating/i.test(message)) {
+            throw new UserError(`等待文本失败：${message}`, 'PAGE_ACTION_FAILED');
+          }
+        }
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await sleepWithSignal(Math.min(100, remaining), options.signal);
     }
+    throw new UserError(`等待文本超时（${timeout}ms）：${args.text.join(' / ')}`, 'WAIT_TIMEOUT');
+  }
+
+  hasOpenDialog(): boolean {
+    return this.dialogCollector.hasPending();
+  }
+
+  async handleDialog(
+    args: Omit<HandleDialogArgs, 'pageId'>,
+    options: OperationOptions = {}
+  ): Promise<Record<string, unknown>> {
+    options.signal?.throwIfAborted();
+    if (!args.action || (args.action !== 'accept' && args.action !== 'dismiss')) {
+      throw new UserError(`handle_dialog 的 action 只能是 accept 或 dismiss：${String(args.action)}`, 'INVALID_ARGUMENT');
+    }
+    const record = await this.dialogCollector.handle(args.id, args.action, args.promptText);
+    options.signal?.throwIfAborted();
+    return { ok: true, pageId: this.id, dialog: record };
   }
 
   async listConsoleMessages(

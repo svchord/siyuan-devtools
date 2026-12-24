@@ -1,9 +1,8 @@
 /**
- * PageDriver：页面级 target 差异的唯一落点。
+ * PageDriver：页面渲染级 target 差异的落点（视口/设备模拟、截图、focus emulation、bringToFront）。
  *
- * Chrome 页面用 CDP 设备模拟 / CDP 截图；Electron launch 用 BrowserWindow 改窗口尺寸、
- * attach 用 CDP 模拟；focus emulation 与 bringToFront 也在这里。McpPage / McpContext
- * 不再出现 `if (target === 'electron')` 这类分支。
+ * 窗口采纳/新建标签、close 解跟踪 vs 真关标签等页面生命周期差异由 McpContext / BrowserManager 处理；
+ * PageDriver 只收敛单个已存在页面上的视口与截图行为。
  */
 import type {
   CDPSession,

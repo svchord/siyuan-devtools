@@ -125,8 +125,7 @@
       "additionalProperties": false
     },
     "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": false,
+      "readOnlyHint": true,
       "openWorldHint": false
     },
     "execution": {
@@ -170,7 +169,7 @@
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -224,12 +223,12 @@
   {
     "name": "wait_for",
     "title": "Wait for text",
-    "description": "等待页面文本出现；visible=true 时要求包含该文本的元素可见。",
+    "description": "等待页面文本出现（大小写敏感子串匹配，支持跨内联标签与跨 frame）；visible=false（默认）匹配隐藏文本，visible=true 时要求可见；成功后不自动附快照。",
     "inputSchema": {
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -271,12 +270,12 @@
   {
     "name": "take_snapshot",
     "title": "Take snapshot",
-    "description": "生成页面紧凑快照并分配 uid（[uid=1_12]），供 click/hover/fill/get_css_styles/evaluate_script 定位。\n\nmode=dom（默认）保留思源 data-node-id/data-type 等业务属性；mode=accessibility 读取浏览器无障碍树语义（辅助理解通用网页角色/名称）。\n每次 take_snapshot 分配新代次，旧 uid 或导航后、元素移除后的 uid 会报 STALE_UID，需重新 take_snapshot；可用 selector 只抓子树，避免整页快照过大。",
+    "description": "生成页面紧凑快照并分配 uid（[uid=1_12]），供 click/hover/fill/type_text/get_css_styles/evaluate_script 定位。\n\nmode=dom（默认）输出思源 blockId/dataType/dataSubtype 属性（供语义定位直接使用），只把块级 [data-type^=\"Node\"] 和 [data-node-id] 纳入候选以减少内联 span 噪声；mode=accessibility 读取浏览器无障碍树语义。\n同一页面每次新快照换代次：该页旧 uid 会报 STALE_UID（其他页面不受影响），导航后或元素移除后同样失效，需重新 take_snapshot；可用 selector 只抓子树，避免整页快照过大。",
     "inputSchema": {
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -319,38 +318,38 @@
   {
     "name": "click",
     "title": "Click",
-    "description": "点击元素；uid 来自 take_snapshot，或用 selector / 思源语义定位（blockId、dataType、dataSubtype）直接定位（与 uid 互斥，要求唯一命中），dblClick=true 双击。\n\nincludeSnapshot=true 时在动作后返回新快照。pageId 省略时使用当前选中页。",
+    "description": "点击元素；uid 来自 take_snapshot，或用 selector / 思源语义定位（blockId、dataType、dataSubtype）直接定位（与 uid 互斥，要求唯一命中），dblClick=true 双击。\n\nincludeSnapshot=true 时在动作后返回新快照。pageId 省略时使用当前选中页。有 pending 原生弹窗时报 DIALOG_OPEN，先用 handle_dialog 处理。",
     "inputSchema": {
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
         },
         "uid": {
-          "description": "take_snapshot 返回的元素 uid（推荐）",
+          "description": "take_snapshot 的元素 uid（推荐）",
           "type": "string",
           "minLength": 1
         },
         "selector": {
-          "description": "CSS 选择器；与 uid/语义定位互斥，要求唯一命中",
+          "description": "CSS 选择器；与 uid/语义定位互斥，需唯一命中",
           "type": "string",
           "minLength": 1
         },
         "blockId": {
-          "description": "思源块 ID（匹配 data-node-id）；与 uid/selector 互斥，可与 dataType/dataSubtype 组合",
+          "description": "思源块 ID（data-node-id）；可与 dataType/dataSubtype 组合",
           "type": "string",
           "minLength": 1
         },
         "dataType": {
-          "description": "思源 data-type（如 NodeParagraph / NodeHeading / NodeListItem）；命中需唯一",
+          "description": "思源 data-type（如 NodeParagraph）；需唯一命中",
           "type": "string",
           "minLength": 1
         },
         "dataSubtype": {
-          "description": "思源 data-subtype（如 h2）；通常配合 dataType 或 blockId 缩小范围",
+          "description": "思源 data-subtype（如 h2），配合 dataType/blockId",
           "type": "string",
           "minLength": 1
         },
@@ -410,33 +409,33 @@
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
         },
         "uid": {
-          "description": "take_snapshot 返回的元素 uid（推荐）",
+          "description": "take_snapshot 的元素 uid（推荐）",
           "type": "string",
           "minLength": 1
         },
         "selector": {
-          "description": "CSS 选择器；与 uid/语义定位互斥，要求唯一命中",
+          "description": "CSS 选择器；与 uid/语义定位互斥，需唯一命中",
           "type": "string",
           "minLength": 1
         },
         "blockId": {
-          "description": "思源块 ID（匹配 data-node-id）；与 uid/selector 互斥，可与 dataType/dataSubtype 组合",
+          "description": "思源块 ID（data-node-id）；可与 dataType/dataSubtype 组合",
           "type": "string",
           "minLength": 1
         },
         "dataType": {
-          "description": "思源 data-type（如 NodeParagraph / NodeHeading / NodeListItem）；命中需唯一",
+          "description": "思源 data-type（如 NodeParagraph）；需唯一命中",
           "type": "string",
           "minLength": 1
         },
         "dataSubtype": {
-          "description": "思源 data-subtype（如 h2）；通常配合 dataType 或 blockId 缩小范围",
+          "description": "思源 data-subtype（如 h2），配合 dataType/blockId",
           "type": "string",
           "minLength": 1
         },
@@ -478,38 +477,38 @@
   {
     "name": "fill",
     "title": "Fill",
-    "description": "填充输入框、textarea、contenteditable 或选择 select 选项；value 为空字符串可清空。\n\nuid 来自 take_snapshot，或传唯一命中的 selector / 思源语义定位（blockId、dataType、dataSubtype）。",
+    "description": "填充 input/textarea/contenteditable 或选择 select 选项（直接设值，不等同逐键输入；富文本逐键输入用 type_text）；value 为空字符串可清空。\n\nuid 来自 take_snapshot，或传唯一命中的 selector / 思源语义定位（blockId、dataType、dataSubtype）。",
     "inputSchema": {
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
         },
         "uid": {
-          "description": "take_snapshot 返回的元素 uid（推荐）",
+          "description": "take_snapshot 的元素 uid（推荐）",
           "type": "string",
           "minLength": 1
         },
         "selector": {
-          "description": "CSS 选择器；与 uid/语义定位互斥，要求唯一命中",
+          "description": "CSS 选择器；与 uid/语义定位互斥，需唯一命中",
           "type": "string",
           "minLength": 1
         },
         "blockId": {
-          "description": "思源块 ID（匹配 data-node-id）；与 uid/selector 互斥，可与 dataType/dataSubtype 组合",
+          "description": "思源块 ID（data-node-id）；可与 dataType/dataSubtype 组合",
           "type": "string",
           "minLength": 1
         },
         "dataType": {
-          "description": "思源 data-type（如 NodeParagraph / NodeHeading / NodeListItem）；命中需唯一",
+          "description": "思源 data-type（如 NodeParagraph）；需唯一命中",
           "type": "string",
           "minLength": 1
         },
         "dataSubtype": {
-          "description": "思源 data-subtype（如 h2）；通常配合 dataType 或 blockId 缩小范围",
+          "description": "思源 data-subtype（如 h2），配合 dataType/blockId",
           "type": "string",
           "minLength": 1
         },
@@ -556,14 +555,186 @@
     }
   },
   {
-    "name": "press_key",
-    "title": "Press key",
-    "description": "向页面发送按键，如 Enter、Escape、Control+A、ArrowDown。",
+    "name": "type_text",
+    "title": "Type text",
+    "description": "用键盘逐键输入文本（触发真实键盘输入事件）；不传目标字段时输入到当前焦点元素（适合点击进 Protyle 编辑区后使用），传目标时先点击聚焦再输入。\n\n动作期间弹窗按 dialogPolicy（默认 dismiss）处理；pageId 省略使用当前选中页。",
     "inputSchema": {
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "uid": {
+          "description": "take_snapshot 的元素 uid（推荐）",
+          "type": "string",
+          "minLength": 1
+        },
+        "selector": {
+          "description": "CSS 选择器；与 uid/语义定位互斥，需唯一命中",
+          "type": "string",
+          "minLength": 1
+        },
+        "blockId": {
+          "description": "思源块 ID（data-node-id）；可与 dataType/dataSubtype 组合",
+          "type": "string",
+          "minLength": 1
+        },
+        "dataType": {
+          "description": "思源 data-type（如 NodeParagraph）；需唯一命中",
+          "type": "string",
+          "minLength": 1
+        },
+        "dataSubtype": {
+          "description": "思源 data-subtype（如 h2），配合 dataType/blockId",
+          "type": "string",
+          "minLength": 1
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "description": "要逐键输入的文本（触发真实键盘输入链路，适合 Protyle 富文本编辑器）"
+        },
+        "delay": {
+          "description": "相邻按键间隔 ms，默认 0",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "timeout": {
+          "description": "聚焦目标元素时的动作超时 ms",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "includeSnapshot": {
+          "description": "动作后是否附带 take_snapshot 文本",
+          "type": "boolean"
+        },
+        "dialogPolicy": {
+          "description": "动作期间出现原生 JS dialog（alert/confirm/prompt/beforeunload）时的策略：dismiss 取消（默认），accept 接受",
+          "type": "string",
+          "enum": [
+            "dismiss",
+            "accept"
+          ]
+        },
+        "promptText": {
+          "description": "dialogPolicy=accept 且出现 prompt 时输入的文本，默认空字符串",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "upload_file",
+    "title": "Upload file",
+    "description": "给 <input type=\"file\"> 设置本地文件，或点击按钮/区域触发 filechooser 并选择文件。files 路径须在 server cwd、系统临时目录或 --filesystem-root 内。\n\n找不到文件报 FILE_NOT_FOUND，越界报 PATH_NOT_ALLOWED。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pageId": {
+          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "uid": {
+          "description": "take_snapshot 的元素 uid（推荐）",
+          "type": "string",
+          "minLength": 1
+        },
+        "selector": {
+          "description": "CSS 选择器；与 uid/语义定位互斥，需唯一命中",
+          "type": "string",
+          "minLength": 1
+        },
+        "blockId": {
+          "description": "思源块 ID（data-node-id）；可与 dataType/dataSubtype 组合",
+          "type": "string",
+          "minLength": 1
+        },
+        "dataType": {
+          "description": "思源 data-type（如 NodeParagraph）；需唯一命中",
+          "type": "string",
+          "minLength": 1
+        },
+        "dataSubtype": {
+          "description": "思源 data-subtype（如 h2），配合 dataType/blockId",
+          "type": "string",
+          "minLength": 1
+        },
+        "files": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "要上传的本地文件路径（绝对路径，或相对 server cwd；须在允许根目录内）"
+        },
+        "timeout": {
+          "description": "上传或等待文件选择框的超时 ms",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "includeSnapshot": {
+          "description": "动作后是否附带 take_snapshot 文本",
+          "type": "boolean"
+        },
+        "dialogPolicy": {
+          "description": "动作期间出现原生 JS dialog（alert/confirm/prompt/beforeunload）时的策略：dismiss 取消（默认），accept 接受",
+          "type": "string",
+          "enum": [
+            "dismiss",
+            "accept"
+          ]
+        },
+        "promptText": {
+          "description": "dialogPolicy=accept 且出现 prompt 时输入的文本，默认空字符串",
+          "type": "string"
+        }
+      },
+      "required": [
+        "files"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "press_key",
+    "title": "Press key",
+    "description": "向页面发送按键或组合键，如 Enter、Escape、Control+A、ArrowDown（输入长文本请用 type_text）。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pageId": {
+          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -609,7 +780,7 @@
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -714,38 +885,38 @@
   {
     "name": "get_css_styles",
     "title": "Get CSS styles",
-    "description": "读取元素的 computed style、inline style、盒模型和可见性，常用于确认颜色、尺寸、间距、字体与主题令牌。\n\n目标支持 uid、selector 或思源语义定位（blockId、dataType、dataSubtype）。可用 computedProperties 追加属性，用 customProperties 读取 -- 开头的 CSS 变量（如 --b3-theme-background）。\n\n传 pseudo 时读取伪元素的 computed/customProperties/box/visible；伪元素未渲染时 box 为 null、visible 为 false。tag/id/className 与 inline 始终属于宿主元素。\n\n排查层叠/来源时传 includeMatchedRules 与 includeInherited，按页面规则分页返回规则文件、行号、声明是否生效（active）及变量解析后的 computed 值（resolved）；默认不包含冗长的 user-agent 规则。",
+    "description": "读取元素的 computed style、inline style、盒模型和可见性，常用于确认颜色、尺寸、间距、字体与主题令牌。\n\n目标支持 uid、selector 或思源语义定位（blockId、dataType、dataSubtype）。可用 computedProperties 追加属性，用 customProperties 读取 -- 开头的 CSS 变量（如 --b3-theme-background）。\n\n传 pseudo 时读取伪元素的 computed/customProperties/box/visible；伪元素未渲染时 box 为 null、visible 为 false。tag/id/className 与 inline 始终属于宿主元素。\n\n排查层叠/来源时传 includeMatchedRules 与 includeInherited，按规则分页返回来源文件、行号与声明；resolved 是该声明自身 var() 解析出的值，最终生效的属性计算值以顶层 computed 为准（不输出近似的 active 标签）。默认不包含冗长的 user-agent 规则。",
     "inputSchema": {
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
         },
         "uid": {
-          "description": "take_snapshot 返回的元素 uid（推荐）",
+          "description": "take_snapshot 的元素 uid（推荐）",
           "type": "string",
           "minLength": 1
         },
         "selector": {
-          "description": "CSS 选择器；与 uid/语义定位互斥，要求唯一命中",
+          "description": "CSS 选择器；与 uid/语义定位互斥，需唯一命中",
           "type": "string",
           "minLength": 1
         },
         "blockId": {
-          "description": "思源块 ID（匹配 data-node-id）；与 uid/selector 互斥，可与 dataType/dataSubtype 组合",
+          "description": "思源块 ID（data-node-id）；可与 dataType/dataSubtype 组合",
           "type": "string",
           "minLength": 1
         },
         "dataType": {
-          "description": "思源 data-type（如 NodeParagraph / NodeHeading / NodeListItem）；命中需唯一",
+          "description": "思源 data-type（如 NodeParagraph）；需唯一命中",
           "type": "string",
           "minLength": 1
         },
         "dataSubtype": {
-          "description": "思源 data-subtype（如 h2）；通常配合 dataType 或 blockId 缩小范围",
+          "description": "思源 data-subtype（如 h2），配合 dataType/blockId",
           "type": "string",
           "minLength": 1
         },
@@ -774,11 +945,11 @@
           ]
         },
         "includeMatchedRules": {
-          "description": "返回匹配的 CSS 规则及来源（selector/source/line/declarations，declarations 带 active 与 resolved）",
+          "description": "返回匹配的 CSS 规则及来源（selector/source/line/declarations；declaration 的 resolved 是该声明 var() 解析值；规则按特异性/匹配顺序由高到低分页）",
           "type": "boolean"
         },
         "includeInherited": {
-          "description": "返回继承链上的规则（inheritedDepth 表示祖先层级）；传 pseudo 时从宿主元素开始",
+          "description": "返回继承链上的规则（inheritedDepth=1 起表示祖先层级；传 pseudo 时额外含 inheritedDepth=0 的宿主并标 isHost:true）",
           "type": "boolean"
         },
         "includeUserAgentRules": {
@@ -817,7 +988,7 @@
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -844,7 +1015,7 @@
           }
         },
         "waitForStableDom": {
-          "description": "执行前后是否等待字体/动画落定，默认 true",
+          "description": "执行前是否等待 DOM 短暂静默、执行后是否等待字体/动画落定，默认 true",
           "type": "boolean"
         },
         "dialogPolicy": {
@@ -878,38 +1049,38 @@
   {
     "name": "take_screenshot",
     "title": "Take screenshot",
-    "description": "截图整页或指定元素；不传 filePath 时返回 image content，传 filePath 时写入文件并只返回路径/字节数。\n\n优先传绝对路径（相对路径基于 server cwd）；支持 png / jpeg。filePath 只能落在 cwd、系统临时目录或 --filesystem-root 下（--allow-unrestricted-paths 可放开）。",
+    "description": "截图整页或指定元素；传 filePath 时写入文件并只返回路径/字节数；不传 filePath 时小图返回 image content，超过约 2 MB 的大图自动保存到临时目录并返回 {filePath, autoSaved:true}（不内联 base64）。\n\n优先传绝对路径（相对路径基于 server cwd）；支持 png / jpeg。filePath 只能落在 cwd、系统临时目录或 --filesystem-root 下（--allow-unrestricted-paths 可放开）。",
     "inputSchema": {
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
         },
         "uid": {
-          "description": "take_snapshot 返回的元素 uid（推荐）",
+          "description": "take_snapshot 的元素 uid（推荐）",
           "type": "string",
           "minLength": 1
         },
         "selector": {
-          "description": "CSS 选择器；与 uid/语义定位互斥，要求唯一命中",
+          "description": "CSS 选择器；与 uid/语义定位互斥，需唯一命中",
           "type": "string",
           "minLength": 1
         },
         "blockId": {
-          "description": "思源块 ID（匹配 data-node-id）；与 uid/selector 互斥，可与 dataType/dataSubtype 组合",
+          "description": "思源块 ID（data-node-id）；可与 dataType/dataSubtype 组合",
           "type": "string",
           "minLength": 1
         },
         "dataType": {
-          "description": "思源 data-type（如 NodeParagraph / NodeHeading / NodeListItem）；命中需唯一",
+          "description": "思源 data-type（如 NodeParagraph）；需唯一命中",
           "type": "string",
           "minLength": 1
         },
         "dataSubtype": {
-          "description": "思源 data-subtype（如 h2）；通常配合 dataType 或 blockId 缩小范围",
+          "description": "思源 data-subtype（如 h2），配合 dataType/blockId",
           "type": "string",
           "minLength": 1
         },
@@ -956,12 +1127,12 @@
   {
     "name": "emulate",
     "title": "Emulate",
-    "description": "调整当前页面的视口与外观：viewport（宽x高）、思源 theme（light/dark）、density（default/compact）、colorScheme 与 reducedMotion。\n\n每次调用是整组替换：没传的字段会被清除并回退到首次 override 前的状态（一次传全）。theme/density 会记为该页的显式 override（navigate_page 后回放）；返回的 appearance 是现读的 observed 状态。electron launch 模式调整桌面窗口内容尺寸（受最小尺寸限制，以返回的 appearance.viewport 为准）；attach 模式与 browser 模式用 CDP 模拟视口。切换前端 desktop/mobile 请用 new_page(target:\"browser\", frontend:...)。",
+    "description": "调整视口与思源外观（theme/density/colorScheme/reducedMotion），整组替换：未传字段回退首次 override 前状态。\n\noverrides 成功后提交并在导航后回放；electron launch 改窗口尺寸，attach/browser 用 CDP 模拟；切换前端用 new_page。",
     "inputSchema": {
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -1024,7 +1195,7 @@
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -1066,7 +1237,7 @@
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -1117,7 +1288,7 @@
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -1151,7 +1322,7 @@
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -1213,7 +1384,7 @@
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -1242,12 +1413,12 @@
   {
     "name": "list_dialogs",
     "title": "List dialogs",
-    "description": "列出页面生命周期内出现过的原生 JS dialog（alert/confirm/prompt/beforeunload），包含稳定 id、类型、消息、默认输入、处理结果与时间戳。\n\n动作期间可通过 dialogPolicy/promptText 控制接受或取消；动作之外的延迟弹窗按默认策略取消并记录在这里。",
+    "description": "列出 CDP 原生 JS dialog 记录（仅对 CDP 弹窗有效；Electron 桌面壳原生 alert/confirm 不走 CDP 且会阻塞调试端口）。\n动作内按 dialogPolicy（默认 dismiss）处理；动作外弹窗保持 pending，用 handle_dialog 处理。",
     "inputSchema": {
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -1277,6 +1448,53 @@
     }
   },
   {
+    "name": "handle_dialog",
+    "title": "Handle dialog",
+    "description": "处理一个仍处 pending 的 CDP 弹窗（id 省略则最近一个），action=accept/dismiss，prompt 可给 promptText；结果写回 list_dialogs 记录，重复处理报 DIALOG_NOT_FOUND。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pageId": {
+          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "id": {
+          "description": "list_dialogs 返回的待处理弹窗 id；省略时处理最近一个待处理弹窗",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "accept",
+            "dismiss"
+          ],
+          "description": "处理动作：accept 接受 / dismiss 取消"
+        },
+        "promptText": {
+          "description": "action=accept 且为 prompt 时的输入文本，默认空字符串",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
     "name": "get_performance_metrics",
     "title": "Get performance metrics",
     "description": "读取当前文档的轻量性能摘要：Navigation/Paint/LCP 时间、资源请求数量与传输体积（含最慢 5 条）、JS 堆内存，以及 CDP 累计任务/脚本/布局耗时与节点数。\n\n不启动 trace 录制、不重载页面；指标反映当前文档从导航开始累计。需要干净的加载指标时先用 navigate_page reload 再读取。",
@@ -1284,7 +1502,7 @@
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID，由 list_pages / new_page 返回；省略时使用当前选中页（select_page）",
+          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991

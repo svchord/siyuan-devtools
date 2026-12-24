@@ -123,25 +123,23 @@ describe('McpPage.getCssStyles pseudo', () => {
     expect(newCDPSession).not.toHaveBeenCalled();
   });
 
-  it('CDP 把伪元素四边形回退成宿主盒模型时，使用 computed 推导的伪元素几何', async () => {
-    const estimate: StyleBox = { x: 27, y: 10, width: 18, height: 18, top: 10, right: 45, bottom: 28, left: 27 };
+  it('伪元素盒模型直接取 CDP getContentQuads 结果，不回退宿主也不做手写估算', async () => {
     const { mcpPage, send } = setup({
-      script: scriptResult({ box: estimate, hostBox: HOST_BOX, pseudoGenerated: true }),
+      script: scriptResult({ box: null, visible: false, pseudoGenerated: true }),
       pseudoElements: [{ pseudoType: 'after', nodeId: 3, backendNodeId: 9 }],
-      quads: [[0, 0, 40, 0, 40, 24, 0, 24]],
+      quads: [[10, 20, 28, 20, 28, 38, 10, 38]],
     });
     const result = await mcpPage.getCssStyles({ selector: '.b3-switch', pseudo: 'after' });
     expect(send).toHaveBeenCalledWith('DOM.getContentQuads', { backendNodeId: 9 });
-    expect(result.box).toEqual(estimate);
+    expect(result.box).toEqual({ x: 10, y: 20, width: 18, height: 18, top: 20, right: 28, bottom: 38, left: 10 });
     expect(result.visible).toBe(true);
   });
 
-  it('伪元素 content:none（未生成）时直接返回 box:null / visible:false，并忽略 CDP 回退的宿主四边形', async () => {
+  it('伪元素 content:none（未生成）时直接返回 box:null / visible:false，并忽略 CDP 四边形', async () => {
     const { mcpPage, send } = setup({
       script: scriptResult({
         box: null,
         visible: false,
-        hostBox: HOST_BOX,
         pseudoGenerated: false,
         computed: { display: 'block', visibility: 'visible', content: 'none' },
       }),
@@ -154,58 +152,17 @@ describe('McpPage.getCssStyles pseudo', () => {
     expect(send).not.toHaveBeenCalledWith('DOM.getContentQuads', expect.anything());
   });
 
-  it('computed 推导伪元素几何支持 host 偏移、content-box 边框与 translate', () => {
-    const makeStyle = (overrides: Record<string, string> = {}): CSSStyleDeclaration => {
-      const values: Record<string, string> = {
-        display: 'block',
-        position: 'static',
-        visibility: 'visible',
-        opacity: '1',
-        content: 'none',
-        width: 'auto',
-        height: 'auto',
-        left: 'auto',
-        right: 'auto',
-        top: 'auto',
-        bottom: 'auto',
-        marginLeft: '0px',
-        marginRight: '0px',
-        marginTop: '0px',
-        marginBottom: '0px',
-        paddingLeft: '0px',
-        paddingRight: '0px',
-        paddingTop: '0px',
-        paddingBottom: '0px',
-        borderLeftWidth: '0px',
-        borderRightWidth: '0px',
-        borderTopWidth: '0px',
-        borderBottomWidth: '0px',
-        boxSizing: 'content-box',
-        transform: 'none',
-        transformOrigin: '50% 50%',
-        translate: 'none',
-        perspective: 'none',
-        filter: 'none',
-        contain: 'none',
-        willChange: 'auto',
-        ...overrides,
-      };
-      return {
-        ...values,
-        getPropertyValue: (prop: string) => values[prop] ?? '',
-      } as unknown as CSSStyleDeclaration;
-    };
-    const hostStyle = makeStyle({ position: 'relative' });
-    const pseudoStyle = makeStyle({
+  it('readElementStyles 伪元素盒模型交 CDP，宿主 opacity:0 判为不可见', () => {
+    const values: Record<string, string> = {
+      display: 'block',
+      visibility: 'visible',
+      opacity: '1',
       content: '""',
-      position: 'absolute',
-      width: '18px',
-      height: '18px',
-      left: '26px',
-      top: '10px',
-      transform: 'matrix(1, 0, 0, 1, -9, -9)',
-    });
-    vi.stubGlobal('getComputedStyle', (_el: Element, pseudo?: string | null) => (pseudo ? pseudoStyle : hostStyle));
+    };
+    const cs = Object.assign(values, {
+      getPropertyValue: (prop: string) => values[prop] ?? '',
+    }) as unknown as CSSStyleDeclaration;
+    vi.stubGlobal('getComputedStyle', () => cs);
     const hostRect = { x: 1057.6, y: 234.6, width: 40, height: 24, top: 234.6, right: 1097.6, bottom: 258.6, left: 1057.6 };
     const element = {
       tagName: 'INPUT',
@@ -213,33 +170,22 @@ describe('McpPage.getCssStyles pseudo', () => {
       getAttribute: (name: string) => (name === 'class' ? 'b3-switch' : null),
       getBoundingClientRect: () => hostRect,
     } as unknown as Element;
-    const measured = readElementStyles(element, {
+    const pseudoMeasured = readElementStyles(element, {
       computedProperties: ['display', 'visibility', 'opacity'],
       customProperties: [],
       pseudo: 'after',
     });
-    expect(measured.box).toEqual({
-      x: 1074.6,
-      y: 235.6,
-      width: 18,
-      height: 18,
-      top: 235.6,
-      right: 1092.6,
-      bottom: 253.6,
-      left: 1074.6,
+    expect(pseudoMeasured.box).toBeNull();
+    expect(pseudoMeasured.visible).toBe(false);
+    expect(pseudoMeasured.pseudoGenerated).toBe(true);
+
+    values.opacity = '0';
+    const hostMeasured = readElementStyles(element, {
+      computedProperties: ['display', 'visibility', 'opacity'],
+      customProperties: [],
+      pseudo: null,
     });
-    expect(measured.visible).toBe(true);
-    expect(measured.pseudoGenerated).toBe(true);
-    expect(measured.hostBox).toEqual({
-      x: 1057.6,
-      y: 234.6,
-      width: 40,
-      height: 24,
-      top: 234.6,
-      right: 1097.6,
-      bottom: 258.6,
-      left: 1057.6,
-    });
+    expect(hostMeasured.visible).toBe(false);
   });
 
   it('dispose 会断开按需创建的 CDP 会话', async () => {

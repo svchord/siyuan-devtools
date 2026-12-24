@@ -8,7 +8,7 @@ export const scenario = {
     const listed = await ctx.client.listTools();
     const toolNames = listed.tools.map((tool) => tool.name);
     console.log('tools:', listed.tools.length);
-    assert.equal(listed.tools.length, 23);
+    assert.equal(listed.tools.length, 26);
     ctx.toolNames.push(...toolNames);
 
     assert.deepEqual(await ctx.jsonStructured('list_pages'), { pages: [] });

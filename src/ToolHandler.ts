@@ -94,6 +94,13 @@ export class ToolHandler {
     const page = context.getPage(pageId);
     // 自动发现的新页面在后台初始化（设备模拟/就绪等待）；首次工具调用前先等它完成。
     await page.waitSetup?.();
+    if (this.tool.blockedByDialog && page.hasOpenDialog()) {
+      const pendingId = page.dialogCollector.firstPendingId();
+      throw new UserError(
+        `页面存在未处理的原生弹窗（id=${pendingId ?? '?'}），请先调用 handle_dialog 处理（或 list_dialogs 查看），再执行 ${this.tool.name}`,
+        'DIALOG_OPEN'
+      );
+    }
     const params = explicit === pageId ? args : { ...args, pageId };
     return await this.tool.handler({
       page,

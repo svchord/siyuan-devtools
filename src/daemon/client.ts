@@ -242,12 +242,13 @@ export async function stopDaemon(sessionId: string): Promise<void> {
 }
 
 /**
- * 一次 status 同时检查 daemon 的版本与工具 schema：
- * - schemaError：工具 schema 不一致，调用方应阻断本次工具调用；
- * - versionWarning：仅版本不一致，调用失败时给出升级提示。
+ * 一次 status 同时检查 daemon 的版本与当前调用工具的 schema：
+ * - schemaError：仅本次调用的工具 schema 不一致时阻断，其它工具改动不误伤；
+ * - versionWarning：仅版本不一致，给出升级提示。
  */
 export async function verifyDaemonStatus(
   sessionId: string,
+  toolName: string,
   expectedSchemaHash: string,
   cliVersion: string
 ): Promise<{ schemaError?: string; versionWarning?: string }> {
@@ -255,10 +256,13 @@ export async function verifyDaemonStatus(
   try {
     const response = await sendCommand({ method: 'status' }, sessionId);
     if (!response.success || !response.result) return {};
-    const data = JSON.parse(response.result) as DaemonStatusResult;
+    const data = JSON.parse(response.result) as Partial<DaemonStatusResult> & {
+      toolSchemaHash?: string;
+    };
     const result: { schemaError?: string; versionWarning?: string } = {};
-    if (data.toolSchemaHash !== expectedSchemaHash) {
-      result.schemaError = `Daemon tool schema (${data.toolSchemaHash ?? 'unknown'}) does not match CLI tool schema (${expectedSchemaHash}). Run 'sdc start' to restart the daemon.`;
+    const actualHash = data.toolSchemaHashes?.[toolName] ?? data.toolSchemaHash;
+    if (actualHash !== expectedSchemaHash) {
+      result.schemaError = `Daemon tool '${toolName}' schema (${actualHash ?? 'unknown'}) does not match CLI tool schema (${expectedSchemaHash}). Run 'sdc start' to restart the daemon.`;
     }
     if (data.version && data.version !== cliVersion) {
       result.versionWarning = `Warning: Daemon server version (${data.version}) does not match CLI version (${cliVersion}). Run 'sdc start' to update and restart the daemon.`;
@@ -316,8 +320,15 @@ export async function handleResponse(
   }
   if (format === 'json') {
     if (response.structuredContent) {
+      // 文本类结果（如 take_snapshot）不再在 structuredContent 里重复整段正文，这里从 content 补回 text。
+      const textChunks = response.content.flatMap((item) => (item.type === 'text' ? [item.text] : []));
+      const text = textChunks.join('\n');
+      const hasTextContent = text !== '' && text !== JSON.stringify(response.structuredContent);
       return JSON.stringify({
         ...response.structuredContent,
+        ...(!('text' in response.structuredContent) && !('snapshot' in response.structuredContent) && hasTextContent
+          ? { text }
+          : {}),
         ...(images.length ? { images } : {}),
       });
     }

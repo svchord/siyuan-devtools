@@ -2,7 +2,7 @@
 import { mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ArtifactStore, DEFAULT_INLINE_IMAGE_BYTES, defaultArtifactStore } from '../src/ArtifactStore.ts';
 import { screenshotTools } from '../src/tools/screenshot.ts';
 
@@ -38,6 +38,37 @@ describe('ArtifactStore', () => {
     await store.cleanupExpired();
     await expect(stat(oldFile)).rejects.toThrow();
     await expect(stat(freshFile)).resolves.toBeTruthy();
+  });
+
+  it('长驻进程超过清理间隔后的后续保存会再次清理过期文件，不只清理第一次', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'syd-artifacts-'));
+    dirs.push(dir);
+    let now = 1_700_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const makeOldFile = async (name: string): Promise<string> => {
+      const filePath = path.join(dir, name);
+      await writeFile(filePath, 'stale');
+      const past = new Date(now - 60_000);
+      await utimes(filePath, past, past);
+      return filePath;
+    };
+    try {
+      const store = new ArtifactStore({ directory: dir, maxAgeMs: 10_000 });
+      const firstOld = await makeOldFile('first-old.png');
+      await store.saveBuffer(Buffer.from('a'), { extension: 'png' });
+      await vi.waitFor(async () => {
+        await expect(stat(firstOld)).rejects.toThrow();
+      });
+
+      now += 11_000; // 超过节流间隔（min(maxAgeMs, 5min) = 10s）
+      const secondOld = await makeOldFile('second-old.png');
+      await store.saveBuffer(Buffer.from('b'), { extension: 'png' });
+      await vi.waitFor(async () => {
+        await expect(stat(secondOld)).rejects.toThrow();
+      });
+    } finally {
+      clock.mockRestore();
+    }
   });
 });
 

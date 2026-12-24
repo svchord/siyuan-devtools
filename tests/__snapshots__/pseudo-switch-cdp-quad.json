@@ -5,6 +5,7 @@
   "computed": {
     "display": "block",
     "visibility": "visible",
+    "opacity": "1",
     "color": "rgb(1, 2, 3)"
   },
   "inline": {

@@ -1,7 +1,5 @@
 /** 按领域拆分的浏览器端脚本集合；项目内统一从本文件导入。 */
 export type { Density, Pseudo, ThemeMode } from './types.ts';
-export { resolveDomPaths } from './accessibility.ts';
-export type { DomPathStep, ResolveDomPathsResult } from './accessibility.ts';
 export { applyDensity, applyTheme, readAppearance } from './appearance.ts';
 export { readPerformanceSnapshot } from './performance.ts';
 export type {
@@ -21,5 +19,3 @@ export type {
   ElementStyleResult,
   StylePayload,
 } from './styles.ts';
-export { textPresent } from './text.ts';
-export type { WaitForPayload } from './text.ts';

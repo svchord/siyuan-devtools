@@ -27,12 +27,13 @@ export const screenshotTools: AnyToolDefinition[] = [
     name: 'take_screenshot',
     title: 'Take screenshot',
     description:
-      '截图整页或指定元素；不传 filePath 时返回 image content，传 filePath 时写入文件并只返回路径/字节数。\n\n'
+      '截图整页或指定元素；传 filePath 时写入文件并只返回路径/字节数；不传 filePath 时小图返回 image content，超过约 2 MB 的大图自动保存到临时目录并返回 {filePath, autoSaved:true}（不内联 base64）。\n\n'
       + '优先传绝对路径（相对路径基于 server cwd）；支持 png / jpeg。'
       + 'filePath 只能落在 cwd、系统临时目录或 --filesystem-root 下（--allow-unrestricted-paths 可放开）。',
     // 带 filePath 会写盘，不能标 readOnly。
     annotations: MUTATING,
     concurrency: 'page',
+    blockedByDialog: true,
     handler: async ({ page, params, signal }) => {
       const shot = await page.takeScreenshot(params, signal ? { signal } : {});
       if (shot.filePath) {

@@ -17,7 +17,7 @@ export interface DaemonStatusResult {
   socketPath: string;
   startDate: string;
   version: string;
-  /** 工具 zod schema 指纹：CLI 调用前比对，防止旧 daemon 静默丢弃新字段。 */
-  toolSchemaHash: string;
+  /** 每个工具独立的 inputSchema 指纹：只阻断 schema 不一致的那个工具。 */
+  toolSchemaHashes: Record<string, string>;
   args: string[];
 }

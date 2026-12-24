@@ -18,11 +18,11 @@ export const getCssStylesSchema = {
   includeMatchedRules: z
     .boolean()
     .optional()
-    .describe('返回匹配的 CSS 规则及来源（selector/source/line/declarations，declarations 带 active 与 resolved）'),
+    .describe('返回匹配的 CSS 规则及来源（selector/source/line/declarations；declaration 的 resolved 是该声明 var() 解析值；规则按特异性/匹配顺序由高到低分页）'),
   includeInherited: z
     .boolean()
     .optional()
-    .describe('返回继承链上的规则（inheritedDepth 表示祖先层级）；传 pseudo 时从宿主元素开始'),
+    .describe('返回继承链上的规则（inheritedDepth=1 起表示祖先层级；传 pseudo 时额外含 inheritedDepth=0 的宿主并标 isHost:true）'),
   includeUserAgentRules: z
     .boolean()
     .optional()
@@ -43,9 +43,10 @@ export const cssTools: AnyToolDefinition[] = [
       + '目标支持 uid、selector 或思源语义定位（blockId、dataType、dataSubtype）。可用 computedProperties 追加属性，用 customProperties 读取 -- 开头的 CSS 变量（如 --b3-theme-background）。\n\n'
       + '传 pseudo 时读取伪元素的 computed/customProperties/box/visible；伪元素未渲染时 box 为 null、visible 为 false。'
       + 'tag/id/className 与 inline 始终属于宿主元素。\n\n'
-      + '排查层叠/来源时传 includeMatchedRules 与 includeInherited，按页面规则分页返回规则文件、行号、声明是否生效（active）及变量解析后的 computed 值（resolved）；默认不包含冗长的 user-agent 规则。',
+      + '排查层叠/来源时传 includeMatchedRules 与 includeInherited，按规则分页返回来源文件、行号与声明；resolved 是该声明自身 var() 解析出的值，最终生效的属性计算值以顶层 computed 为准（不输出近似的 active 标签）。默认不包含冗长的 user-agent 规则。',
     annotations: READ_ONLY,
     concurrency: 'page',
+    blockedByDialog: true,
     handler: async ({ page, params, signal }) => page.getCssStyles(params, signal ? { signal } : {}),
   }),
 ];

@@ -20,7 +20,11 @@ function fixtureHtml(second = false) {
   #nogen::before { content: none; position: absolute; width: 10px; height: 10px; left: 20px; top: 5px; }
   #modal-wrap { width: 1208px; height: 0; }
   #modal-panel { position: fixed; left: 100px; top: 100px; width: 300px; height: 200px; background: #fff; border: 1px solid #ccc; }
-  #hover-target, #drag-from, #drag-to, #open-dialog, #key-button, #native-confirm, #native-prompt, #delayed-dialog, #semantic-block { display: inline-block; padding: 4px 8px; border: 1px solid #999; }
+  #hover-target, #drag-from, #drag-to, #open-dialog, #key-button, #native-confirm, #native-prompt, #delayed-dialog, #delayed-prompt, #semantic-block { display: inline-block; padding: 4px 8px; border: 1px solid #999; }
+  :root { --fixture-brand: rgb(10, 20, 30); --fixture-losing: rgb(200, 0, 0); }
+  .losing-var { color: var(--fixture-losing); }
+  #css-var-target { color: var(--fixture-brand); }
+  #protyle-like { width: 300px; min-height: 40px; margin: 8px 0; border: 1px solid #888; }
 </style>
 </head>
 <body>
@@ -32,7 +36,17 @@ function fixtureHtml(second = false) {
 <button id="native-confirm">原生确认</button>
 <button id="native-prompt">原生输入</button>
 <button id="delayed-dialog">延迟弹窗</button>
+<button id="delayed-prompt">延迟输入</button>
 <div id="semantic-block" data-node-id="20241222-smoke-block" data-type="NodeParagraph">思源语义块</div>
+<div id="css-var-target" class="losing-var">CSS 变量测试</div>
+<span id="inline-strong" data-type="strong">内联格式加粗</span>
+<div id="split-inline"><span>跨节点</span><span>文本匹配</span></div>
+<div id="case-text">CaseSensitiveText</div>
+<div id="protyle-like" class="protyle-wysiwyg" contenteditable="true" aria-label="富文本">初始</div>
+<input type="file" id="file-input" aria-label="文件输入" />
+<input type="file" id="chooser-input" style="position:fixed;left:-9999px;top:0;width:2px;height:2px" />
+<button id="file-trigger">打开文件选择</button>
+<div id="shadow-host"></div>
 <div id="hover-target">Hover target</div><span id="hovered">no</span>
 <input id="text-input" aria-label="测试输入" />
 <select id="select-input" aria-label="测试下拉"><option value="a">Alpha</option><option value="b">Beta</option></select>
@@ -47,6 +61,27 @@ function fixtureHtml(second = false) {
   window.__nativeConfirmResults = [];
   window.__nativePromptValues = [];
   window.__semanticClicks = 0;
+  window.__delayedResults = [];
+  window.__delayedPromptResults = [];
+  window.__protyleInputs = [];
+  window.__inputFiles = [];
+  window.__chooserFiles = [];
+  window.__shadowClicks = 0;
+  const shadowRoot = document.getElementById('shadow-host').attachShadow({ mode: 'open' });
+  shadowRoot.innerHTML = '<style>button{padding:4px 8px}</style><button data-node-id="shadow-btn-1" data-type="NodeButton">Shadow 按钮</button>';
+  shadowRoot.querySelector('button').addEventListener('click', () => { window.__shadowClicks += 1; });
+  document.getElementById('protyle-like').addEventListener('input', (event) => {
+    window.__protyleInputs.push(event.inputType + ':' + document.getElementById('protyle-like').textContent);
+  });
+  document.getElementById('file-input').addEventListener('change', (event) => {
+    window.__inputFiles.push(...Array.from(event.target.files).map((file) => file.name));
+  });
+  document.getElementById('chooser-input').addEventListener('change', (event) => {
+    window.__chooserFiles.push(...Array.from(event.target.files).map((file) => file.name));
+  });
+  document.getElementById('file-trigger').addEventListener('click', () => {
+    document.getElementById('chooser-input').click();
+  });
   window.addEventListener('keydown', (event) => {
     if (event.key === 'k') window.__keyCount += 1;
   });
@@ -57,7 +92,10 @@ function fixtureHtml(second = false) {
     window.__nativePromptValues.push(window.prompt('原生输入', '默认值'));
   });
   document.getElementById('delayed-dialog').addEventListener('click', () => {
-    setTimeout(() => { window.confirm('延迟确认'); }, 500);
+    setTimeout(() => { window.__delayedResults.push(window.confirm('延迟确认')); }, 400);
+  });
+  document.getElementById('delayed-prompt').addEventListener('click', () => {
+    setTimeout(() => { window.__delayedPromptResults.push(window.prompt('延迟输入标题', '默认提示')); }, 400);
   });
   document.getElementById('semantic-block').addEventListener('click', () => {
     window.__semanticClicks += 1;

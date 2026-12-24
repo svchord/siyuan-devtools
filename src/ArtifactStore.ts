@@ -19,7 +19,7 @@ export interface ArtifactStoreOptions {
 export class ArtifactStore {
   readonly directory: string;
   readonly #maxAgeMs: number;
-  #cleanupStarted = false;
+  #lastCleanupAt = 0;
 
   constructor(options: ArtifactStoreOptions = {}) {
     this.directory = options.directory ?? path.join(os.tmpdir(), 'siyuan-devtools-artifacts');
@@ -62,8 +62,11 @@ export class ArtifactStore {
   }
 
   #startCleanup(): void {
-    if (this.#cleanupStarted) return;
-    this.#cleanupStarted = true;
+    const now = Date.now();
+    // 每进程首次保存必跑一次；之后按间隔节流触发，长驻 daemon 超过 maxAgeMs 的旧文件也会被后续保存清掉。
+    const interval = Math.min(this.#maxAgeMs, 5 * 60 * 1000);
+    if (this.#lastCleanupAt !== 0 && now - this.#lastCleanupAt < interval) return;
+    this.#lastCleanupAt = now;
     void this.cleanupExpired();
   }
 }

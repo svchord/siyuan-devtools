@@ -56,7 +56,7 @@ async function json(name, args = {}) {
 try {
   await client.connect(transport);
   const listed = await client.listTools();
-  assert.equal(listed.tools.length, 23);
+  assert.equal(listed.tools.length, 26);
   assert.deepEqual(await json('list_pages'), { pages: [] });
 
   // 默认目标：桌面客户端

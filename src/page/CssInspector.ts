@@ -1,10 +1,11 @@
 /** 计算样式、伪元素盒模型与 CSS 匹配规则/来源读取（需要 CDP）。 */
-import type { CDPSession, Page } from 'playwright-core';
+import type { CDPSession, ElementHandle, Page } from 'playwright-core';
 import { readComputedProperties, readElementStyles } from '../page-scripts/index.ts';
 import type { CssStylesArgs, OperationOptions } from '../types.ts';
 import { UserError, describeError } from '../utils/errors.ts';
 import { boxFromQuads, type StyleBox } from '../utils/geometry.ts';
-import type { ElementResolver } from './ElementResolver.ts';
+import type { ElementResolver, ResolvedTarget } from './ElementResolver.ts';
+import { nodeIdsForHandles } from './cdpNode.ts';
 
 const DEFAULT_STYLE_PROPERTIES = [
   'display',
@@ -95,32 +96,10 @@ interface StyleSheetHeader {
   startLine?: number;
 }
 
-interface DeclRef {
-  property: string;
-  important: boolean;
-  out: Record<string, unknown>;
-}
-
-interface RuleEntry {
-  out: Record<string, unknown>;
-  decls: DeclRef[];
-  isInline: boolean;
-}
-
 interface RuleBuildOptions {
   includeUserAgent: boolean;
   headers: Map<string, StyleSheetHeader>;
-  computed?: Record<string, string> | undefined;
-}
-
-function boxesClose(left: StyleBox, right: StyleBox): boolean {
-  const tolerance = 0.5;
-  return (
-    Math.abs(left.x - right.x) <= tolerance &&
-    Math.abs(left.y - right.y) <= tolerance &&
-    Math.abs(left.width - right.width) <= tolerance &&
-    Math.abs(left.height - right.height) <= tolerance
-  );
+  vars: Record<string, string>;
 }
 
 function normalizePseudo(raw: string | undefined): string | null {
@@ -142,10 +121,7 @@ function sourceLabel(url: string): string {
   }
 }
 
-/**
- * 只返回作者真正写下的声明：CDP 会在显式声明后面再附一份展开后的 longhand（无 range/text），
- * 以及 UA 规则里大量 implicit 展开；过滤后才是主题 CSS 里写的真实规则。
- */
+/** 只返回作者显式写下的声明，过滤 CDP 附带的展开 longhand 与 implicit 展开。 */
 function authoredProperties(style: CssStyle | undefined): CssProperty[] {
   const props = style?.cssProperties ?? [];
   const explicit = props.filter((prop) => prop.range !== undefined || prop.text !== undefined);
@@ -154,7 +130,7 @@ function authoredProperties(style: CssStyle | undefined): CssProperty[] {
   const result: CssProperty[] = [];
   for (const prop of props) {
     if (prop.implicit) continue;
-    const key = `${prop.name}\u0000${prop.value}\u0000${prop.important ? '1' : '0'}`;
+    const key = `${prop.name}|${prop.value}|${prop.important ? '1' : '0'}`;
     if (seen.has(key)) continue;
     seen.add(key);
     result.push(prop);
@@ -162,52 +138,105 @@ function authoredProperties(style: CssStyle | undefined): CssProperty[] {
   return result;
 }
 
-function buildDecls(props: CssProperty[], options: RuleBuildOptions): DeclRef[] {
-  return props.map((prop) => {
-    const out: Record<string, unknown> = {
-      property: prop.name,
-      value: prop.value,
-      active: false,
-    };
-    if (prop.important) out.important = true;
-    const resolved = options.computed?.[prop.name];
-    if (resolved !== undefined) out.resolved = resolved;
-    return { property: prop.name, important: prop.important === true, out };
-  });
+function splitTopLevelComma(text: string): [string, string | undefined] {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (quote) {
+      if (ch === '\\') i++;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '(') depth++;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+    else if (ch === ',' && depth === 0) return [text.slice(0, i), text.slice(i + 1)];
+  }
+  return [text, undefined];
 }
 
-function markActive(entries: RuleEntry[]): void {
-  const normal = new Map<string, DeclRef>();
-  const inlineNormal = new Map<string, DeclRef>();
-  const important = new Map<string, DeclRef>();
-  for (const entry of entries) {
-    for (const decl of entry.decls) {
-      if (decl.important) important.set(decl.property, decl);
-      else if (entry.isInline) inlineNormal.set(decl.property, decl);
-      else normal.set(decl.property, decl);
+function substituteVarsInner(value: string, vars: Record<string, string>, depth: number): string | undefined {
+  if (depth > 12) return undefined;
+  const marker = value.indexOf('var(');
+  if (marker === -1) return value;
+  const openIndex = marker + 4;
+  let level = 1;
+  let quote: string | null = null;
+  let closeIndex = -1;
+  for (let i = openIndex; i < value.length; i++) {
+    const ch = value[i]!;
+    if (quote) {
+      if (ch === '\\') i++;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '(') level++;
+    else if (ch === ')') {
+      level--;
+      if (level === 0) {
+        closeIndex = i;
+        break;
+      }
     }
   }
-  const properties = new Set([...normal.keys(), ...inlineNormal.keys(), ...important.keys()]);
-  for (const property of properties) {
-    const winner = important.get(property) ?? inlineNormal.get(property) ?? normal.get(property);
-    if (winner) winner.out.active = true;
+  if (closeIndex === -1) return undefined;
+  const inner = value.slice(openIndex, closeIndex);
+  const [rawName, rawFallback] = splitTopLevelComma(inner);
+  const name = rawName.trim();
+  if (!name.startsWith('--')) return undefined;
+  let replacement: string | undefined;
+  const fromVar = vars[name];
+  if (fromVar !== undefined && fromVar.trim() !== '') replacement = fromVar.trim();
+  else if (rawFallback !== undefined) {
+    const fallbackValue = substituteVarsInner(rawFallback.trim(), vars, depth + 1);
+    if (fallbackValue !== undefined && fallbackValue !== '') replacement = fallbackValue;
   }
+  if (replacement === undefined) return undefined;
+  const next = value.slice(0, marker) + replacement + value.slice(closeIndex + 1);
+  return substituteVarsInner(next, vars, depth + 1);
+}
+
+/** 把声明值中的 var(--token[, fallback]) 替换为自定义属性当前值；无法完整解析时返回 undefined。 */
+export function substituteCssVariables(value: string, vars: Record<string, string>): string | undefined {
+  if (!value.includes('var(')) return undefined;
+  return substituteVarsInner(value, vars, 0);
+}
+
+function collectVarNames(value: string, into: Set<string>): void {
+  const re = /var\(\s*(--[A-Za-z0-9_-]+)/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(value)) !== null) into.add(match[1]!);
 }
 
 function buildRuleEntries(
   matches: CssRuleMatch[],
   inlineStyle: CssStyle | undefined,
   options: RuleBuildOptions
-): RuleEntry[] {
-  const entries: RuleEntry[] = [];
+): Array<{ out: Record<string, unknown>; isInline: boolean }> {
+  const entries: Array<{ out: Record<string, unknown>; isInline: boolean }> = [];
+  const pushStyle = (style: CssStyle | undefined, meta: Record<string, unknown>, isInline: boolean): void => {
+    const props = authoredProperties(style);
+    if (props.length === 0) return;
+    const declarations = props.map((prop) => {
+      const important = prop.important === true || /!important\s*$/i.test(prop.value);
+      const cleanValue = prop.value.replace(/\s*!important\s*$/i, '').trim();
+      const out: Record<string, unknown> = { property: prop.name, value: cleanValue };
+      if (important) out.important = true;
+      const resolved = substituteCssVariables(cleanValue, options.vars);
+      if (resolved !== undefined && resolved !== '') out.resolved = resolved;
+      return out;
+    });
+    entries.push({ out: { ...meta, declarations }, isInline });
+  };
+
   for (const match of matches) {
     const rule = match.rule;
     if (!rule) continue;
     const origin = rule.origin ?? 'regular';
     if (!options.includeUserAgent && origin === 'user-agent') continue;
-    const props = authoredProperties(rule.style);
-    if (props.length === 0) continue;
-
+    if (authoredProperties(rule.style).length === 0) continue;
     const header = rule.styleSheetId ? options.headers.get(rule.styleSheetId) : undefined;
     const rawUrl = header?.sourceURL ?? '';
     const source =
@@ -220,47 +249,24 @@ function buildRuleEntries(
             : rule.styleSheetId
               ? `stylesheet:${rule.styleSheetId}`
               : 'inline style';
-    const offsetLine = header?.startLine ?? 0;
-    const selectorRange = rule.selectorList?.selectors?.[0]?.range;
-    const ruleRange = rule.style?.range ?? selectorRange;
-    const line = ruleRange ? offsetLine + ruleRange.startLine + 1 : null;
+    const line = rule.style?.range
+      ? (header?.startLine ?? 0) + rule.style.range.startLine + 1
+      : null;
     const media = (rule.media ?? [])
       .map((item) => item.text)
       .filter((text): text is string => typeof text === 'string' && text.trim().length > 0);
-
-    const decls = buildDecls(props, options);
-
-    const out: Record<string, unknown> = {
+    const meta: Record<string, unknown> = {
       selector: rule.selectorList?.text ?? '',
       source,
       line,
       origin,
-      declarations: decls.map((decl) => decl.out),
     };
-    if (rawUrl) out.url = rawUrl;
-    if (media.length > 0) out.media = media;
-    entries.push({ out, decls, isInline: false });
+    if (rawUrl) meta.url = rawUrl;
+    if (media.length > 0) meta.media = media;
+    pushStyle(rule.style, meta, false);
   }
 
-  if (inlineStyle) {
-    const props = authoredProperties(inlineStyle);
-    if (props.length > 0) {
-      const decls = buildDecls(props, options);
-      entries.push({
-        out: {
-          selector: '(inline style)',
-          source: 'element.style',
-          line: null,
-          origin: 'inline',
-          declarations: decls.map((decl) => decl.out),
-        },
-        decls,
-        isInline: true,
-      });
-    }
-  }
-
-  markActive(entries);
+  pushStyle(inlineStyle, { selector: '(inline style)', source: 'element.style', line: null, origin: 'inline' }, true);
   return entries;
 }
 
@@ -298,7 +304,6 @@ export class CssInspector {
     return this.#cdp;
   }
 
-  /** 首次需要 DOM/CSS 域时启用一次；已有样式表通过 styleSheetAdded 事件记录 sourceURL / 行偏移。 */
   private async ensureDomains(): Promise<CDPSession> {
     const cdp = await this.ensureCdp();
     if (!this.#domainsEnabled) {
@@ -309,35 +314,37 @@ export class CssInspector {
     return cdp;
   }
 
-  private async queryNodeId(cdp: CDPSession, selector: string): Promise<number> {
-    const { root } = (await cdp.send('DOM.getDocument', { depth: 0, pierce: true })) as {
-      root: { nodeId: number };
-    };
-    const { nodeId } = (await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector })) as {
-      nodeId: number;
-    };
-    return nodeId ?? 0;
+  /** 快照目标优先用缓存 nodeId 或精确句柄桥接；selector 目标先用 CDP querySelector，shadow 场景回退句柄桥接。 */
+  private async resolveNodeId(cdp: CDPSession, target: ResolvedTarget): Promise<number> {
+    if (target.kind === 'snapshot' && target.nodeId !== undefined) return target.nodeId;
+    if (target.kind === 'selector') {
+      const rootResult = (await cdp.send('DOM.getDocument', { depth: 0, pierce: true })) as {
+        root: { nodeId: number };
+      };
+      const { nodeId } = (await cdp.send('DOM.querySelector', {
+        nodeId: rootResult.root.nodeId,
+        selector: target.selector,
+      })) as { nodeId?: number };
+      if (nodeId) return nodeId;
+    }
+    const handle: ElementHandle | null =
+      target.kind === 'snapshot' ? target.handle : await target.locator.elementHandle();
+    if (!handle) throw new UserError('找不到目标元素，无法定位 CDP 节点', 'ELEMENT_NOT_FOUND');
+    try {
+      const [nodeId] = await nodeIdsForHandles(this.#page, cdp, [handle]);
+      if (nodeId) return nodeId;
+    } finally {
+      if (target.kind === 'selector') await handle.dispose().catch(() => undefined);
+    }
+    throw new UserError('无法解析目标元素的 CDP 节点（可能已移出文档）', 'ELEMENT_NOT_FOUND');
   }
 
-  private async readMatchedStyles(selector: string): Promise<CssMatchedStyles> {
-    const cdp = await this.ensureDomains();
-    const nodeId = await this.queryNodeId(cdp, selector);
-    if (!nodeId) throw new UserError(`找不到元素：${selector}`, 'ELEMENT_NOT_FOUND');
-    return (await cdp.send('CSS.getMatchedStylesForNode', { nodeId })) as unknown as CssMatchedStyles;
-  }
-
-  /**
-   * 伪元素没有可查询的 DOM 节点和 getBoundingClientRect，优先通过 CDP 伪节点读取四边形。
-   * 部分 Chromium 版本会把伪元素节点解析成宿主四边形；调用方会用 computed 推导的几何识别并替换这种情况。
-   */
   private async readPseudoBox(
-    selector: string,
+    cdp: CDPSession,
+    nodeId: number,
     pseudo: 'before' | 'after'
   ): Promise<{ found: boolean; box: StyleBox | null }> {
     try {
-      const cdp = await this.ensureCdp();
-      const nodeId = await this.queryNodeId(cdp, selector);
-      if (!nodeId) return { found: false, box: null };
       const { node } = (await cdp.send('DOM.describeNode', { nodeId, depth: 0 })) as {
         node: {
           pseudoElements?: Array<{ pseudoType?: string; backendNodeId: number }>;
@@ -348,9 +355,18 @@ export class CssInspector {
       const { quads } = (await cdp.send('DOM.getContentQuads', {
         backendNodeId: pseudoNode.backendNodeId,
       })) as { quads: number[][] };
-      return { found: true, box: boxFromQuads(quads) };
+      const box = boxFromQuads(quads);
+      return { found: box !== null, box };
     } catch (cause) {
       throw new UserError(`读取伪元素 ::${pseudo} 盒模型失败：${describeError(cause)}`, 'PAGE_ACTION_FAILED');
+    }
+  }
+
+  private async readMatchedStyles(cdp: CDPSession, nodeId: number): Promise<CssMatchedStyles> {
+    try {
+      return (await cdp.send('CSS.getMatchedStylesForNode', { nodeId })) as unknown as CssMatchedStyles;
+    } catch (cause) {
+      throw new UserError(`读取 CSS 匹配规则失败：${describeError(cause)}`, 'PAGE_ACTION_FAILED');
     }
   }
 
@@ -366,47 +382,44 @@ export class CssInspector {
     const requested = args.computedProperties ?? [];
     const props = [...new Set([...DEFAULT_STYLE_PROPERTIES, ...requested])];
     const pseudo = args.pseudo ?? null;
-    const payload = {
-      computedProperties: props,
-      customProperties: args.customProperties ?? [],
-      pseudo,
-    };
     const measured =
       target.kind === 'snapshot'
-        ? await target.handle.evaluate(readElementStyles, payload)
-        : await target.locator.evaluate(readElementStyles, payload);
-    const { hostBox: measuredHostBox, hostOpacity, pseudoGenerated, ...result } = measured;
-    const hostBox = measuredHostBox ?? null;
+        ? await target.handle.evaluate(readElementStyles, {
+            computedProperties: props,
+            customProperties: args.customProperties ?? [],
+            pseudo,
+          })
+        : await target.locator.evaluate(readElementStyles, {
+            computedProperties: props,
+            customProperties: args.customProperties ?? [],
+            pseudo,
+          });
+    const { pseudoGenerated, ...result } = measured;
     let box = result.box;
     let visible = result.visible;
+
+    let cdp: CDPSession | null = null;
+    let nodeId: number | null = null;
+    if (pseudo || args.includeMatchedRules === true || args.includeInherited === true) {
+      cdp = await this.ensureDomains();
+      nodeId = await this.resolveNodeId(cdp, target);
+    }
+
     if (pseudo) {
-      if (pseudoGenerated === false) {
+      if (pseudoGenerated === false || !cdp || nodeId === null) {
         box = null;
         visible = false;
       } else {
-        const cdp = await this.readPseudoBox(await this.#resolver.verifiedSelector(target), pseudo);
-        if (!cdp.found) {
-          box = null;
-          visible = false;
-        } else {
-          const estimated = result.box;
-          const cdpEchoesHost =
-            cdp.box !== null &&
-            hostBox !== null &&
-            boxesClose(cdp.box, hostBox) &&
-            estimated !== null &&
-            !boxesClose(estimated, hostBox);
-          box = cdpEchoesHost ? estimated : cdp.box;
-          visible =
-            box !== null &&
-            box.width > 0 &&
-            box.height > 0 &&
-            result.computed.display !== 'none' &&
-            result.computed.visibility !== 'hidden' &&
-            result.computed.visibility !== 'collapse' &&
-            result.computed.opacity !== '0' &&
-            (hostOpacity ?? '1') !== '0';
-        }
+        const cdpBox = await this.readPseudoBox(cdp, nodeId, pseudo);
+        box = cdpBox.found ? cdpBox.box : null;
+        visible =
+          box !== null &&
+          box.width > 0 &&
+          box.height > 0 &&
+          result.computed.display !== 'none' &&
+          result.computed.visibility !== 'hidden' &&
+          result.computed.visibility !== 'collapse' &&
+          result.computed.opacity !== '0';
       }
     }
 
@@ -426,80 +439,86 @@ export class CssInspector {
     let inheritedRules: Array<Record<string, unknown>> | undefined;
     let inheritedRulesTotal: number | undefined;
 
-    if (includeMatched || includeInherited) {
-      let matchedStyles: CssMatchedStyles;
-      try {
-        matchedStyles = await this.readMatchedStyles(await this.#resolver.verifiedSelector(target));
-      } catch (cause) {
-        if (cause instanceof UserError) throw cause;
-        throw new UserError(`读取 CSS 匹配规则失败：${describeError(cause)}`, 'PAGE_ACTION_FAILED');
+    if ((includeMatched || includeInherited) && cdp && nodeId !== null) {
+      const matchedStyles = await this.readMatchedStyles(cdp, nodeId);
+      const includeUserAgent = args.includeUserAgentRules === true;
+      const pseudoEntry = pseudo
+        ? (matchedStyles.pseudoElements ?? []).find((item) => normalizePseudo(item.pseudoType) === pseudo)
+        : undefined;
+      const ownMatches = pseudo ? (pseudoEntry?.matches ?? []) : (matchedStyles.matchedCSSRules ?? []);
+      const ownInline = pseudo ? undefined : matchedStyles.inlineStyle;
+
+      const inheritedSources = includeInherited
+        ? pseudo
+          ? [{ matches: matchedStyles.matchedCSSRules ?? [], inline: matchedStyles.inlineStyle, depth: 0 }]
+          : []
+        : [];
+      const realInherited = includeInherited
+        ? (matchedStyles.inherited ?? []).map((entry, index) => ({
+            matches: entry.matchedCSSRules ?? [],
+            inline: entry.inlineStyle,
+            depth: index + 1,
+          }))
+        : [];
+      const allInheritedSources = [...inheritedSources, ...realInherited];
+
+      // 读取所有涉及 var() 的自定义属性当前值，用于把每条声明自己的 var() 解析为令牌值（不拿最终属性值冒充）。
+      const varNames = new Set<string>();
+      for (const match of ownMatches) {
+        if (!includeUserAgent && match.rule?.origin === 'user-agent') continue;
+        for (const prop of authoredProperties(match.rule?.style)) collectVarNames(prop.value, varNames);
+      }
+      if (ownInline && (includeMatched || includeInherited)) {
+        for (const prop of authoredProperties(ownInline)) collectVarNames(prop.value, varNames);
+      }
+      for (const source of allInheritedSources) {
+        for (const match of source.matches) {
+          if (!includeUserAgent && match.rule?.origin === 'user-agent') continue;
+          for (const prop of authoredProperties(match.rule?.style)) collectVarNames(prop.value, varNames);
+        }
+        for (const prop of authoredProperties(source.inline)) collectVarNames(prop.value, varNames);
       }
 
-      const includeUserAgent = args.includeUserAgentRules === true;
+      let vars: Record<string, string> = {};
+      if (varNames.size > 0) {
+        try {
+          vars =
+            target.kind === 'snapshot'
+              ? await target.handle.evaluate(readComputedProperties, { properties: [...varNames], pseudo })
+              : await target.locator.evaluate(readComputedProperties, { properties: [...varNames], pseudo });
+        } catch {
+          vars = {};
+        }
+      }
+
+      const ruleOptions: RuleBuildOptions = {
+        includeUserAgent,
+        headers: this.#sheetHeaders,
+        vars,
+      };
+
       if (includeMatched) {
-        const pseudoEntry = pseudo
-          ? (matchedStyles.pseudoElements ?? []).find((item) => normalizePseudo(item.pseudoType) === pseudo)
-          : undefined;
-        const ownMatches = pseudo ? (pseudoEntry?.matches ?? []) : (matchedStyles.matchedCSSRules ?? []);
-
-        const computedProperties = new Set<string>();
-        for (const match of ownMatches) {
-          const rule = match.rule;
-          if (!rule) continue;
-          if (!includeUserAgent && rule.origin === 'user-agent') continue;
-          for (const prop of authoredProperties(rule.style)) computedProperties.add(prop.name);
-        }
-        const computed: Record<string, string> = {};
-        if (computedProperties.size > 0) {
-          const names = [...computedProperties];
-          try {
-            const raw: unknown =
-              target.kind === 'snapshot'
-                ? await target.handle.evaluate(readComputedProperties, { properties: names, pseudo })
-                : await target.locator.evaluate(readComputedProperties, { properties: names, pseudo });
-            if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-              for (const [key, value] of Object.entries(raw)) {
-                if (typeof value === 'string') computed[key] = value;
-              }
-            }
-          } catch {
-            // 解析 computed value 失败不影响规则与来源的返回，只省略 resolved。
-          }
-          for (const [key, value] of Object.entries(result.computed)) {
-            if (computed[key] === undefined && typeof value === 'string') computed[key] = value;
-          }
-        }
-
-        const ownEntries = buildRuleEntries(ownMatches, pseudo ? undefined : matchedStyles.inlineStyle, {
-          includeUserAgent,
-          headers: this.#sheetHeaders,
-          computed,
-        });
-        const ownRules = ownEntries.filter((entry) => !entry.isInline).map((entry) => entry.out);
+        const ownEntries = buildRuleEntries(ownMatches, ownInline, ruleOptions);
+        // CDP 原始匹配数组大致按特异性由低到高排列；反转为高优先级候选在前便于分页阅读。
+        const ownRules = ownEntries
+          .filter((entry) => !entry.isInline)
+          .map((entry) => entry.out)
+          .reverse();
         matchedRulesTotal = ownRules.length;
         const start = pageIdx * pageSize;
         matchedRules = ownRules.slice(start, start + pageSize);
       }
 
       if (includeInherited) {
-        const inheritedEntries = pseudo
-          ? [
-              {
-                matchedCSSRules: matchedStyles.matchedCSSRules ?? [],
-                inlineStyle: matchedStyles.inlineStyle,
-              },
-              ...(matchedStyles.inherited ?? []),
-            ]
-          : (matchedStyles.inherited ?? []);
         const allInherited: Array<Record<string, unknown>> = [];
-        for (let depth = 0; depth < inheritedEntries.length; depth += 1) {
-          const entry = inheritedEntries[depth]!;
-          const rules = buildRuleEntries(entry.matchedCSSRules ?? [], entry.inlineStyle, {
-            includeUserAgent,
-            headers: this.#sheetHeaders,
-          });
-          for (const item of rules) {
-            allInherited.push({ ...item.out, inheritedDepth: depth + 1 });
+        for (const source of allInheritedSources) {
+          const rules = buildRuleEntries(source.matches, source.inline, ruleOptions);
+          for (const rule of rules) {
+            allInherited.push({
+              ...rule.out,
+              ...(source.depth === 0 ? { isHost: true } : {}),
+              inheritedDepth: source.depth,
+            });
           }
         }
         inheritedRulesTotal = allInherited.length;

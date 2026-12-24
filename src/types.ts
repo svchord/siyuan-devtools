@@ -8,13 +8,13 @@ import type { Viewport } from './config/viewport.ts';
 import type { Density, ThemeMode } from './page-scripts/index.ts';
 
 export type { NewPageArgs, NavigateArgs, WaitForArgs } from './tools/pages.ts';
-export type { ClickArgs, HoverArgs, FillArgs, PressKeyArgs, DragArgs } from './tools/input.ts';
+export type { ClickArgs, HoverArgs, FillArgs, PressKeyArgs, DragArgs, TypeTextArgs, UploadFileArgs } from './tools/input.ts';
 export type { CssStylesArgs } from './tools/css.ts';
 export type { EvaluateScriptArgs } from './tools/script.ts';
 export type { ScreenshotArgs } from './tools/screenshot.ts';
 export type { EmulateArgs } from './tools/emulation.ts';
 export type { ConsoleArgs, GetConsoleMessageArgs } from './tools/console.ts';
-export type { ListDialogsArgs } from './tools/dialogs.ts';
+export type { ListDialogsArgs, HandleDialogArgs } from './tools/dialogs.ts';
 export type { PerformanceMetricsArgs } from './tools/performance.ts';
 export type { NetworkRequestsArgs, GetNetworkRequestArgs } from './tools/network.ts';
 export type { SnapshotArgs } from './tools/snapshot.ts';
@@ -45,10 +45,10 @@ export interface DialogRecord {
   defaultPrompt: string | null;
   /** dialog 事件到达 Node 侧的 Unix 毫秒时间戳。 */
   timestamp: number;
-  /** 触发时选用的处理动作。 */
-  action: DialogAction;
-  /** accept/dismiss 调用后的最终结果；调用失败时为 failed。 */
-  outcome: DialogAction | 'failed';
+  /** 触发时的处理动作；动作外未处理的弹窗为 pending，处理后可由 handle_dialog 更新。 */
+  action: DialogAction | 'pending';
+  /** 最终结果；pending 表示仍等待 handle_dialog，失败为 failed 并带 error。 */
+  outcome: DialogAction | 'pending' | 'failed';
   error?: string;
 }
 
@@ -66,16 +66,6 @@ export interface ConsoleMessage {
   stack: string | null;
   /** 参数摘要（字符串/原始值/对象的截断字符串）。 */
   args: string[];
-}
-
-export interface ConsoleMessageSummary {
-  id: number;
-  type: ConsoleMessage['type'];
-  text: string;
-  url: string | null;
-  line: number | null;
-  column: number | null;
-  timestamp: number;
 }
 
 export interface NetworkRequestSummary {

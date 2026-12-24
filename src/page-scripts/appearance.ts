@@ -20,10 +20,11 @@ export async function applyTheme(
 }> {
   const root = document.documentElement;
   const before = getComputedStyle(document.body).backgroundColor;
-  root.setAttribute('data-theme-mode', mode);
   const defaultTheme = mode === 'dark' ? 'midnight' : 'daylight';
   const siyuan = (window as SiyuanWindow).siyuan;
   if (!siyuan) {
+    // 非思源页面没有主题样式表/appearance 配置可切换，只改主题属性（与原有行为一致）。
+    root.setAttribute('data-theme-mode', mode);
     return { ok: true, mode, changed: false, defaultTheme, customTheme: null, failures: [] };
   }
   const appearance = siyuan.config?.appearance ?? {};
@@ -108,6 +109,11 @@ export async function applyTheme(
   } else {
     document.getElementById('themeStyle')?.remove();
   }
+  if (defaultOk && failures.length === 0) {
+    root.setAttribute('data-theme-mode', mode);
+    // 只更新内存中的配置镜像供交叉校验，不发 HTTP patch，避免把临时模拟写进工作区配置。
+    if (siyuan.config?.appearance) siyuan.config.appearance.mode = mode === 'dark' ? 1 : 0;
+  }
   await new Promise<void>((resolve) => {
     if (typeof requestAnimationFrame !== 'function') {
       resolve();
@@ -126,28 +132,44 @@ export async function applyTheme(
   };
 }
 
-/** 设置/清除思源 UI 密度属性。 */
+/** 设置/清除思源 UI 密度：同步内存态 appearance.compactMode、data-ui-density 与紧凑开关控件，不写回内核配置。 */
 export function applyDensity(density: Density): { ok: true; density: Density } {
   const root = document.documentElement;
-  if (density === 'compact') root.setAttribute('data-ui-density', 'compact');
+  const enabled = density === 'compact';
+  const changed = root.hasAttribute('data-ui-density') !== enabled;
+  if (enabled) root.setAttribute('data-ui-density', 'compact');
   else root.removeAttribute('data-ui-density');
+  const siyuan = (window as SiyuanWindow).siyuan;
+  // 只在配置原本就有 compactMode 字段时同步内存镜像（老版本无该字段时不自造字段，避免自证）。
+  if (siyuan?.config?.appearance && 'compactMode' in siyuan.config.appearance) {
+    siyuan.config.appearance.compactMode = enabled;
+  }
+  document.querySelectorAll<HTMLInputElement>('input[id="compactMode"]').forEach((input) => {
+    input.checked = enabled;
+  });
+  if (changed && siyuan?.isReady) window.dispatchEvent(new Event('resize'));
   return { ok: true, density };
 }
 
-/** 读取当前页面的基础外观与视口信息。 */
+/** 读取当前页面的基础外观与视口信息（同时返回 DOM 属性与内存配置值供独立交叉校验）。 */
 export function readAppearance(): {
   frontend: string | null;
   themeMode: string | null;
   uiDensity: string | null;
+  compactMode: boolean | null;
+  mode: number | null;
   url: string;
   title: string;
   viewport: { width: number; height: number; dpr: number };
 } {
   const root = document.documentElement;
+  const appearance = (window as SiyuanWindow).siyuan?.config?.appearance;
   return {
     frontend: root.getAttribute('data-frontend'),
     themeMode: root.getAttribute('data-theme-mode'),
     uiDensity: root.getAttribute('data-ui-density'),
+    compactMode: typeof appearance?.compactMode === 'boolean' ? appearance.compactMode : null,
+    mode: typeof appearance?.mode === 'number' ? appearance.mode : null,
     url: location.href,
     title: document.title,
     viewport: { width: innerWidth, height: innerHeight, dpr: devicePixelRatio },
