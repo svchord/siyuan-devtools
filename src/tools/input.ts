@@ -94,8 +94,7 @@ export const inputTools: AnyToolDefinition[] = [
     name: 'click',
     title: 'Click',
     description:
-      '点击元素；uid 来自 take_snapshot，或用 selector / 思源语义定位（blockId、dataType、dataSubtype）直接定位（与 uid 互斥，要求唯一命中），dblClick=true 双击。\n\n' +
-      'includeSnapshot=true 时在动作后返回新快照。pageId 省略时使用当前选中页。有 pending 原生弹窗时报 DIALOG_OPEN，先用 handle_dialog 处理。',
+      '点击元素（uid/selector/思源语义定位，互斥且需唯一命中）；dblClick=true 双击。includeSnapshot=true 返回新快照；有 pending 弹窗报 DIALOG_OPEN。',
     annotations: MUTATING,
     concurrency: 'page',
     blockedByDialog: true,
@@ -116,8 +115,7 @@ export const inputTools: AnyToolDefinition[] = [
     name: 'fill',
     title: 'Fill',
     description:
-      '填充 input/textarea/contenteditable 或选择 select 选项（直接设值，不等同逐键输入；富文本逐键输入用 type_text）；value 为空字符串可清空。\n\n' +
-      'uid 来自 take_snapshot，或传唯一命中的 selector / 思源语义定位（blockId、dataType、dataSubtype）。',
+      '直接设值 input/textarea/contenteditable 或选择 select（value:"" 清空）；逐键真实输入用 type_text。目标支持 uid/selector/语义定位。',
     annotations: MUTATING,
     concurrency: 'page',
     blockedByDialog: true,
@@ -128,8 +126,7 @@ export const inputTools: AnyToolDefinition[] = [
     name: 'type_text',
     title: 'Type text',
     description:
-      '用键盘逐键输入文本（触发真实键盘输入事件）；不传目标字段时输入到当前焦点元素（适合点击进 Protyle 编辑区后使用），传目标时先点击聚焦再输入。\n\n' +
-      '动作期间弹窗按 dialogPolicy（默认 dismiss）处理；pageId 省略使用当前选中页。',
+      '键盘逐键输入（真实键盘事件）：不传目标输入到当前焦点（适合先 click 进 Protyle），传目标先点击聚焦。弹窗按 dialogPolicy 处理。',
     annotations: MUTATING,
     concurrency: 'page',
     blockedByDialog: true,

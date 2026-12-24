@@ -56,10 +56,19 @@ async function json(name, args = {}) {
 try {
   await client.connect(transport);
   const listed = await client.listTools();
-  assert.equal(listed.tools.length, 26);
+  assert.equal(listed.tools.length, 29);
   assert.deepEqual(await json('list_pages'), { pages: [] });
 
-  // 默认目标：桌面客户端
+  // new_page 不自动拉起桌面客户端：未运行时应报 CLIENT_NOT_RUNNING，由显式 launch_client 启动。
+  const beforeLaunch = await client.callTool({ name: 'new_page', arguments: { workspace: smokeWorkspace } });
+  assert.equal(beforeLaunch.isError, true);
+  assert.equal(JSON.parse(textOf(beforeLaunch)).code, 'CLIENT_NOT_RUNNING');
+
+  const launched = await json('launch_client', { workspace: smokeWorkspace });
+  assert.equal(launched.mode, 'launch');
+  assert.match(launched.kernelUrl, /^http:\/\/127\.0\.0\.1:\d+$/);
+
+  // 已连接桌面端后，默认目标 new_page 直接采纳主窗口。
   const created = await json('new_page', { workspace: smokeWorkspace });
   const pageId = created.page.pageId;
   console.log('desktop new_page:', JSON.stringify(created.page));

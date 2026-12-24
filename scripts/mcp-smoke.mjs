@@ -20,10 +20,11 @@ import { createSmokeContext } from './smoke_scenarios/context.mjs';
 import { startFixtureServer } from './smoke_scenarios/fixture-server.mjs';
 import { scenario as protocol } from './smoke_scenarios/protocol.mjs';
 import { scenario as siyuanApp } from './smoke_scenarios/siyuan-app.mjs';
+import { scenario as sandbox } from './smoke_scenarios/sandbox.mjs';
 import { scenario as fixtureCore } from './smoke_scenarios/fixture-core.mjs';
 import { scenario as fixtureInteraction } from './smoke_scenarios/fixture-interaction.mjs';
 
-const SCENARIOS = [protocol, siyuanApp, fixtureCore, fixtureInteraction];
+const SCENARIOS = [protocol, siyuanApp, sandbox, fixtureCore, fixtureInteraction];
 const root = resolve(import.meta.dirname, '..');
 const serverBin = join(root, 'dist', 'bin', 'siyuan-devtools-mcp.js');
 
@@ -153,12 +154,17 @@ async function main() {
       failures += 1;
       console.error('完整运行缺少 protocol 场景，无法校验工具覆盖');
     } else {
-      const missingTools = registeredToolNames.filter((name) => !calledTools.has(name));
+      // launch_client / sandbox_* 依赖真实思源客户端/内核二进制与主题插件目录，--fixture-only 下不运行对应场景、不纳入覆盖要求。
+      const siyuanOnlyTools = new Set(['launch_client', 'sandbox_start', 'sandbox_stop']);
+      const expectedToolNames = options.fixtureOnly
+        ? registeredToolNames.filter((name) => !siyuanOnlyTools.has(name))
+        : registeredToolNames;
+      const missingTools = expectedToolNames.filter((name) => !calledTools.has(name));
       if (missingTools.length > 0) {
         failures += 1;
         console.error(`smoke did not call all tools: ${missingTools.join(', ')}`);
       } else {
-        console.log(`\ntool coverage: ${calledTools.size}/${registeredToolNames.length}`);
+        console.log(`\ntool coverage: ${expectedToolNames.length - missingTools.length}/${expectedToolNames.length}`);
       }
     }
   }

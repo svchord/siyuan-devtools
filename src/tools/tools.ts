@@ -3,6 +3,7 @@ import type { McpServer as SdkMcpServer } from '@modelcontextprotocol/sdk/server
 import { z } from 'zod';
 import type { McpContext } from '../McpContext.ts';
 import { ToolHandler } from '../ToolHandler.ts';
+import { clientTools } from './client.ts';
 import { consoleTools } from './console.ts';
 import { cssTools } from './css.ts';
 import { dialogTools } from './dialogs.ts';
@@ -11,6 +12,7 @@ import { inputTools } from './input.ts';
 import { networkTools } from './network.ts';
 import { pageTools } from './pages.ts';
 import { performanceTools } from './performance.ts';
+import { sandboxTools } from './sandbox.ts';
 import { screenshotTools } from './screenshot.ts';
 import { scriptTools } from './script.ts';
 import { snapshotTools } from './snapshot.ts';
@@ -18,6 +20,8 @@ import type { AnyToolDefinition } from './ToolDefinition.ts';
 
 export const ALL_TOOLS: AnyToolDefinition[] = [
   ...pageTools,
+  ...clientTools,
+  ...sandboxTools,
   ...snapshotTools,
   ...inputTools,
   ...cssTools,

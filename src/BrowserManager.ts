@@ -19,9 +19,10 @@ import {
   verifyDevToolsActivePort,
 } from './config/electron.ts';
 import { ServerConfig } from './config/ServerConfig.ts';
-import { frontendUrl, frontendUrlFromAppUrl, isSiyuanAppUrl, type Frontend } from './config/url.ts';
+import { frontendUrl, isSiyuanAppUrl, type Frontend } from './config/url.ts';
 import { DESKTOP_VIEWPORT } from './config/viewport.ts';
-import { EnvironmentError, describeError } from './utils/errors.ts';
+import { EnvironmentError, UserError, describeError } from './utils/errors.ts';
+import { resolve as resolvePath } from 'node:path';
 
 export type ElectronConnection =
   | {
@@ -29,12 +30,19 @@ export type ElectronConnection =
       app: ElectronApplication;
       executablePath: string;
       endpoint: string;
+      kernelOrigin?: string | null;
     }
   | {
       mode: 'attach';
       browser: Browser;
       endpoint: string;
+      kernelOrigin?: string | null;
     };
+
+export interface EnsureElectronOptions {
+  /** 是否允许在无法 attach 时拉起新的桌面客户端（默认 true；new_page 传 false，只连接已运行客户端）。 */
+  allowLaunch?: boolean;
+}
 
 export interface BrowserManagerOptions {
   onBrowserDisconnected?: () => void;
@@ -51,6 +59,8 @@ export interface BrowserManagerDependencies {
   buildElectronLaunchArgs?: typeof buildElectronLaunchArgs;
   readDevToolsActivePort?: typeof readDevToolsActivePort;
   verifyDevToolsActivePort?: typeof verifyDevToolsActivePort;
+  /** 查询内核当前工作空间目录（默认 POST /api/system/getWorkspaceInfo，失败返回 null）。 */
+  fetchWorkspaceInfo?: (kernelOrigin: string, timeoutMs: number) => Promise<string | null>;
 }
 
 function delay(ms: number, signal?: AbortSignal): Promise<void> {
@@ -74,6 +84,34 @@ function delay(ms: number, signal?: AbortSignal): Promise<void> {
 
 function closedError(): EnvironmentError {
   return new EnvironmentError('浏览器管理器已关闭', 'BROWSER_MANAGER_CLOSED');
+}
+
+async function defaultFetchWorkspaceInfo(kernelOrigin: string, timeoutMs: number): Promise<string | null> {
+  try {
+    const response = await fetch(`${kernelOrigin.replace(/\/+$/, '')}/api/system/getWorkspaceInfo`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!response.ok) return null;
+    const body = (await response.json()) as { code?: unknown; data?: { workspaceDir?: unknown } | null } | null;
+    if (!body || body.code !== 0 || typeof body.data?.workspaceDir !== 'string' || !body.data.workspaceDir) return null;
+    return body.data.workspaceDir;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeWorkspacePath(value: string): string {
+  const resolved = resolvePath(value);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function originOfPage(page: Page): string | null {
+  try {
+    return new URL(page.url()).origin;
+  } catch {
+    return null;
+  }
 }
 
 function isClosedError(cause: unknown): boolean {
@@ -149,6 +187,7 @@ export class BrowserManager {
       buildElectronLaunchArgs: dependencies.buildElectronLaunchArgs ?? buildElectronLaunchArgs,
       readDevToolsActivePort: dependencies.readDevToolsActivePort ?? readDevToolsActivePort,
       verifyDevToolsActivePort: dependencies.verifyDevToolsActivePort ?? verifyDevToolsActivePort,
+      fetchWorkspaceInfo: dependencies.fetchWorkspaceInfo ?? defaultFetchWorkspaceInfo,
     };
   }
 
@@ -328,7 +367,10 @@ export class BrowserManager {
     try {
       const wait = endpoint.explicit ? Math.min(timeout, 5_000) : Math.min(timeout, 1_500);
       const pages = await this.waitForAppPages(conn, wait);
-      if (pages.length > 0) return conn;
+      if (pages.length > 0) {
+        conn.kernelOrigin = originOfPage(pages[0]!);
+        return conn;
+      }
       if (endpoint.explicit && !this.closed) {
         throw new EnvironmentError(
           `调试地址 ${endpoint.url} 上没有找到 SiYuan 桌面窗口（/stage/build/app/）`,
@@ -402,7 +444,10 @@ export class BrowserManager {
       }
       conn.endpoint = endpoint;
       const pages = await this.waitForAppPages(conn, timeout);
-      if (pages.length > 0) return conn;
+      if (pages.length > 0) {
+        conn.kernelOrigin = originOfPage(pages[0]!);
+        return conn;
+      }
       if (!this.closed) {
         throw new EnvironmentError(
           'SiYuan 桌面客户端已启动，但未出现 /stage/build/app/ 主窗口；若是首次运行，请先打开思源选择工作空间，或通过 workspace 参数指定工作空间',
@@ -435,13 +480,67 @@ export class BrowserManager {
     );
   }
 
-  async ensureElectron(workspace: string | undefined, timeout: number): Promise<ElectronConnection> {
-    this.assertOpen();
-    if (this.electron) {
-      if (this.isElectronConnectionAlive(this.electron)) return this.electron;
-      this.clearElectron(this.electron);
+  private firstAppOrigin(conn: ElectronConnection): string | null {
+    try {
+      const page = this.electronPagesList(conn).find(
+        (item) => !item.isClosed() && isSiyuanAppUrl(item.url())
+      );
+      return page ? originOfPage(page) : null;
+    } catch {
+      return null;
     }
-    if (this.electronPromise) return this.electronPromise;
+  }
+
+  /** 查询内核当前工作空间目录；接口不可用或超时返回 null。 */
+  async getKernelWorkspaceDir(kernelOrigin: string): Promise<string | null> {
+    return await this.dependencies.fetchWorkspaceInfo(kernelOrigin, 2_000);
+  }
+
+  private async assertElectronWorkspace(conn: ElectronConnection, workspace: string | undefined): Promise<void> {
+    const wanted = workspace?.trim();
+    if (!wanted) return;
+    const origin = conn.kernelOrigin ?? this.firstAppOrigin(conn);
+    if (!origin) return;
+    conn.kernelOrigin = origin;
+    const observed = await this.getKernelWorkspaceDir(origin);
+    if (observed && normalizeWorkspacePath(observed) !== normalizeWorkspacePath(wanted)) {
+      throw new UserError(
+        `工作空间不匹配：期望 ${resolvePath(wanted)}，当前桌面客户端打开的是 ${observed}。请先关闭当前客户端后用 launch_client 指定 workspace，或改用不带 workspace 的 launch_client。`,
+        'WORKSPACE_MISMATCH'
+      );
+    }
+  }
+
+  async ensureElectron(
+    workspace: string | undefined,
+    timeout: number,
+    options: EnsureElectronOptions = {}
+  ): Promise<ElectronConnection> {
+    this.assertOpen();
+    const allowLaunch = options.allowLaunch !== false;
+    let connectionPromise: Promise<ElectronConnection>;
+    if (this.electron) {
+      if (this.isElectronConnectionAlive(this.electron)) {
+        connectionPromise = Promise.resolve(this.electron);
+      } else {
+        this.clearElectron(this.electron);
+        connectionPromise = this.connectOrLaunchElectron(workspace, timeout, allowLaunch);
+      }
+    } else if (this.electronPromise) {
+      connectionPromise = this.electronPromise;
+    } else {
+      connectionPromise = this.connectOrLaunchElectron(workspace, timeout, allowLaunch);
+    }
+    const conn = await connectionPromise;
+    await this.assertElectronWorkspace(conn, workspace);
+    return conn;
+  }
+
+  private connectOrLaunchElectron(
+    workspace: string | undefined,
+    timeout: number,
+    allowLaunch: boolean
+  ): Promise<ElectronConnection> {
     let pending!: Promise<ElectronConnection>;
     pending = (async () => {
       try {
@@ -484,9 +583,21 @@ export class BrowserManager {
           this.electron = attached;
           return attached;
         }
+        if (!allowLaunch) {
+          if (this.dependencies.findRunningSiyuanProcess()) {
+            throw new EnvironmentError(
+              '检测到 SiYuan 桌面客户端正在运行，但未从 DevToolsActivePort 读取到可连接的调试端口。请先关闭客户端后调用 launch_client（会以 --remote-debugging-port=0 启动），或显式配置 --electron-cdp-url / --electron-port。',
+              'ELECTRON_ATTACH_REQUIRED'
+            );
+          }
+          throw new EnvironmentError(
+            '未检测到可连接的桌面客户端：请先调用 launch_client 启动桌面客户端（new_page 不会自动拉起桌面客户端）',
+            'CLIENT_NOT_RUNNING'
+          );
+        }
         if (this.dependencies.findRunningSiyuanProcess()) {
           throw new EnvironmentError(
-            '检测到 SiYuan 桌面客户端正在运行，但未从 DevToolsActivePort 读取到可连接的调试端口。请关闭客户端后让 MCP 启动（会以 --remote-debugging-port=0 启动并读取 DevToolsActivePort），或显式配置 --electron-cdp-url / --electron-port，或改用 target:"browser"。',
+            '检测到 SiYuan 桌面客户端正在运行，但未从 DevToolsActivePort 读取到可连接的调试端口。请关闭客户端后调用 launch_client（会以 --remote-debugging-port=0 启动并读取 DevToolsActivePort），或显式配置 --electron-cdp-url / --electron-port，或改用 target:"browser"。',
             'ELECTRON_ATTACH_REQUIRED'
           );
         }
@@ -528,38 +639,19 @@ export class BrowserManager {
   }
 
   /**
-   * browser 模式默认要连本地思源内核；没有内核时自动拉起（或复用）桌面客户端。
-   * 显式 url 或 SIYUAN_PORT 视为用户指定目标，失败时不擅自另起客户端。
+   * browser 模式只连接已在运行的思源内核/页面，不自动拉起桌面客户端或内核。
+   * 目标 URL 不可达时直接报 SIYUAN_SERVER_UNAVAILABLE，提示显式使用 launch_client 或 sandbox_start。
    */
-  async resolveBrowserUrl(
-    frontend: Frontend,
-    explicitUrl: string | null,
-    workspace: string | undefined,
-    timeout: number
-  ): Promise<string> {
-    if (explicitUrl) {
-      return frontendUrl(frontend, explicitUrl, { allowInsecure: this.config.allowInsecure });
-    }
-    const defaultUrl = frontendUrl(frontend, null, {
-      port: this.config.port,
-      allowInsecure: this.config.allowInsecure,
-    });
-    if (await this.isUrlReachable(defaultUrl)) return defaultUrl;
-    if (this.config.portExplicit) {
-      throw new EnvironmentError(
-        `无法连接思源内核 ${defaultUrl}；请先启动思源客户端，或移除 --port / SIYUAN_PORT 让 MCP 自动拉起桌面客户端`,
-        'SIYUAN_SERVER_UNAVAILABLE'
-      );
-    }
-    const conn = await this.ensureElectron(workspace, timeout);
-    const appPages = await this.waitForAppPages(conn, timeout);
-    if (await this.isUrlReachable(defaultUrl)) return defaultUrl;
-    for (const appPage of appPages) {
-      const candidate = frontendUrlFromAppUrl(frontend, appPage.url());
-      if (candidate && (await this.isUrlReachable(candidate))) return candidate;
-    }
+  async resolveBrowserUrl(frontend: Frontend, explicitUrl: string | null): Promise<string> {
+    const targetUrl = explicitUrl
+      ? frontendUrl(frontend, explicitUrl, { allowInsecure: this.config.allowInsecure })
+      : frontendUrl(frontend, null, {
+          port: this.config.port,
+          allowInsecure: this.config.allowInsecure,
+        });
+    if (await this.isUrlReachable(targetUrl)) return targetUrl;
     throw new EnvironmentError(
-      '已启动思源桌面客户端，但无法访问其前端服务；请确认思源能正常打开工作空间',
+      `无法连接思源服务 ${targetUrl}：请先调用 launch_client 启动桌面客户端，或调用 sandbox_start 启动沙盒内核（使用返回的 frontendUrl 作为 url），或检查指定 url 是否可达`,
       'SIYUAN_SERVER_UNAVAILABLE'
     );
   }

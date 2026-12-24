@@ -278,6 +278,6 @@ describe('wait_for 输出', () => {
 
 // 保证工具注册表与快照同步；各工具的 schema 指纹由 tool-schema-hash.test.ts 覆盖。
 it('工具注册表非空且名称唯一', () => {
-  expect(ALL_TOOLS.length).toBe(26);
+  expect(ALL_TOOLS.length).toBe(29);
   expect(new Set(ALL_TOOLS.map((tool) => tool.name)).size).toBe(ALL_TOOLS.length);
 });

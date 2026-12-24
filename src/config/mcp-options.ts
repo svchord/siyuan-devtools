@@ -35,7 +35,7 @@ export const mcpOptions: Record<string, Options> = {
   },
   url: {
     type: 'string',
-    describe: 'browser 页面默认使用的思源前端 URL；设置后不可达时不会自动拉起桌面端',
+    describe: 'browser 页面默认使用的思源前端 URL（不可达时不会自动拉起桌面端）',
   },
   viewport: {
     type: 'string',
@@ -43,7 +43,7 @@ export const mcpOptions: Record<string, Options> = {
   },
   workspace: {
     type: 'string',
-    describe: '自动拉起 SiYuan 桌面端时使用的工作空间目录（默认复用思源默认/上次工作空间）',
+    describe: 'launch_client 默认使用的工作空间目录（缺省复用思源默认/上次工作空间）',
   },
   electronPath: {
     type: 'string',

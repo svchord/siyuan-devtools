@@ -10,7 +10,11 @@ export const scenario = {
   async run(ctx) {
     const { json, call, textOf, tempDir } = ctx;
 
-    // 不传 target/frontend：默认 electron（先 attach 可调试客户端，连不上时 launch）。
+    // 显式 launch_client（幂等 attach 优先，未运行时 launch），再用默认 electron new_page 采纳主窗口。
+    const launched = await json('launch_client', {});
+    assert.match(launched.kernelUrl, /^http:\/\/127\.0\.0\.1:\d+$/);
+    assert.ok(launched.page.pageId > 0);
+
     const created = await json('new_page', {});
     const pageId = created.page.pageId;
     console.log('new_page:', JSON.stringify(created.page));

@@ -22,7 +22,7 @@ export const newPageSchema = {
     .string()
     .min(1)
     .optional()
-    .describe('仅 browser：显式思源 URL；不传则按 frontend 和 SIYUAN_PORT 拼标准入口（无本地内核时自动拉起桌面客户端）'),
+    .describe('仅 browser：显式 URL；缺省用本会话内核或 SIYUAN_PORT（不可达不自动拉起桌面端）'),
   frontend: z
     .enum(['app', 'desktop', 'mobile'])
     .optional()
@@ -47,7 +47,7 @@ export const newPageSchema = {
     .string()
     .min(1)
     .optional()
-    .describe('electron launch 或 browser 自动拉起桌面端时指定工作空间路径；不传则复用思源上次工作空间（保留主题与插件配置）'),
+    .describe('仅 electron：期望工作空间（校验一致，不符报 WORKSPACE_MISMATCH）'),
   timeout: z.number().int().positive().optional().describe('导航/启动与就绪等待超时 ms，默认 20000'),
 };
 export type NewPageArgs = ResolvedArgs<typeof newPageSchema>;
@@ -97,8 +97,7 @@ export const pageTools: AnyToolDefinition[] = [
     name: 'new_page',
     title: 'New page',
     description:
-      '打开调试目标：默认 electron（连接/启动思源桌面端）；target=browser 用 Chrome 打开思源前端，内核未运行时自动拉起桌面端。\n\n'
-      + 'frontend=desktop/mobile 未指定 target 时自动走 browser；electron 仅支持 app 且不接受 url/device/isolatedContext。',
+      '打开调试页面（不自动拉起桌面端或内核）：electron 连接已运行桌面端并采纳主窗口；browser 用 Chrome 打开思源前端。桌面端先用 launch_client，沙盒先 sandbox_start 并传其 url。',
     annotations: MUTATING,
     concurrency: 'exclusive',
     handler: async (args, manager) => ({ page: await manager.newPage(args) }),
@@ -129,8 +128,7 @@ export const pageTools: AnyToolDefinition[] = [
     name: 'navigate_page',
     title: 'Navigate page',
     description:
-      '导航页面（url/back/forward/reload），完成后等待思源前端就绪并回放该页显式请求的 theme/density override。\n\n'
-      + 'type=url 需要 url；back / forward / reload 不需要 url。pageId 省略时使用当前选中页；beforeunload 弹窗可用 dialogPolicy/promptText 控制。',
+      '导航页面（url/back/forward/reload），等待思源就绪并回放该页 theme/density override。type=url 需传 url；弹窗用 dialogPolicy/promptText 控制。',
     annotations: MUTATING,
     concurrency: 'page',
     blockedByDialog: true,

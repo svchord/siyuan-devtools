@@ -8,9 +8,16 @@ export const scenario = {
     const listed = await ctx.client.listTools();
     const toolNames = listed.tools.map((tool) => tool.name);
     console.log('tools:', listed.tools.length);
-    assert.equal(listed.tools.length, 26);
+    assert.equal(listed.tools.length, 29);
     ctx.toolNames.push(...toolNames);
 
     assert.deepEqual(await ctx.jsonStructured('list_pages'), { pages: [] });
+
+    // 确定性验证 new_page 不自动拉起桌面端/内核：连不可达端口 1 直接报 SIYUAN_SERVER_UNAVAILABLE。
+    await ctx.expectError(
+      'new_page',
+      { target: 'browser', url: 'http://127.0.0.1:1/stage/build/desktop/' },
+      'SIYUAN_SERVER_UNAVAILABLE'
+    );
   },
 };

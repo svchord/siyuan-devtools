@@ -20,7 +20,7 @@
   {
     "name": "new_page",
     "title": "New page",
-    "description": "打开调试目标：默认 electron（连接/启动思源桌面端）；target=browser 用 Chrome 打开思源前端，内核未运行时自动拉起桌面端。\n\nfrontend=desktop/mobile 未指定 target 时自动走 browser；electron 仅支持 app 且不接受 url/device/isolatedContext。",
+    "description": "打开调试页面（不自动拉起桌面端或内核）：electron 连接已运行桌面端并采纳主窗口；browser 用 Chrome 打开思源前端。桌面端先用 launch_client，沙盒先 sandbox_start 并传其 url。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -33,7 +33,7 @@
           ]
         },
         "url": {
-          "description": "仅 browser：显式思源 URL；不传则按 frontend 和 SIYUAN_PORT 拼标准入口（无本地内核时自动拉起桌面客户端）",
+          "description": "仅 browser：显式 URL；缺省用本会话内核或 SIYUAN_PORT（不可达不自动拉起桌面端）",
           "type": "string",
           "minLength": 1
         },
@@ -77,7 +77,7 @@
           "minLength": 1
         },
         "workspace": {
-          "description": "electron launch 或 browser 自动拉起桌面端时指定工作空间路径；不传则复用思源上次工作空间（保留主题与插件配置）",
+          "description": "仅 electron：期望工作空间（校验一致，不符报 WORKSPACE_MISMATCH）",
           "type": "string",
           "minLength": 1
         },
@@ -164,12 +164,12 @@
   {
     "name": "navigate_page",
     "title": "Navigate page",
-    "description": "导航页面（url/back/forward/reload），完成后等待思源前端就绪并回放该页显式请求的 theme/density override。\n\ntype=url 需要 url；back / forward / reload 不需要 url。pageId 省略时使用当前选中页；beforeunload 弹窗可用 dialogPolicy/promptText 控制。",
+    "description": "导航页面（url/back/forward/reload），等待思源就绪并回放该页 theme/density override。type=url 需传 url；弹窗用 dialogPolicy/promptText 控制。",
     "inputSchema": {
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
+          "description": "页面 ID（缺省用选中页）",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -196,7 +196,7 @@
           "maximum": 9007199254740991
         },
         "dialogPolicy": {
-          "description": "动作期间出现原生 JS dialog（alert/confirm/prompt/beforeunload）时的策略：dismiss 取消（默认），accept 接受",
+          "description": "动作内 JS 弹窗策略（默认 dismiss 取消）",
           "type": "string",
           "enum": [
             "dismiss",
@@ -204,7 +204,7 @@
           ]
         },
         "promptText": {
-          "description": "dialogPolicy=accept 且出现 prompt 时输入的文本，默认空字符串",
+          "description": "accept 时传给 prompt 的文本",
           "type": "string"
         }
       },
@@ -228,7 +228,7 @@
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
+          "description": "页面 ID（缺省用选中页）",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -268,14 +268,147 @@
     }
   },
   {
+    "name": "launch_client",
+    "title": "Launch or attach SiYuan desktop client",
+    "description": "显式启动或连接思源桌面客户端（幂等，attach 优先），返回主窗口 page 与真实内核地址 kernelUrl；new_page 不再自动拉起桌面端。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workspace": {
+          "description": "期望工作空间；attach 时校验，不符报 WORKSPACE_MISMATCH",
+          "type": "string",
+          "minLength": 1
+        },
+        "timeout": {
+          "description": "超时 ms（默认 20000）",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "sandbox_start",
+    "title": "Start shadow workspace sandbox kernel",
+    "description": "派生影子工作空间（复制外观与插件配置、链接背景资源）并拉起独立沙盒内核，返回 frontendUrl、env 与 watchCommand。不启动桌面客户端或 watch。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "worktree": {
+          "description": "git worktree 路径（推断包信息与运行 watch 目录）",
+          "type": "string",
+          "minLength": 1
+        },
+        "sourceWorkspace": {
+          "description": "配置来源工作空间（默认思源上次工作空间）",
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "description": "开发类型（缺省按 public/ 清单推断）",
+          "type": "string",
+          "enum": [
+            "theme",
+            "plugin"
+          ]
+        },
+        "packageName": {
+          "description": "开发包目录名（缺省读清单 name）",
+          "type": "string",
+          "minLength": 1
+        },
+        "notebookIds": {
+          "description": "复制的笔记本 ID（默认挑最小 1 个非加密本）",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "linkAssets": {
+          "description": "链接 data/assets（默认 true；测上传传 false）",
+          "type": "boolean"
+        },
+        "linkDirs": {
+          "description": "额外链接的 data/ 子目录名",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "kernelPath": {
+          "description": "SiYuan-Kernel 路径（可选，默认自动定位）",
+          "type": "string",
+          "minLength": 1
+        },
+        "timeout": {
+          "description": "内核就绪超时 ms（默认 60000）",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "sandbox_stop",
+    "title": "Stop shadow workspace sandbox",
+    "description": "关闭沙盒页面、停止沙盒内核并删除临时沙盒目录（幂等）；不停止子代理自己的 watch。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sandboxId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "sandbox_start 返回的沙盒 ID"
+        }
+      },
+      "required": [
+        "sandboxId"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
     "name": "take_snapshot",
     "title": "Take snapshot",
-    "description": "生成页面紧凑快照并分配 uid（[uid=1_12]），供 click/hover/fill/type_text/get_css_styles/evaluate_script 定位。\n\nmode=dom（默认）输出思源 blockId/dataType/dataSubtype 属性（供语义定位直接使用），只把块级 [data-type^=\"Node\"] 和 [data-node-id] 纳入候选以减少内联 span 噪声；mode=accessibility 读取浏览器无障碍树语义。\n同一页面每次新快照换代次：该页旧 uid 会报 STALE_UID（其他页面不受影响），导航后或元素移除后同样失效，需重新 take_snapshot；可用 selector 只抓子树，避免整页快照过大。",
+    "description": "生成紧凑快照并分配 uid（[uid=1_12]）供交互定位。mode=dom（默认）输出 blockId/dataType/dataSubtype 并过滤内联噪声，accessibility 读无障碍树；selector 可只抓子树。\n同一页面每次新快照使该页旧 uid 报 STALE_UID（其他页不受影响），导航或元素移除亦失效。",
     "inputSchema": {
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
+          "description": "页面 ID（缺省用选中页）",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -318,38 +451,38 @@
   {
     "name": "click",
     "title": "Click",
-    "description": "点击元素；uid 来自 take_snapshot，或用 selector / 思源语义定位（blockId、dataType、dataSubtype）直接定位（与 uid 互斥，要求唯一命中），dblClick=true 双击。\n\nincludeSnapshot=true 时在动作后返回新快照。pageId 省略时使用当前选中页。有 pending 原生弹窗时报 DIALOG_OPEN，先用 handle_dialog 处理。",
+    "description": "点击元素（uid/selector/思源语义定位，互斥且需唯一命中）；dblClick=true 双击。includeSnapshot=true 返回新快照；有 pending 弹窗报 DIALOG_OPEN。",
     "inputSchema": {
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
+          "description": "页面 ID（缺省用选中页）",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
         },
         "uid": {
-          "description": "take_snapshot 的元素 uid（推荐）",
+          "description": "take_snapshot 的 uid（推荐）",
           "type": "string",
           "minLength": 1
         },
         "selector": {
-          "description": "CSS 选择器；与 uid/语义定位互斥，需唯一命中",
+          "description": "CSS 选择器（唯一命中，与 uid 互斥）",
           "type": "string",
           "minLength": 1
         },
         "blockId": {
-          "description": "思源块 ID（data-node-id）；可与 dataType/dataSubtype 组合",
+          "description": "思源块 ID（data-node-id）",
           "type": "string",
           "minLength": 1
         },
         "dataType": {
-          "description": "思源 data-type（如 NodeParagraph）；需唯一命中",
+          "description": "思源 data-type（如 NodeParagraph）",
           "type": "string",
           "minLength": 1
         },
         "dataSubtype": {
-          "description": "思源 data-subtype（如 h2），配合 dataType/blockId",
+          "description": "思源 data-subtype（如 h2）",
           "type": "string",
           "minLength": 1
         },
@@ -377,7 +510,7 @@
           "type": "boolean"
         },
         "dialogPolicy": {
-          "description": "动作期间出现原生 JS dialog（alert/confirm/prompt/beforeunload）时的策略：dismiss 取消（默认），accept 接受",
+          "description": "动作内 JS 弹窗策略（默认 dismiss 取消）",
           "type": "string",
           "enum": [
             "dismiss",
@@ -385,7 +518,7 @@
           ]
         },
         "promptText": {
-          "description": "dialogPolicy=accept 且出现 prompt 时输入的文本，默认空字符串",
+          "description": "accept 时传给 prompt 的文本",
           "type": "string"
         }
       },
@@ -409,33 +542,33 @@
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
+          "description": "页面 ID（缺省用选中页）",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
         },
         "uid": {
-          "description": "take_snapshot 的元素 uid（推荐）",
+          "description": "take_snapshot 的 uid（推荐）",
           "type": "string",
           "minLength": 1
         },
         "selector": {
-          "description": "CSS 选择器；与 uid/语义定位互斥，需唯一命中",
+          "description": "CSS 选择器（唯一命中，与 uid 互斥）",
           "type": "string",
           "minLength": 1
         },
         "blockId": {
-          "description": "思源块 ID（data-node-id）；可与 dataType/dataSubtype 组合",
+          "description": "思源块 ID（data-node-id）",
           "type": "string",
           "minLength": 1
         },
         "dataType": {
-          "description": "思源 data-type（如 NodeParagraph）；需唯一命中",
+          "description": "思源 data-type（如 NodeParagraph）",
           "type": "string",
           "minLength": 1
         },
         "dataSubtype": {
-          "description": "思源 data-subtype（如 h2），配合 dataType/blockId",
+          "description": "思源 data-subtype（如 h2）",
           "type": "string",
           "minLength": 1
         },
@@ -450,7 +583,7 @@
           "type": "boolean"
         },
         "dialogPolicy": {
-          "description": "动作期间出现原生 JS dialog（alert/confirm/prompt/beforeunload）时的策略：dismiss 取消（默认），accept 接受",
+          "description": "动作内 JS 弹窗策略（默认 dismiss 取消）",
           "type": "string",
           "enum": [
             "dismiss",
@@ -458,7 +591,7 @@
           ]
         },
         "promptText": {
-          "description": "dialogPolicy=accept 且出现 prompt 时输入的文本，默认空字符串",
+          "description": "accept 时传给 prompt 的文本",
           "type": "string"
         }
       },
@@ -477,38 +610,38 @@
   {
     "name": "fill",
     "title": "Fill",
-    "description": "填充 input/textarea/contenteditable 或选择 select 选项（直接设值，不等同逐键输入；富文本逐键输入用 type_text）；value 为空字符串可清空。\n\nuid 来自 take_snapshot，或传唯一命中的 selector / 思源语义定位（blockId、dataType、dataSubtype）。",
+    "description": "直接设值 input/textarea/contenteditable 或选择 select（value:\"\" 清空）；逐键真实输入用 type_text。目标支持 uid/selector/语义定位。",
     "inputSchema": {
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
+          "description": "页面 ID（缺省用选中页）",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
         },
         "uid": {
-          "description": "take_snapshot 的元素 uid（推荐）",
+          "description": "take_snapshot 的 uid（推荐）",
           "type": "string",
           "minLength": 1
         },
         "selector": {
-          "description": "CSS 选择器；与 uid/语义定位互斥，需唯一命中",
+          "description": "CSS 选择器（唯一命中，与 uid 互斥）",
           "type": "string",
           "minLength": 1
         },
         "blockId": {
-          "description": "思源块 ID（data-node-id）；可与 dataType/dataSubtype 组合",
+          "description": "思源块 ID（data-node-id）",
           "type": "string",
           "minLength": 1
         },
         "dataType": {
-          "description": "思源 data-type（如 NodeParagraph）；需唯一命中",
+          "description": "思源 data-type（如 NodeParagraph）",
           "type": "string",
           "minLength": 1
         },
         "dataSubtype": {
-          "description": "思源 data-subtype（如 h2），配合 dataType/blockId",
+          "description": "思源 data-subtype（如 h2）",
           "type": "string",
           "minLength": 1
         },
@@ -527,7 +660,7 @@
           "type": "boolean"
         },
         "dialogPolicy": {
-          "description": "动作期间出现原生 JS dialog（alert/confirm/prompt/beforeunload）时的策略：dismiss 取消（默认），accept 接受",
+          "description": "动作内 JS 弹窗策略（默认 dismiss 取消）",
           "type": "string",
           "enum": [
             "dismiss",
@@ -535,7 +668,7 @@
           ]
         },
         "promptText": {
-          "description": "dialogPolicy=accept 且出现 prompt 时输入的文本，默认空字符串",
+          "description": "accept 时传给 prompt 的文本",
           "type": "string"
         }
       },
@@ -557,38 +690,38 @@
   {
     "name": "type_text",
     "title": "Type text",
-    "description": "用键盘逐键输入文本（触发真实键盘输入事件）；不传目标字段时输入到当前焦点元素（适合点击进 Protyle 编辑区后使用），传目标时先点击聚焦再输入。\n\n动作期间弹窗按 dialogPolicy（默认 dismiss）处理；pageId 省略使用当前选中页。",
+    "description": "键盘逐键输入（真实键盘事件）：不传目标输入到当前焦点（适合先 click 进 Protyle），传目标先点击聚焦。弹窗按 dialogPolicy 处理。",
     "inputSchema": {
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
+          "description": "页面 ID（缺省用选中页）",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
         },
         "uid": {
-          "description": "take_snapshot 的元素 uid（推荐）",
+          "description": "take_snapshot 的 uid（推荐）",
           "type": "string",
           "minLength": 1
         },
         "selector": {
-          "description": "CSS 选择器；与 uid/语义定位互斥，需唯一命中",
+          "description": "CSS 选择器（唯一命中，与 uid 互斥）",
           "type": "string",
           "minLength": 1
         },
         "blockId": {
-          "description": "思源块 ID（data-node-id）；可与 dataType/dataSubtype 组合",
+          "description": "思源块 ID（data-node-id）",
           "type": "string",
           "minLength": 1
         },
         "dataType": {
-          "description": "思源 data-type（如 NodeParagraph）；需唯一命中",
+          "description": "思源 data-type（如 NodeParagraph）",
           "type": "string",
           "minLength": 1
         },
         "dataSubtype": {
-          "description": "思源 data-subtype（如 h2），配合 dataType/blockId",
+          "description": "思源 data-subtype（如 h2）",
           "type": "string",
           "minLength": 1
         },
@@ -614,7 +747,7 @@
           "type": "boolean"
         },
         "dialogPolicy": {
-          "description": "动作期间出现原生 JS dialog（alert/confirm/prompt/beforeunload）时的策略：dismiss 取消（默认），accept 接受",
+          "description": "动作内 JS 弹窗策略（默认 dismiss 取消）",
           "type": "string",
           "enum": [
             "dismiss",
@@ -622,7 +755,7 @@
           ]
         },
         "promptText": {
-          "description": "dialogPolicy=accept 且出现 prompt 时输入的文本，默认空字符串",
+          "description": "accept 时传给 prompt 的文本",
           "type": "string"
         }
       },
@@ -649,33 +782,33 @@
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
+          "description": "页面 ID（缺省用选中页）",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
         },
         "uid": {
-          "description": "take_snapshot 的元素 uid（推荐）",
+          "description": "take_snapshot 的 uid（推荐）",
           "type": "string",
           "minLength": 1
         },
         "selector": {
-          "description": "CSS 选择器；与 uid/语义定位互斥，需唯一命中",
+          "description": "CSS 选择器（唯一命中，与 uid 互斥）",
           "type": "string",
           "minLength": 1
         },
         "blockId": {
-          "description": "思源块 ID（data-node-id）；可与 dataType/dataSubtype 组合",
+          "description": "思源块 ID（data-node-id）",
           "type": "string",
           "minLength": 1
         },
         "dataType": {
-          "description": "思源 data-type（如 NodeParagraph）；需唯一命中",
+          "description": "思源 data-type（如 NodeParagraph）",
           "type": "string",
           "minLength": 1
         },
         "dataSubtype": {
-          "description": "思源 data-subtype（如 h2），配合 dataType/blockId",
+          "description": "思源 data-subtype（如 h2）",
           "type": "string",
           "minLength": 1
         },
@@ -699,7 +832,7 @@
           "type": "boolean"
         },
         "dialogPolicy": {
-          "description": "动作期间出现原生 JS dialog（alert/confirm/prompt/beforeunload）时的策略：dismiss 取消（默认），accept 接受",
+          "description": "动作内 JS 弹窗策略（默认 dismiss 取消）",
           "type": "string",
           "enum": [
             "dismiss",
@@ -707,7 +840,7 @@
           ]
         },
         "promptText": {
-          "description": "dialogPolicy=accept 且出现 prompt 时输入的文本，默认空字符串",
+          "description": "accept 时传给 prompt 的文本",
           "type": "string"
         }
       },
@@ -734,7 +867,7 @@
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
+          "description": "页面 ID（缺省用选中页）",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -745,7 +878,7 @@
           "description": "Playwright 按键名或组合键，如 Enter、Escape、Control+A、ArrowDown"
         },
         "dialogPolicy": {
-          "description": "动作期间出现原生 JS dialog（alert/confirm/prompt/beforeunload）时的策略：dismiss 取消（默认），accept 接受",
+          "description": "动作内 JS 弹窗策略（默认 dismiss 取消）",
           "type": "string",
           "enum": [
             "dismiss",
@@ -753,7 +886,7 @@
           ]
         },
         "promptText": {
-          "description": "dialogPolicy=accept 且出现 prompt 时输入的文本，默认空字符串",
+          "description": "accept 时传给 prompt 的文本",
           "type": "string"
         }
       },
@@ -780,7 +913,7 @@
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
+          "description": "页面 ID（缺省用选中页）",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -804,12 +937,12 @@
               "minLength": 1
             },
             "dataType": {
-              "description": "思源 data-type",
+              "description": "思源 data-type（如 NodeParagraph）",
               "type": "string",
               "minLength": 1
             },
             "dataSubtype": {
-              "description": "思源 data-subtype",
+              "description": "思源 data-subtype（如 h2）",
               "type": "string",
               "minLength": 1
             }
@@ -835,12 +968,12 @@
               "minLength": 1
             },
             "dataType": {
-              "description": "思源 data-type",
+              "description": "思源 data-type（如 NodeParagraph）",
               "type": "string",
               "minLength": 1
             },
             "dataSubtype": {
-              "description": "思源 data-subtype",
+              "description": "思源 data-subtype（如 h2）",
               "type": "string",
               "minLength": 1
             }
@@ -854,7 +987,7 @@
           "maximum": 9007199254740991
         },
         "dialogPolicy": {
-          "description": "动作期间出现原生 JS dialog（alert/confirm/prompt/beforeunload）时的策略：dismiss 取消（默认），accept 接受",
+          "description": "动作内 JS 弹窗策略（默认 dismiss 取消）",
           "type": "string",
           "enum": [
             "dismiss",
@@ -862,7 +995,7 @@
           ]
         },
         "promptText": {
-          "description": "dialogPolicy=accept 且出现 prompt 时输入的文本，默认空字符串",
+          "description": "accept 时传给 prompt 的文本",
           "type": "string"
         }
       },
@@ -885,38 +1018,38 @@
   {
     "name": "get_css_styles",
     "title": "Get CSS styles",
-    "description": "读取元素的 computed style、inline style、盒模型和可见性，常用于确认颜色、尺寸、间距、字体与主题令牌。\n\n目标支持 uid、selector 或思源语义定位（blockId、dataType、dataSubtype）。可用 computedProperties 追加属性，用 customProperties 读取 -- 开头的 CSS 变量（如 --b3-theme-background）。\n\n传 pseudo 时读取伪元素的 computed/customProperties/box/visible；伪元素未渲染时 box 为 null、visible 为 false。tag/id/className 与 inline 始终属于宿主元素。\n\n排查层叠/来源时传 includeMatchedRules 与 includeInherited，按规则分页返回来源文件、行号与声明；resolved 是该声明自身 var() 解析出的值，最终生效的属性计算值以顶层 computed 为准（不输出近似的 active 标签）。默认不包含冗长的 user-agent 规则。",
+    "description": "读取 computed/inline/box/visible；pseudo 读伪元素（tag/id 等属宿主）。includeMatchedRules 等分页返回来源；resolved 是该声明 var() 解析值，生效值看 computed。",
     "inputSchema": {
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
+          "description": "页面 ID（缺省用选中页）",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
         },
         "uid": {
-          "description": "take_snapshot 的元素 uid（推荐）",
+          "description": "take_snapshot 的 uid（推荐）",
           "type": "string",
           "minLength": 1
         },
         "selector": {
-          "description": "CSS 选择器；与 uid/语义定位互斥，需唯一命中",
+          "description": "CSS 选择器（唯一命中，与 uid 互斥）",
           "type": "string",
           "minLength": 1
         },
         "blockId": {
-          "description": "思源块 ID（data-node-id）；可与 dataType/dataSubtype 组合",
+          "description": "思源块 ID（data-node-id）",
           "type": "string",
           "minLength": 1
         },
         "dataType": {
-          "description": "思源 data-type（如 NodeParagraph）；需唯一命中",
+          "description": "思源 data-type（如 NodeParagraph）",
           "type": "string",
           "minLength": 1
         },
         "dataSubtype": {
-          "description": "思源 data-subtype（如 h2），配合 dataType/blockId",
+          "description": "思源 data-subtype（如 h2）",
           "type": "string",
           "minLength": 1
         },
@@ -988,7 +1121,7 @@
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
+          "description": "页面 ID（缺省用选中页）",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -1019,7 +1152,7 @@
           "type": "boolean"
         },
         "dialogPolicy": {
-          "description": "动作期间出现原生 JS dialog（alert/confirm/prompt/beforeunload）时的策略：dismiss 取消（默认），accept 接受",
+          "description": "动作内 JS 弹窗策略（默认 dismiss 取消）",
           "type": "string",
           "enum": [
             "dismiss",
@@ -1027,7 +1160,7 @@
           ]
         },
         "promptText": {
-          "description": "dialogPolicy=accept 且出现 prompt 时输入的文本，默认空字符串",
+          "description": "accept 时传给 prompt 的文本",
           "type": "string"
         }
       },
@@ -1054,33 +1187,33 @@
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
+          "description": "页面 ID（缺省用选中页）",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
         },
         "uid": {
-          "description": "take_snapshot 的元素 uid（推荐）",
+          "description": "take_snapshot 的 uid（推荐）",
           "type": "string",
           "minLength": 1
         },
         "selector": {
-          "description": "CSS 选择器；与 uid/语义定位互斥，需唯一命中",
+          "description": "CSS 选择器（唯一命中，与 uid 互斥）",
           "type": "string",
           "minLength": 1
         },
         "blockId": {
-          "description": "思源块 ID（data-node-id）；可与 dataType/dataSubtype 组合",
+          "description": "思源块 ID（data-node-id）",
           "type": "string",
           "minLength": 1
         },
         "dataType": {
-          "description": "思源 data-type（如 NodeParagraph）；需唯一命中",
+          "description": "思源 data-type（如 NodeParagraph）",
           "type": "string",
           "minLength": 1
         },
         "dataSubtype": {
-          "description": "思源 data-subtype（如 h2），配合 dataType/blockId",
+          "description": "思源 data-subtype（如 h2）",
           "type": "string",
           "minLength": 1
         },
@@ -1127,12 +1260,12 @@
   {
     "name": "emulate",
     "title": "Emulate",
-    "description": "调整视口与思源外观（theme/density/colorScheme/reducedMotion），整组替换：未传字段回退首次 override 前状态。\n\noverrides 成功后提交并在导航后回放；electron launch 改窗口尺寸，attach/browser 用 CDP 模拟；切换前端用 new_page。",
+    "description": "调整视口与思源外观（theme/density/colorScheme/reducedMotion），整组替换：未传字段回退首次 override 前状态。\n\noverrides 成功后提交并在导航与页面刷新后回放；electron launch 改窗口尺寸，attach/browser 用 CDP；切换前端用 new_page。",
     "inputSchema": {
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
+          "description": "页面 ID（缺省用选中页）",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -1195,7 +1328,7 @@
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
+          "description": "页面 ID（缺省用选中页）",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -1237,7 +1370,7 @@
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
+          "description": "页面 ID（缺省用选中页）",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -1288,7 +1421,7 @@
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
+          "description": "页面 ID（缺省用选中页）",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -1322,7 +1455,7 @@
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
+          "description": "页面 ID（缺省用选中页）",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -1384,7 +1517,7 @@
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
+          "description": "页面 ID（缺省用选中页）",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -1418,7 +1551,7 @@
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
+          "description": "页面 ID（缺省用选中页）",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -1455,7 +1588,7 @@
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
+          "description": "页面 ID（缺省用选中页）",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -1502,7 +1635,7 @@
       "type": "object",
       "properties": {
         "pageId": {
-          "description": "页面 ID（list_pages 获取）；省略用当前选中页",
+          "description": "页面 ID（缺省用选中页）",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991

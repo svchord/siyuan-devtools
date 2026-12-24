@@ -160,6 +160,12 @@ export class McpPage {
   private readonly onFrameNavigated = (frame: Frame): void => {
     if (frame === this.page.mainFrame()) this.snapshots.invalidate();
   };
+  private appearanceReplayChain: Promise<void> = Promise.resolve();
+  /** 内核广播 reloadui 等外部刷新触发 load 时，等思源就绪后回放本页外观 override。 */
+  private readonly onPageLoad = (): void => {
+    if (!this.overrides.theme && !this.overrides.density) return;
+    void this.applyAppearanceOverrides({ afterExternalLoad: true }).catch(() => undefined);
+  };
   private readonly onPageClosed = (): void => {
     this.onClose?.();
   };
@@ -224,6 +230,7 @@ export class McpPage {
       waitForVisualStable: () => this.settle(),
     });
     options.page.on('framenavigated', this.onFrameNavigated);
+    options.page.on('load', this.onPageLoad);
     options.page.on('close', this.onPageClosed);
   }
 
@@ -316,9 +323,19 @@ export class McpPage {
     await this.appearance.applyInitial(theme, density);
   }
 
-  /** 重新应用已请求的外观 override（导航后调用；没有 override 就什么都不做）。 */
-  private async applyAppearanceOverrides(): Promise<void> {
-    await this.appearance.reapplyOverrides();
+  /** 串行回放已请求的外观 override，避免外部 load 回放与 navigate 回放并发换样式表。 */
+  private applyAppearanceOverrides(options: { afterExternalLoad?: boolean } = {}): Promise<void> {
+    const run = this.appearanceReplayChain.then(async () => {
+      if (options.afterExternalLoad) {
+        if (!this.overrides.theme && !this.overrides.density) return;
+        if (this.page.isClosed() || !isSiyuanFrontendUrl(this.page.url())) return;
+        await this.maybeWaitForReady(10_000).catch(() => undefined);
+        if (this.page.isClosed() || !isSiyuanFrontendUrl(this.page.url())) return;
+      }
+      await this.appearance.reapplyOverrides();
+    });
+    this.appearanceReplayChain = run.catch(() => undefined);
+    return run;
   }
 
   /** 关闭该页时是否需要真实关闭底层页面（browser 关闭标签页；electron 只解除 MCP 跟踪）。 */
@@ -1067,6 +1084,7 @@ export class McpPage {
     }
     try {
       this.page.off('framenavigated', this.onFrameNavigated);
+      this.page.off('load', this.onPageLoad);
     } catch (error) {
       failure ??= error;
     }

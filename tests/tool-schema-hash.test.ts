@@ -76,10 +76,10 @@ describe('toolSchemaHash', () => {
   });
 
   it('真实工具集合按工具产出稳定指纹且工具数与契约一致', () => {
-    expect(ALL_TOOLS.length).toBe(26);
+    expect(ALL_TOOLS.length).toBe(29);
     const first = toolSchemaHashes(ALL_TOOLS);
     expect(first).toEqual(toolSchemaHashes(ALL_TOOLS));
-    expect(Object.keys(first)).toHaveLength(26);
+    expect(Object.keys(first)).toHaveLength(29);
     for (const hash of Object.values(first)) expect(hash).toMatch(HASH_PATTERN);
   });
 });

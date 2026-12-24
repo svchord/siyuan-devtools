@@ -2,7 +2,7 @@
 
 ## 1. 检查某个元素的真实样式
 
-1. `list_pages`；没有页面就 `new_page`。
+1. `list_pages` 查看已有页面；桌面端调试先调 `launch_client`（幂等启动/attach，直接返回主窗口 `pageId`），browser 页面用 `new_page`（需内核已运行）。
 2. `take_snapshot`（可选 `selector` 只抓子树），或直接知道唯一选择器 / 思源语义定位。
 3. `get_css_styles` 传 `selector`、uid 或思源语义字段（`blockId`/`dataType`/`dataSubtype`），按需加：
    - `computedProperties:["border-top-width","gap"]`
@@ -19,11 +19,7 @@
 
 ## 2. 对比桌面 / 移动端或明暗主题
 
-- 默认 `new_page` 走桌面客户端（electron）：直接验证真实桌面壳里的表现。
-
-```json
-{}
-```
+- 桌面客户端验证真实桌面壳：先 `launch_client`（参数可为空 `{}`），直接使用它返回的 `page.pageId`（主窗口已设选中）；需要再调 `new_page`（`{"target":"electron"}`）也可，但必须桌面端已在运行，否则报 `CLIENT_NOT_RUNNING`。
 
 - 需要浏览器前端（例如 desktop/mobile 对比）时显式传 `target:"browser"`：桌面前端 1600x1000；移动端自动使用 390x844 与 iPhone 13 设备参数：
 
@@ -69,7 +65,7 @@
 需要引用快照元素时传 `args`（uid 数组）：
 
 ```json
-{"pageId":1,"function":"(el) => ({ text: el.textContent, rect: el.getBoundingClientRect().toJSON() })","args":["e5"]}
+{"pageId":1,"function":"(el) => ({ text: el.textContent, rect: el.getBoundingClientRect().toJSON() })","args":["1_12"]}
 ```
 
 脚本可异步；返回 JSON 可序列化值。`format:"script"` 是 async 脚本体，必须自己 `return`：
@@ -98,10 +94,10 @@
 
 `vite-plugin-siyuan` 的 `vite build --watch`（项目里的 `pnpm dev`）需要思源内核已运行，它不负责启动客户端。
 
-1. 先调用 `new_page`（默认 electron）打开思源客户端，确保内核在运行，再启动项目的 `pnpm dev`。
-2. watch 期间保持客户端和 MCP/daemon 存活：`sdc stop` 或 MCP 退出会关闭由它拉起的桌面端和内核。
-3. 用 `take_snapshot` / `get_css_styles` / `take_screenshot` 验收构建结果；产物变化由插件广播 `reloadUI`。
-4. 验收结束后停止 watch 即可，**不要手动退出可调试的思源客户端**（不要点「退出应用」或杀进程）：保持其运行方便用户检查，也方便后续轮次继续用 `list_pages` 复用同一页面。需要释放时才执行 `sdc stop` 或让 MCP 退出（只回收它 launch 的桌面端和内核；attach 的用户客户端不会被关闭）。
+1. 先调用 `launch_client`（幂等 attach 或启动桌面端）确保内核在运行，再用你自己终端/shell 的后台任务启动项目的 `vite build --watch`；不要用 `new_page` 期待它拉起内核。
+2. watch 期间保持客户端和 MCP/daemon 存活：`launch_client` launch 的桌面端会随 MCP 退出（或 `sdc stop`）关闭，attach 的用户客户端不会被关闭。
+3. 用 `take_snapshot` / `get_css_styles` / `take_screenshot` 验收构建结果；产物变化由插件向当前内核所有页面广播 `reloadUI` 触发整页刷新（本页 `theme`/`density` override 会自动回放，但 `uid` 失效需重新 `take_snapshot`）。
+4. 验收结束后停止你自己的 watch 即可，**不要手动退出用户已有的可调试思源客户端**（不要点「退出应用」或杀进程）：保持其运行方便用户检查，也方便后续轮次用 `list_pages` 复用页面。`close_page` 只解除 electron 跟踪；需要释放 `launch_client` launch 的客户端时结束 MCP 会话或执行 `sdc stop`。
 
 已有手动启动的普通思源客户端时内核也已就绪；若接着用 devtools 的 electron 模式检查界面，仍需按硬规则处理远程调试端口。
 
@@ -111,3 +107,27 @@
 - 已知节点类型：用 `dataType`（如 `NodeHeading`）并可加 `dataSubtype`（如 `h2`）；命中多个时报 `SELECTION_AMBIGUOUS`，需再加 `blockId` 或改用唯一 `selector`。
 - 需要浏览器原生角色/名称（通用网页、第三方插件 UI）时：`take_snapshot` 传 `mode:"accessibility"`，再使用返回的 uid 定位；思源业务属性（`data-node-id`/`data-type`）仍以默认 `mode:"dom"` 为准。
 - 严格 UID 代次：同一页面每次 `take_snapshot` 使该页旧 uid 报 `STALE_UID`（其他页面的快照不影响本页 uid）。
+
+## 9. 多 Agent 并发开发：worktree + 影子工作空间沙盒
+
+为什么不能用同一个内核或同一个桌面客户端并发：思源内核会把 `setAppearance`（切外观）、`reloadPlugin`/启停、`setLocalStorageVal`（`window.siyuan.storage`）和 `reloadUI` 广播给**所有**连着该内核的页面；`isolatedContext` 只隔离浏览器原生 storage 隔不开它们。而 `vite-plugin-siyuan` 的 watch 重载就是内核广播整页刷新（`reloadUI`），且产物写死在安装目录。因此**每个并行子代理必须有自己的内核端口和自己的安装目录**。
+
+### 子代理（Worker）流程
+
+前置：每个子代理用**自己的 stdio MCP 进程**（各自独立 Chrome、`pageId`/`uid` 表和任务队列）；宿主的 MCP 工具白名单只放行页面/调试工具与 `sandbox_start`/`sandbox_stop`，**不放 `launch_client`**，worker 只用 `target:"browser"`。
+
+1. 在宿主分配的 `git worktree` 改代码（各 worktree 源码与依赖独立）。
+2. 调 `sandbox_start`（通常传 `worktree` 即可；非默认工作空间传 `sourceWorkspace`）：
+   - 自动复制外观 `conf.json`（关云同步 `sync.enabled=false`、清空 `uiLayout`、关锁屏码）+ 全部插件启停与插件配置 `data/storage/petal/` + 一个最小测试笔记本；
+   - 背景主题/插件、字体/图标与 `data/assets` 以链接方式带入，**只有本 worker 要开发的 `<packageName>` 目录留给 watch 写**（避免多个沙盒共享同名安装目录互相覆盖产物）；
+   - 独立端口启动无头 `SiYuan-Kernel serve`（`--fixed-port=false` 不抢 6806 代理，`--home-dir` 不污染全局 `workspace.json`），校验返回的工作空间目录无误后才返回。
+3. 子代理**用宿主自己的 shell 后台任务**（不要别的 MCP 或同事帮忙起第二个 watch）在该 `worktree` 中运行返回的 `watchCommand`（或带返回的 `env` 跑 `pnpm vite build --watch`）：
+   - `vite-plugin-siyuan` 原生读 `SIYUAN_PORT`/`SIYUAN_THEME_DIR`/`SIYUAN_PLUGIN_DIR`，会把产物写进本沙盒安装目录，激活与 `reloadUI` 都只打本沙盒端口；
+   - 从后台任务输出等首轮 **`会话就绪`**（注意首轮不打 `build #1 ready`，只有后续热重载才打 `build #N ready` / `failed`）。若报错先读 watch 日志修复。
+4. 调 `new_page({ target: "browser", url: frontendUrl })`（`frontendUrl` 由 `sandbox_start` 返回；测移动端把 URL 中 `desktop` 换成 `mobile` 并传 `frontend:"mobile"`）拿到 `pageId`。之后**所有工具调用显式传这个 `pageId`**，只用自己本会话返回的 `uid`（`uid` 在刷新后失效就重新 `take_snapshot`）。
+5. 收尾顺序：**先用 shell 任务停止工具停掉自己的 watch → 再调 `sandbox_stop`**（或结束本 MCP 会话自动回收）。若先停了内核忘了停 watch，残留的 watch 后续刷新只会打到已关闭的沙盒端口不会串别人，但重开沙盒前必须确认旧 watch 已停。
+
+### 主代理串行验收流程
+
+1. 收齐各 worker 的分支与自验结果，合并代码、统一构建并部署到验收工作空间。
+2. 主代理调 `launch_client`（已在运行的桌面客户端会被 attach；未运行则启动）→ 用返回的主窗口 `pageId` 串行验收桌面端（若刚构建了新产物且客户端早已开着，先对该页 `navigate_page({type:"reload"})` 再验）。不要同时给多个 agent 开多个 Electron 窗口验收。

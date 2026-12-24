@@ -41,10 +41,13 @@ describe('MCP built artifact', () => {
 
   it('通过 stdio 暴露全部工具', async () => {
     const listed = await client.listTools();
-    expect(listed.tools).toHaveLength(26);
+    expect(listed.tools).toHaveLength(29);
     expect(listed.tools.map((tool) => tool.name)).toEqual(
       expect.arrayContaining([
         'new_page',
+        'launch_client',
+        'sandbox_start',
+        'sandbox_stop',
         'take_snapshot',
         'type_text',
         'upload_file',

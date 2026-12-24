@@ -28,7 +28,7 @@ export const emulationTools: AnyToolDefinition[] = [
     title: 'Emulate',
     description:
       '调整视口与思源外观（theme/density/colorScheme/reducedMotion），整组替换：未传字段回退首次 override 前状态。\n\n'
-      + 'overrides 成功后提交并在导航后回放；electron launch 改窗口尺寸，attach/browser 用 CDP 模拟；切换前端用 new_page。',
+      + 'overrides 成功后提交并在导航与页面刷新后回放；electron launch 改窗口尺寸，attach/browser 用 CDP；切换前端用 new_page。',
     annotations: MUTATING,
     // 视口模拟在 Electron 下会改真实窗口尺寸，与其它页面操作互斥。
     concurrency: 'exclusive',

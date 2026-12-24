@@ -1,4 +1,5 @@
-/** requested（override）与 observed（页面现状）分离：不缓存观察值，导航只回放显式 override。 */
+/** requested（override）与 observed（页面现状）分离：不缓存观察值，导航与外部刷新只回放显式 override。 */
+import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserContext, Page } from 'playwright-core';
 import { AppearanceController, observedDensityOf } from '../src/page/AppearanceController.ts';
@@ -118,6 +119,74 @@ describe('外观状态 requested vs observed', () => {
     const info = await mcpPage.info(true);
     expect(info.theme).toBe('light');
     expect(info.overrides).toEqual(EMPTY_OVERRIDES);
+  });
+
+  it('内核广播 reloadui 触发的外部 load 自动回放本页 theme/density override', async () => {
+    const emitter = new EventEmitter();
+    const applied: string[] = [];
+    const state = { themeMode: 'light', uiDensity: 'default' };
+    const page = Object.assign(emitter, {
+      url: () => 'http://127.0.0.1:6806/stage/build/desktop/',
+      mainFrame: () => ({}),
+      isClosed: () => false,
+      title: async () => 'SiYuan',
+      waitForFunction: async () => undefined,
+      evaluate: async (fn: { name?: string }, arg?: unknown) => {
+        if (fn?.name === 'readAppearance') {
+          return {
+            frontend: 'desktop',
+            themeMode: state.themeMode,
+            uiDensity: state.uiDensity,
+            mode: state.themeMode === 'dark' ? 1 : 0,
+            compactMode: state.uiDensity === 'compact',
+            url: 'http://127.0.0.1:6806/stage/build/desktop/',
+            title: 'SiYuan',
+            viewport: { width: 1280, height: 800, dpr: 1 },
+          };
+        }
+        if (fn?.name === 'applyTheme') {
+          applied.push(`theme:${String(arg)}`);
+          state.themeMode = String(arg);
+          return { ok: true };
+        }
+        if (fn?.name === 'applyDensity') {
+          applied.push(`density:${String(arg)}`);
+          state.uiDensity = String(arg);
+          return { ok: true };
+        }
+        return undefined;
+      },
+    });
+    const mcpPage = new McpPage({
+      id: 1,
+      page: page as unknown as Page,
+      context: {} as BrowserContext,
+      contextKey: '__default__',
+      target: 'browser',
+      electronMode: null,
+      frontend: 'desktop',
+      viewport: { width: 1280, height: 800 },
+      device: null,
+      deviceProfile: null,
+      theme: null,
+      density: null,
+      allowInsecure: false,
+    });
+
+    await mcpPage.emulate({ theme: 'dark', density: 'compact' });
+    applied.length = 0;
+    // 模拟内核 reloadui 广播导致的 location.reload：内核 conf 把外观重置回 light/default。
+    state.themeMode = 'light';
+    state.uiDensity = 'default';
+    emitter.emit('load');
+
+    await vi.waitFor(() => {
+      expect(state.themeMode).toBe('dark');
+      expect(state.uiDensity).toBe('compact');
+    });
+    expect(applied).toEqual(['theme:dark', 'density:compact']);
+    await mcpPage.dispose();
+    expect(emitter.listenerCount('load')).toBe(0);
   });
 });
 

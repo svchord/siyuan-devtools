@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
-import { isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path';
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path';
 import { EnvironmentError } from '../utils/errors.ts';
 
 export interface ElectronEndpoint {
@@ -274,6 +274,54 @@ export function buildElectronLaunchArgs(options: ElectronLaunchArgsOptions = {})
   }
   if (options.port) args.push(`--port=${options.port}`);
   return args;
+}
+
+export interface SiyuanKernelPaths {
+  kernelPath: string;
+  resourcesDir: string;
+}
+
+/** 从桌面端可执行文件位置或显式 kernelPath 解析独立内核二进制与 resources 目录（含 appearance/langs）。 */
+export function resolveSiyuanKernelPaths(options: {
+  kernelPath?: string | undefined;
+  electronPath?: string | undefined;
+  platform?: NodeJS.Platform;
+  exists?: (path: string) => boolean;
+} = {}): SiyuanKernelPaths {
+  const platform = options.platform ?? process.platform;
+  const exists = options.exists ?? existsSync;
+  const explicitKernel = options.kernelPath?.trim();
+  const kernelExeNames = platform === 'win32' ? ['SiYuan-Kernel.exe'] : ['SiYuan-Kernel', 'siyuan'];
+
+  if (explicitKernel) {
+    const kernelPath = resolve(explicitKernel);
+    if (!exists(kernelPath)) {
+      throw new EnvironmentError(`思源内核可执行文件不存在：${kernelPath}`, 'KERNEL_NOT_FOUND');
+    }
+    const exeDir = dirname(kernelPath);
+    const resourcesDir = basename(exeDir) === 'kernel' ? dirname(exeDir) : exeDir;
+    return { kernelPath, resourcesDir };
+  }
+
+  const executablePath = resolveElectronExecutable({
+    ...(options.electronPath ? { executablePath: options.electronPath } : {}),
+  });
+  const exeDir = dirname(executablePath);
+  const resourcesCandidates = platform === 'darwin'
+    ? [join(dirname(exeDir), 'Resources'), join(exeDir, 'resources')]
+    : [join(exeDir, 'resources'), exeDir];
+  for (const resourcesDir of resourcesCandidates) {
+    for (const exeName of kernelExeNames) {
+      const candidate = join(resourcesDir, 'kernel', exeName);
+      if (exists(candidate) && exists(join(resourcesDir, 'appearance', 'langs'))) {
+        return { kernelPath: candidate, resourcesDir };
+      }
+    }
+  }
+  throw new EnvironmentError(
+    `无法从桌面客户端安装目录定位 SiYuan 内核（已检查 ${executablePath} 旁的 resources/kernel）：请通过 kernelPath 参数显式指定 SiYuan-Kernel 可执行文件路径`,
+    'KERNEL_NOT_FOUND'
+  );
 }
 
 /** 为思源内核分配一个未占用的本地端口。 */

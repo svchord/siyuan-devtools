@@ -23,9 +23,8 @@ export const snapshotTools: AnyToolDefinition[] = [
     name: 'take_snapshot',
     title: 'Take snapshot',
     description:
-      '生成页面紧凑快照并分配 uid（[uid=1_12]），供 click/hover/fill/type_text/get_css_styles/evaluate_script 定位。\n\n'
-      + 'mode=dom（默认）输出思源 blockId/dataType/dataSubtype 属性（供语义定位直接使用），只把块级 [data-type^="Node"] 和 [data-node-id] 纳入候选以减少内联 span 噪声；mode=accessibility 读取浏览器无障碍树语义。\n'
-      + '同一页面每次新快照换代次：该页旧 uid 会报 STALE_UID（其他页面不受影响），导航后或元素移除后同样失效，需重新 take_snapshot；可用 selector 只抓子树，避免整页快照过大。',
+      '生成紧凑快照并分配 uid（[uid=1_12]）供交互定位。mode=dom（默认）输出 blockId/dataType/dataSubtype 并过滤内联噪声，accessibility 读无障碍树；selector 可只抓子树。\n'
+      + '同一页面每次新快照使该页旧 uid 报 STALE_UID（其他页不受影响），导航或元素移除亦失效。',
     annotations: READ_ONLY,
     concurrency: 'page',
     blockedByDialog: true,
