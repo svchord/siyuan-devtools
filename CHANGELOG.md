@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.8.0](https://github.com/svchord/siyuan-devtools/compare/v0.7.1...v0.8.0) (2026-12-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* add sandbox workspaces and explicit launch_client for multi-agent concurrency
+
+### Features
+
+* add sandbox workspaces and explicit launch_client for multi-agent concurrency ([14f25e0](https://github.com/svchord/siyuan-devtools/commit/14f25e0c060ddc29376db06d9709921efca8841f))
+
 ## [0.7.1](https://github.com/svchord/siyuan-devtools/compare/v0.7.0...v0.7.1) (2026-12-24)
 
 
