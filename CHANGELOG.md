@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.1](https://github.com/svchord/siyuan-devtools/compare/v0.7.0...v0.7.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* resolve architecture audit issues and align tool contracts ([1768007](https://github.com/svchord/siyuan-devtools/commit/1768007d023582ce57b30e980b52d2f8e099ee94))
+
 ## [0.7.0](https://github.com/svchord/siyuan-devtools/compare/v0.6.0...v0.7.0) (2026-12-23)
 
 
