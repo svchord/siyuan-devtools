@@ -407,10 +407,13 @@ export class McpContext {
         'ELECTRON_LAUNCH_FAILED'
       );
     }
+    const mainWindows = new Set(appPages.filter((page) =>
+      !conn.kernelOrigin || new URL(page.url()).origin === conn.kernelOrigin
+    ));
     const previousSelected = this.registry.selectedId;
     const newlyAdopted: McpPage[] = [];
     try {
-      for (const page of appPages) {
+      for (const page of mainWindows) {
         const existing = this.registry.findByPlaywrightPage(page);
         if (existing) continue;
         const entry = await this.adoptElectronPage(page, conn, timeout);
@@ -419,7 +422,7 @@ export class McpContext {
         }
         newlyAdopted.push(entry);
       }
-      const electronEntries = this.registry.list().filter((item) => item.target === 'electron');
+      const electronEntries = this.registry.list().filter((item) => item.target === 'electron' && mainWindows.has(item.page));
       if (electronEntries.length === 0) {
         throw new EnvironmentError('没有可跟踪的桌面客户端窗口', 'ELECTRON_LAUNCH_FAILED');
       }
@@ -492,11 +495,7 @@ export class McpContext {
       throw new EnvironmentError('无法从桌面客户端主窗口 URL 解析内核地址', 'ELECTRON_LAUNCH_FAILED');
     }
     const parsed = new URL(kernelUrl);
-    const workspaceDir =
-      (await this.browserManager.getKernelWorkspaceDir(kernelUrl)) ??
-      args.workspace ??
-      this.config.workspace ??
-      null;
+    const workspaceDir = conn.workspaceDir ?? null;
     return {
       mode: conn.mode,
       page: await chosen.info(true),
@@ -584,7 +583,10 @@ export class McpContext {
       electronApp: null,
     };
     this.watchContext(context, browserMeta);
-    const page = await context.newPage();
+    const page = await context.newPage().catch(async (cause: unknown) => {
+      await this.releaseContextIfUnused(key);
+      throw cause;
+    });
     this.rememberSandbox(page, url);
     const id = this.nextPageId;
     this.nextPageId += 1;
@@ -630,7 +632,7 @@ export class McpContext {
   async selectPage(pageId: number, bringToFront = false): Promise<PageInfo> {
     const entry = this.getPage(pageId);
     this.registry.select(pageId);
-    if (bringToFront) await entry.bringToFront();
+    if (bringToFront && !entry.hasOpenDialog()) await entry.bringToFront();
     return entry.info(true);
   }
 

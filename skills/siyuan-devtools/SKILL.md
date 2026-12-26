@@ -13,7 +13,7 @@ description: 通过 MCP 在真实思源前端（桌面客户端 Electron、Chrom
    页面级工具 `pageId` 可省略（默认 `select_page` 选中页）；`select_page`/`close_page` 必须显式给 `pageId`；多 agent 必须显式传 `pageId`。
 2. 先 `take_snapshot` 拿可交互元素、`uid`（`[uid=1_12]`）和思源属性令牌（`blockId`/`dataType`/`dataSubtype`）；元素多时用 `selector` 只抓子树。默认 `mode:"dom"` 输出这些属性；需原生无障碍角色/名称时传 `mode:"accessibility"`。
 3. 用 `uid`、唯一 `selector` 或语义定位调交互工具。`fill` 直接设值；测 Protyle 逐键输入先 `click` 编辑区再调无目标的 `type_text`；`upload_file` 支持 input 与 filechooser。动作后短等落定，`includeSnapshot:true` 附新快照。
-   - **Dialog（仅 CDP 弹窗）**：动作内按 `dialogPolicy`（默认 dismiss）处理；动作外保持 `pending`，用 `list_dialogs`+`handle_dialog` 处理，遗留 pending 报 `DIALOG_OPEN`。**Electron 原生 `alert/confirm/prompt` 走主进程同步窗口、卡调试端口且 MCP 无法接管；思源 `.b3-dialog` DOM 弹窗可正常 click。**
+   - **Dialog（仅 CDP 弹窗）**：动作内按 `dialogPolicy`（默认 dismiss）处理；动作外保持 `pending`，可从 `list_pages` 读 `pendingDialogId`，用 `list_dialogs` 和 `handle_dialog` 处理，遗留 pending 报 `DIALOG_OPEN`。**Electron 原生 `alert/confirm/prompt` 走主进程同步窗口、卡调试端口且 MCP 无法接管；思源 `.b3-dialog` DOM 弹窗可正常 click。**
 4. 读样式优先 `get_css_styles`；`includeMatchedRules`/`includeInherited` 给来源/行号与声明（`resolved` 是该声明自己的 `var()` 解析值，不输出 `active`），最终生效值看顶层 `computed`。复杂数据用 `evaluate_script`。
 5. 截图用 `take_screenshot`：传 `filePath` 只回路径/字节数；不传时小图回 image content，>2 MB 自动存临时文件回 `autoSaved:true` 路径。
 6. `emulate` 整组替换 `viewport`/`theme`/`density`/`colorScheme`/`reducedMotion`（只改本页内存与样式表，不写工作区配置）：成功提交 overrides，在导航与外部整页刷新（如内核 `reloadui`）后自动回放（`uid` 仍需重取）。换前端用 `new_page(target:"browser", frontend:...)`。
@@ -22,7 +22,7 @@ description: 通过 MCP 在真实思源前端（桌面客户端 Electron、Chrom
 ## 硬规则
 
 - 桌面端只由 `launch_client` 启动（`--remote-debugging-port=0` 读 `DevToolsActivePort`）；attach 显式 `--electron-cdp-url`/`--electron-port` 优先，默认读 `DevToolsActivePort` 校验。运行中客户端无有效调试端口报 `ELECTRON_ATTACH_REQUIRED`（关闭后用 `launch_client` 或指定端点）；客户端未运行调 `new_page(electron)` 报 `CLIENT_NOT_RUNNING`。
-- `launch_client` 未指定 `workspace` 时默认读 `~/.config/siyuan/workspace.json` 最后存在的工作空间；attach 校验 `workspace` 一致，不符报 `WORKSPACE_MISMATCH`。
+- `launch_client` 和 Electron `new_page` 都会核实指定的 `workspace`，工具参数优先于服务配置。不符报 `WORKSPACE_MISMATCH`，无法核实报 `WORKSPACE_UNVERIFIED`。未指定时启动默认读 `~/.config/siyuan/workspace.json` 中最后存在的工作空间。
 - `target:"electron"` 只支持 `frontend:"app"`（拒绝 `url`/`device`/`isolatedContext`）；`target:"browser"` 拒绝 `workspace`；`desktop`/`mobile` 未指定 target 自动走 browser。
 - electron launch 的 `resize_page`/`emulate(viewport)` 改窗口内容尺寸（以返回为准）；attach 用 CDP 模拟视口。
 - browser 默认有头并开 CDP focus emulation；`take_screenshot` 走 CDP 不重置模拟。目标内核/URL 不可达报 `SIYUAN_SERVER_UNAVAILABLE`（不自动拉桌面端）。

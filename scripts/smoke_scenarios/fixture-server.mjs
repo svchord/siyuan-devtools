@@ -20,6 +20,7 @@ function fixtureHtml(second = false) {
   #nogen::before { content: none; position: absolute; width: 10px; height: 10px; left: 20px; top: 5px; }
   #modal-wrap { width: 1208px; height: 0; }
   #modal-panel { position: fixed; left: 100px; top: 100px; width: 300px; height: 200px; background: #fff; border: 1px solid #ccc; }
+  #key-button::before { content: ""; display: inline-block; width: 1px; }
   #hover-target, #drag-from, #drag-to, #open-dialog, #key-button, #native-confirm, #native-prompt, #delayed-dialog, #delayed-prompt, #semantic-block { display: inline-block; padding: 4px 8px; border: 1px solid #999; }
   :root { --fixture-brand: rgb(10, 20, 30); --fixture-losing: rgb(200, 0, 0); }
   .losing-var { color: var(--fixture-losing); }

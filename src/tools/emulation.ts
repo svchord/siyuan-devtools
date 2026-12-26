@@ -32,6 +32,7 @@ export const emulationTools: AnyToolDefinition[] = [
     annotations: MUTATING,
     // 视口模拟在 Electron 下会改真实窗口尺寸，与其它页面操作互斥。
     concurrency: 'exclusive',
+    blockedByDialog: true,
     handler: async ({ page, params, signal }) => page.emulate(params, signal ? { signal } : {}),
   }),
 
@@ -43,6 +44,7 @@ export const emulationTools: AnyToolDefinition[] = [
       + 'electron launch 模式改桌面窗口内容尺寸（返回实际尺寸），attach/browser 模式用 CDP 模拟。',
     annotations: MUTATING,
     concurrency: 'exclusive',
+    blockedByDialog: true,
     handler: async ({ page, params, signal }) =>
       page.resize(params.width, params.height, signal ? { signal } : {}),
   }),

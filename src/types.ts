@@ -121,6 +121,7 @@ export interface EmulationOverrides {
 }
 
 export interface PageInfo {
+  pendingDialogId?: number;
   pageId: number;
   url: string;
   title: string;

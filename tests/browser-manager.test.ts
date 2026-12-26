@@ -49,7 +49,8 @@ function fakeBrowser(pages: Page[] = []) {
     connected = false;
     emitter.emit('disconnected');
   });
-  const newContext = vi.fn(async (): Promise<BrowserContext> => ({}) as BrowserContext);
+  const newContext = vi.fn(async (): Promise<BrowserContext> =>
+    Object.assign(new EventEmitter(), { close: async () => {} }) as unknown as BrowserContext);
   const browser = Object.assign(emitter, {
     isConnected: () => connected,
     close,
@@ -103,6 +104,29 @@ function createManager(
 }
 
 describe('BrowserManager lifecycle', () => {
+  it('Chrome 启动同步抛错后可以用同一实例重试', async () => {
+    const browser = fakeBrowser();
+    const launchBrowser = vi.fn(async () => browser.browser)
+      .mockImplementationOnce(() => { throw new Error('launch failed'); });
+    const manager = createManager(dependencies({ launchBrowser: launchBrowser as never }));
+    await expect(manager.ensureBrowser()).rejects.toMatchObject({ code: 'BROWSER_LAUNCH_FAILED' });
+    await expect(manager.ensureBrowser()).resolves.toBe(browser.browser);
+    expect(launchBrowser).toHaveBeenCalledTimes(2);
+    await manager.close();
+  });
+
+  it('已关闭的上下文不能再次从缓存取得', async () => {
+    const browser = fakeBrowser();
+    const closed = new EventEmitter();
+    browser.newContext.mockResolvedValueOnce(closed as unknown as BrowserContext);
+    const manager = createManager(dependencies({ launchBrowser: async () => browser.browser }));
+    await manager.getContext(null);
+    closed.emit('close');
+    expect((await manager.getContext(null)).context).not.toBe(closed);
+    expect(browser.newContext).toHaveBeenCalledTimes(2);
+    await manager.close();
+  });
+
   it('ensureBrowser 期间 close 会关闭迟到浏览器且不写回缓存', async () => {
     const launch = deferred<Browser>();
     const browser = fakeBrowser();

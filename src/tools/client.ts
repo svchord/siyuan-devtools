@@ -4,7 +4,7 @@ import { MUTATING } from './categories.ts';
 import { defineTool, type AnyToolDefinition } from './ToolDefinition.ts';
 
 export const launchClientSchema = {
-  workspace: z.string().min(1).optional().describe('期望工作空间；attach 时校验，不符报 WORKSPACE_MISMATCH'),
+  workspace: z.string().min(1).optional().describe('期望工作空间。不符报 WORKSPACE_MISMATCH，无法核实报 WORKSPACE_UNVERIFIED'),
   timeout: z.number().int().positive().optional().describe('超时 ms（默认 20000）'),
 };
 

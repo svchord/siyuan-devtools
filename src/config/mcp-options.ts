@@ -45,7 +45,7 @@ export const mcpOptions: Record<string, Options> = {
   },
   workspace: {
     type: 'string',
-    describe: 'launch_client 默认使用的工作空间目录（缺省复用思源默认/上次工作空间）',
+    describe: '启动或连接桌面端时核实的工作空间目录，适用于 launch_client 和 electron new_page',
   },
   electronPath: {
     type: 'string',
@@ -99,7 +99,7 @@ export const CLI_EXAMPLES: Array<[string, string]> = [
   ['$0 --port 6806', '指定思源内核端口'],
   ['$0 --url http://127.0.0.1:6806/stage/build/mobile/', '指定默认前端 URL'],
   ['$0 --viewport 390x844', '指定新页面默认视口'],
-  ['$0 --workspace ~/SiYuan/workspace', '自动拉起桌面端时使用指定工作空间'],
+  ['$0 --workspace ~/SiYuan/workspace', '启动或连接桌面端时核实指定工作空间'],
   ['$0 --electron-port 9222', '连接已开启远程调试端口的桌面客户端'],
   ['$0 --log-file ./siyuan-devtools.log', '将诊断日志写入文件'],
   ['$0 --config ./siyuan-devtools.json', '从 JSON 配置文件读取参数'],

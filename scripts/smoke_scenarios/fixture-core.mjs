@@ -49,6 +49,20 @@ export const scenario = {
     const a11yStyles = await json('get_css_styles', { pageId, uid: a11yUid });
     assert.ok(a11yStyles.box && a11yStyles.box.width > 0, 'accessibility uid should resolve element handle');
 
+    const styles = await json('get_css_styles', { pageId, uid: a11yUid, includeMatchedRules: true });
+    assert.ok(styles.matchedRules.some((rule) => rule.selector.includes('#key-button')));
+    const pseudo = await json('get_css_styles', { pageId, uid: a11yUid, pseudo: 'before', includeMatchedRules: true });
+    assert.ok(pseudo.matchedRules.some((rule) => rule.selector.includes('#key-button::before')));
+    const subtree = await call('take_snapshot', {
+      pageId, mode: 'accessibility', selector: '#key-button', maxElements: 1,
+    });
+    assert.equal(subtree.structuredContent.count, 1);
+    assert.equal(subtree.structuredContent.truncated, false);
+    assert.match(textOf(subtree), /按键目标/);
+    assert.deepEqual((await json('evaluate_script', {
+      pageId, function: '() => Object.getOwnPropertyNames(window).filter(k => k.startsWith("__syd_"))',
+    })).result, []);
+
     // 性能指标：Navigation/资源摘要 + CDP 累计指标。
     const performanceMetrics = await json('get_performance_metrics', { pageId });
     assert.equal(performanceMetrics.ok, true);
@@ -109,6 +123,12 @@ export const scenario = {
     await expectError('take_snapshot', { pageId }, 'DIALOG_OPEN');
 
     await expectError('click', { pageId, selector: '#key-button' }, 'DIALOG_OPEN');
+    const pending = (await json('list_pages')).pages.find((p) => p.pageId === pageId);
+    assert.equal(pending.pendingDialogId, delayedRecord.id);
+    const selected = await json('select_page', { pageId, bringToFront: true });
+    assert.equal(selected.page.pendingDialogId, delayedRecord.id);
+    await expectError('emulate', { pageId, theme: 'dark' }, 'DIALOG_OPEN');
+    await expectError('resize_page', { pageId, width: 900, height: 600 }, 'DIALOG_OPEN');
     const handledLate = await json('handle_dialog', { pageId, id: delayedRecord.id, action: 'dismiss' });
     assert.equal(handledLate.ok, true);
     assert.equal(handledLate.dialog.outcome, 'dismissed');

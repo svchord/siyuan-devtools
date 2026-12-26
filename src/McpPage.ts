@@ -249,8 +249,23 @@ export class McpPage {
   }
 
   async waitSetup(): Promise<void> {
-    if (this.setupSettled) return;
-    await this.setupPromise;
+    if (!this.setupSettled) await this.untilDialog(() => this.setupPromise);
+  }
+
+  /** 只中断对后台任务和只读元数据的等待，让后续 handle_dialog 能获得队列。 */
+  private async untilDialog<T>(read: () => Promise<T>): Promise<T | null> {
+    if (this.hasOpenDialog()) return null;
+    let unsubscribe: () => void;
+    const pending = new Promise<null>((resolve) => {
+      unsubscribe = this.dialogCollector.subscribe((record) => {
+        if (record.action === 'pending') resolve(null);
+      });
+    });
+    try {
+      return await Promise.race([read(), pending]);
+    } finally {
+      unsubscribe!();
+    }
   }
 
   /** target 级初始化：browser 设备模拟 / electron focus emulation。 */
@@ -347,32 +362,28 @@ export class McpPage {
     return this.driver.kind === 'browser';
   }
 
+  private lastTitle = '';
+
   async info(selected: boolean = this.selected): Promise<PageInfo> {
-    let title = '';
-    let observedTheme: ThemeMode | null = null;
-    let observedDensity: Density | null = null;
-    try {
-      title = await this.page.title();
-    } catch {
-      title = '';
-    }
-    const appearance = await this.appearance.observe();
-    if (appearance) {
-      observedTheme = observedThemeOf(appearance);
-      observedDensity = observedDensityOf(appearance);
-    }
+    const result = await this.untilDialog(() => Promise.all([
+      this.page.title().catch(() => this.lastTitle), this.appearance.observe(),
+    ]));
+    if (result) this.lastTitle = result[0];
+    const appearance = result?.[1];
+    const pendingDialogId = this.dialogCollector.firstPendingId();
     return {
       pageId: this.id,
       url: this.page.url(),
-      title,
+      title: this.lastTitle,
+      ...(pendingDialogId === null ? {} : { pendingDialogId }),
       selected,
       target: this.target,
       electronMode: this.electronMode,
       frontend: this.frontend,
       viewport: { ...this.viewport },
       device: this.device,
-      theme: observedTheme,
-      density: observedDensity,
+      theme: appearance ? observedThemeOf(appearance) : null,
+      density: appearance ? observedDensityOf(appearance) : null,
       overrides: { ...this.overrides },
       isolatedContext: this.contextKey === '__electron__' || this.contextKey === '__default__' ? null : this.contextKey,
     };

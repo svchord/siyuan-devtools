@@ -18,8 +18,6 @@ export interface SnapshotResult {
   error: string | null;
   /** 与文本行一一对应的元素引用；只在页面内短暂存在，由 Node 侧 SnapshotStore 持有。 */
   elements: Element[];
-  /** 与 elements 对齐的 CSS 路径；shadow DOM 内元素为 null。 */
-  selectors: Array<string | null>;
 }
 
 /** 生成紧凑 DOM 快照并给命中元素分配 uid（`${snapshotId}_${序号}`），输出思源业务属性。 */
@@ -28,46 +26,12 @@ export function takeSnapshot(options: SnapshotOptions): SnapshotResult {
   const maxElements = options.maxElements && options.maxElements > 0 ? Math.floor(options.maxElements) : 300;
   const root = options.selector ? document.querySelector(options.selector) : document.body;
   if (!root) {
-    return { text: '', count: 0, truncated: false, error: 'SELECTOR_NOT_FOUND', elements: [], selectors: [] };
+    return { text: '', count: 0, truncated: false, error: 'SELECTOR_NOT_FOUND', elements: [] };
   }
 
   const cssEscape = (value: string): string => {
     if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') return CSS.escape(value);
     return value.replace(/[^a-zA-Z0-9_-]/g, (ch) => `\\${ch}`);
-  };
-
-  const cssPath = (el: Element): string | null => {
-    if (typeof ShadowRoot !== 'undefined' && el.getRootNode() instanceof ShadowRoot) return null;
-    if (el === document.documentElement) return 'html';
-    const id = el.getAttribute('id');
-    if (id) {
-      const sel = `#${cssEscape(id)}`;
-      try {
-        if (document.querySelectorAll(sel).length === 1) return sel;
-      } catch {
-        // fall through
-      }
-    }
-    const parts: string[] = [];
-    let node: Element | null = el;
-    while (node && node !== document.documentElement) {
-      const tag = node.tagName.toLowerCase();
-      if (tag === 'body') {
-        parts.unshift('body');
-        break;
-      }
-      const parent: Element | null = node.parentElement;
-      if (!parent) break;
-      const current: Element = node;
-      const siblings: Element[] = Array.from(parent.children).filter((child: Element) => child.tagName === current.tagName);
-      const index = siblings.indexOf(current) + 1;
-      parts.unshift(`${tag}:nth-of-type(${index})`);
-      node = parent;
-    }
-    const insideBody = parts.includes('body') || node === document.documentElement;
-    if (!insideBody) parts.unshift('body');
-    const path = parts.join(' > ');
-    return path || 'body';
   };
 
   const roleFor = (el: Element): string => {
@@ -165,7 +129,6 @@ export function takeSnapshot(options: SnapshotOptions): SnapshotResult {
     : baseInteresting;
 
   const elements: Element[] = [];
-  const selectors: Array<string | null> = [];
 
   const lines: string[] = [];
   let count = 0;
@@ -179,7 +142,6 @@ export function takeSnapshot(options: SnapshotOptions): SnapshotResult {
     count += 1;
     const uid = `${snapshotId}_${count}`;
     elements.push(el);
-    selectors.push(cssPath(el));
     const role = roleFor(el);
     const name = nameFor(el);
     const attrs: string[] = [];
@@ -228,5 +190,5 @@ export function takeSnapshot(options: SnapshotOptions): SnapshotResult {
   };
 
   walk(root);
-  return { text: lines.join('\n'), count, truncated, error: null, elements, selectors };
+  return { text: lines.join('\n'), count, truncated, error: null, elements };
 }

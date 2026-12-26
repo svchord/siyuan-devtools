@@ -47,7 +47,7 @@ export const newPageSchema = {
     .string()
     .min(1)
     .optional()
-    .describe('仅 electron：期望工作空间（校验一致，不符报 WORKSPACE_MISMATCH）'),
+    .describe('仅 electron。工作空间不符报 WORKSPACE_MISMATCH，无法核实报 WORKSPACE_UNVERIFIED'),
   timeout: z.number().int().positive().optional().describe('导航/启动与就绪等待超时 ms，默认 20000'),
 };
 export type NewPageArgs = ResolvedArgs<typeof newPageSchema>;
@@ -87,7 +87,7 @@ export const pageTools: AnyToolDefinition[] = [
     name: 'list_pages',
     title: 'List pages',
     description:
-      '列出当前 MCP 会话跟踪的页面及 pageId、URL、target、前端类型、视口、主题、密度；不会启动浏览器或桌面客户端。',
+      '列出当前会话页面及 pageId、URL、目标、视口与外观。原生弹窗待处理时返回 pendingDialogId 和缓存标题。',
     annotations: READ_ONLY,
     concurrency: 'exclusive',
     handler: async (_args, manager) => ({ pages: await manager.listPages() }),
@@ -106,7 +106,7 @@ export const pageTools: AnyToolDefinition[] = [
   selectPage({
     name: 'select_page',
     title: 'Select page',
-    description: '把一个已有页面设为当前选中页；可同时把它带到前台（桌面客户端窗口会激活）。',
+    description: '选中已有页面，可同时带到前台。存在待处理弹窗时跳过前台激活。',
     annotations: READ_ONLY,
     concurrency: 'exclusive',
     handler: async (args, manager) => ({

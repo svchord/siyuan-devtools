@@ -9,9 +9,6 @@ export type ResolvedTarget =
       kind: 'snapshot';
       uid: string;
       handle: ElementHandle;
-      selector: string | null;
-      nodeId?: number;
-      backendNodeId?: number;
       label: string;
     }
   | { kind: 'selector'; selector: string; locator: Locator; label: string };
@@ -71,9 +68,6 @@ export class ElementResolver {
         kind: 'snapshot',
         uid: uid!,
         handle: entry.handle,
-        selector: entry.selector,
-        ...(entry.nodeId !== undefined ? { nodeId: entry.nodeId } : {}),
-        ...(entry.backendNodeId !== undefined ? { backendNodeId: entry.backendNodeId } : {}),
         label: `uid=${uid}`,
       };
     }

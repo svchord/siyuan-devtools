@@ -5,6 +5,8 @@ import type { BrowserContext, ElectronApplication, Page } from 'playwright-core'
 import type { BrowserManager, ElectronConnection } from '../src/BrowserManager.ts';
 import { ServerConfig } from '../src/config/ServerConfig.ts';
 import { McpContext } from '../src/McpContext.ts';
+import { ToolHandler } from '../src/ToolHandler.ts';
+import { emulationTools } from '../src/tools/emulation.ts';
 
 const APP_URL = 'http://127.0.0.1:6806/stage/build/app/';
 const DESKTOP_URL = 'http://127.0.0.1:6806/stage/build/desktop/';
@@ -114,6 +116,31 @@ function createContext(manager: BrowserManager): McpContext {
 }
 
 describe('McpContext lifecycle', () => {
+  it('等待页面初始化期间出现弹窗时释放队列，让调用方可以处理弹窗', async () => {
+    const fake = fakePage({ url: DESKTOP_URL });
+    const context = createContext(fakeBrowserManager([fake.page]).manager);
+    const { pageId } = await context.newPage({ target: 'browser' });
+    const entry = context.getPage(pageId);
+    const setup = deferred<void>();
+    entry.setSetupPromise(setup.promise);
+    const waiting = vi.spyOn(entry, 'waitSetup');
+    const handler = new ToolHandler(emulationTools.find((tool) => tool.name === 'resize_page')!);
+    const result = handler.handle({ pageId, width: 900, height: 700 }, context);
+    try {
+      await vi.waitFor(() => expect(waiting).toHaveBeenCalled());
+      (fake.page as unknown as EventEmitter).emit('dialog', {
+        type: () => 'alert', message: () => 'test', dismiss: async () => setup.resolve(),
+      });
+      const response = await Promise.race([result, new Promise<null>((resolve) => setTimeout(resolve, 500, null))]);
+      expect(response?.content[0]).toMatchObject({ text: expect.stringContaining('DIALOG_OPEN') });
+      await entry.dialogCollector.handle(undefined, 'dismiss');
+      await entry.waitSetup();
+    } finally {
+      setup.resolve();
+      await context.close();
+    }
+  });
+
   it('用户关闭页面后移除注册、重选页面并拒绝该页排队任务', async () => {
     const page = fakePage({ url: DESKTOP_URL });
     const fake = fakeBrowserManager([page.page]);
@@ -132,6 +159,15 @@ describe('McpContext lifecycle', () => {
     expect(context.getSelectedPageId()).toBeNull();
     expect(await context.listPages()).toEqual([]);
     await expect(queue.scheduleTask()).rejects.toMatchObject({ code: 'PAGE_CLOSED' });
+    await context.close();
+  });
+
+  it('Chrome 创建标签失败时也释放尚未登记页面的隔离上下文', async () => {
+    const fake = fakeBrowserManager();
+    vi.mocked(fake.context.newPage).mockRejectedValueOnce(new Error('new page failed'));
+    const context = createContext(fake.manager);
+    await expect(context.newPage({ target: 'browser', isolatedContext: 'iso' })).rejects.toThrow('new page failed');
+    expect(fake.stub.releaseContext).toHaveBeenCalledWith('iso');
     await context.close();
   });
 

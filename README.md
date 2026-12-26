@@ -33,7 +33,7 @@ node dist/bin/siyuan-devtools-mcp.js
 
 要求 Node >= 22.18，以及：
 
-- **显式客户端工具 `launch_client`**：负责启动或连接思源桌面客户端（Electron）。幂等：先按 `DevToolsActivePort`（或显式 `--electron-cdp-url` / `--electron-port`）attach 已有客户端，未运行且无占用单实例锁的进程时才 launch（固定 `--remote-debugging-port=0` 并从 `DevToolsActivePort` 读取实际调试端口）；默认工作空间读取 `~/.config/siyuan/workspace.json` 最后存在的思源工作空间。返回主窗口 `page`（含 `pageId`）、`mode`（`launch`/`attach`）、`workspaceDir` 和真实内核地址 `kernelUrl`/`kernelPort`。
+- **显式客户端工具 `launch_client`**：负责启动或连接思源桌面客户端（Electron）。幂等：先按 `DevToolsActivePort`（或显式 `--electron-cdp-url` / `--electron-port`）attach 已有客户端，未运行且无占用单实例锁的进程时才 launch（固定 `--remote-debugging-port=0` 并从 `DevToolsActivePort` 读取实际调试端口）；默认工作空间读取 `~/.config/siyuan/workspace.json` 最后存在的思源工作空间。返回主窗口 `page`（含 `pageId`）、`mode`（`launch`/`attach`）、`workspaceDir` 和真实内核地址 `kernelUrl`/`kernelPort`。指定工作空间后，无法核实报 `WORKSPACE_UNVERIFIED`，不一致报 `WORKSPACE_MISMATCH`。未指定且无法核实时 `workspaceDir` 为 `null`。
 - `new_page` 不启动客户端或内核。默认 `target:"electron"` 连接已运行的桌面端，未运行报 `CLIENT_NOT_RUNNING`，可随后用 `launch_client` 启动。普通会话中 Chrome 按显式 `url`、服务 `--url`、已连接的桌面内核、配置端口（默认 6806）的顺序选择地址，直接导航一次。沙盒会话遵循下文的独立路由规则。
 - `target:"browser"` 本机需已安装 Chrome（默认 `channel: "chrome"`）；并行沙盒开发用 `sandbox_start` 直接拉起独立无头内核（不经桌面客户端），配合 Chrome 页面完全绕开 Electron 单实例锁。
 
@@ -41,9 +41,9 @@ node dist/bin/siyuan-devtools-mcp.js
 
 ## 锁屏密码与鉴权
 
-思源开启锁屏密码（访问授权码）时，由 `launch_client` 拉起的桌面端可能停在 `/check-auth`，导致等待主窗口超时或测量到锁屏页。建议在主工作空间关闭锁屏密码（沙盒内核启动时自动传 `--accessAuthCode ""` 关闭锁屏，不受此影响）；也可以先手动启动带 `--remote-debugging-port=0` 的思源并解锁后让 `launch_client` attach。
+思源启用访问授权码时，桌面端可能停在 `/check-auth`。可先手动启动带 `--remote-debugging-port=0` 的客户端并解锁，再调用 `launch_client`。沙盒会清空派生配置的授权码，请使用可信的本机环境和测试数据。
 
-API Token 只用于外部 HTTP API，siyuan-devtools 通过 CDP 操作页面，不会使用 API Token。
+桌面工作空间通过已连接主窗口的同源会话读取，沿用该窗口的 HTTPS 和登录状态。沙盒由服务直接核验并关闭。服务不读取个人 API Token。
 
 ## 工具
 
@@ -61,14 +61,14 @@ API Token 只用于外部 HTTP API，siyuan-devtools 通过 CDP 操作页面，�
 
 - **统一动作执行**：`click` / `hover` / `fill` / `type_text` / `upload_file` / `press_key` / `drag` / `evaluate_script` 执行后统一做短暂 DOM 稳定等待；`includeSnapshot` 时再做一次视觉落定并返回新快照。动作期间监听主导航、dialog、popup 与控制台错误；有事件时才附带 `navigation` / `openedPages` / `dialogs` / `consoleErrors`。底层操作通过 `AbortSignal` 支持取消。
 - **输入与文件上传**：`fill` 直接设值（适合普通 input/select），`type_text` 通过 `keyboard.type` 逐键触发真实输入链路（不传目标输入到当前焦点，适合先 `click` 进 Protyle 再输入；传目标则先点击聚焦）；`upload_file` 直接给 `<input type="file">` 设文件（`mode:"input"`）或点击目标触发 `filechooser` 后选文件（`mode:"filechooser"`），上传文件与截图路径共用允许根目录限制。
-- **原生 Dialog 处理（CDP 弹窗）**：`DialogCollector` 持久监听 `alert`/`confirm`/`prompt`/`beforeunload`，`list_dialogs` 分页查询（最多保留 100 条，id 单调递增）。动作（交互工具、`navigate_page`、`evaluate_script`）期间按 `dialogPolicy`（默认 dismiss）与 `promptText` 自动处理并记录。动作之外出现的弹窗**保持 `action:"pending", outcome:"pending"` 不静默取消**，由 `handle_dialog`（`action:"accept"|"dismiss"`，可选 `id` 省略时处理最近一个、`promptText`）显式处理。存在 pending 弹窗时所有访问页面 JS/DOM/渲染的工具（交互、导航、快照、样式、截图、脚本、性能与 wait_for）提前报 `DIALOG_OPEN` 而不挂起；`close_page` 解跟踪/关闭前自动 dismiss 遗留 pending 弹窗，避免原生模态框残留。已处理或未知 id 报 `DIALOG_NOT_FOUND`。（与上游全部弹窗默认手动处理不同：本项目动作期间默认 dismiss 以防无人值守自动化卡住，动作外模型与上游一致。）**适用范围注意（实机验证结论）**：这套机制只覆盖触发 CDP `dialog` 事件的弹窗（已在 `target:"browser"` 真实 Chrome 验证）。Electron 桌面壳的原生 `window.alert/confirm/prompt` 走主进程同步原生窗口（Win32 `#32770`），不触发 Playwright `dialog` 事件且弹窗期间会阻塞 Electron 主进程与 CDP 调试端口，无法由 MCP 接管或处理，弹窗会留在桌面等用户手动关闭；关闭后页面 JS 恢复。思源自身的 `.b3-dialog` 等 DOM 弹窗不受影响，正常用 `take_snapshot`/`click` 处理。
+- **原生 Dialog 处理（CDP 弹窗）**：`DialogCollector` 持久监听 `alert`/`confirm`/`prompt`/`beforeunload`，`list_dialogs` 分页查询（最多保留 100 条，id 单调递增）。动作（交互工具、`navigate_page`、`evaluate_script`）期间按 `dialogPolicy`（默认 dismiss）与 `promptText` 自动处理并记录。动作之外出现的弹窗**保持 `action:"pending", outcome:"pending"` 不静默取消**，由 `handle_dialog`（`action:"accept"|"dismiss"`，可选 `id` 省略时处理最近一个、`promptText`）显式处理。存在 pending 弹窗时，`list_pages` / `select_page` 返回缓存标题、当前地址和 `pendingDialogId`，`theme` 与 `density` 为 `null`。依赖渲染的工具（包括 `emulate`、`resize_page`）提前报 `DIALOG_OPEN`；`close_page` 解跟踪/关闭前自动 dismiss 遗留 pending 弹窗，避免原生模态框残留。已处理或未知 id 报 `DIALOG_NOT_FOUND`。（与上游全部弹窗默认手动处理不同：本项目动作期间默认 dismiss 以防无人值守自动化卡住，动作外模型与上游一致。）**适用范围注意（实机验证结论）**：这套机制只覆盖触发 CDP `dialog` 事件的弹窗（已在 `target:"browser"` 真实 Chrome 验证）。Electron 桌面壳的原生 `window.alert/confirm/prompt` 走主进程同步原生窗口（Win32 `#32770`），不触发 Playwright `dialog` 事件且弹窗期间会阻塞 Electron 主进程与 CDP 调试端口，无法由 MCP 接管或处理，弹窗会留在桌面等用户手动关闭；关闭后页面 JS 恢复。思源自身的 `.b3-dialog` 等 DOM 弹窗不受影响，正常用 `take_snapshot`/`click` 处理。
 - **页面自动发现**：browser context 的 `page` 事件、Electron launch 的 `window` 事件以及动作中的 popup 会自动注册为 MCP 页面（返回 `openedPages`）；新页面不抢占当前选中页，只有此前没有任何页面时才自动选中。Electron attach 模式共享用户客户端，`close_page` 只解除 MCP 跟踪并阻止同一窗口被自动发现重新注册。
 - **外观一致性与独立校验**：`emulate` 应用后同时交叉校验 DOM 属性与内存配置：`data-theme-mode` 对 `appearance.mode`（0/1）、`data-ui-density` 对 `appearance.compactMode`（`compactMode` 是思源真实的紧凑配置字段），不一致或主题样式表加载失败报 `PAGE_ACTION_FAILED` 并尽力回滚，`overrides` 只在成功后提交。`applyTheme` 在 `<link>` 加载成功后才写 `data-theme-mode`；`applyDensity` 同步内存配置、`data-ui-density` 和 `input#compactMode` 并派发 resize，但**只改内存态不发 HTTP patch，不把临时模拟写进工作区配置文件**。`list_pages` 的 `theme`/`density` 同样交叉校验（不一致返回 `null`）。移动端 `density=compact` 报 `INVALID_ARGUMENT`。已提交的 `theme`/`density` override 会在 `navigate` 以及外部整页刷新（如内核广播 `reloadui` 触发的 `location.reload`）后自动回放（页面 `load` 并等待思源就绪后串行回放；`uid` 仍按导航代次失效需重新快照）。
 - **结构化输出与省重复**：对象结果返回 `content`（紧凑 JSON 文本）+ `structuredContent`；`take_snapshot` 的 `content` 是快照文本，`structuredContent` 只放 `{pageId,mode,count,truncated}` 摘要、不重复整段快照字符串（`sdc take_snapshot --output-format json` 会自动从 `content` 补出 `text`）。错误统一为 `{code,message}` JSON 文本。
-- **快照与 uid 语义**：`take_snapshot` 默认 `mode:"dom"` 在文本行输出 `blockId="..." dataType="..." dataSubtype="..."`，可直接喂给语义定位；候选只含 `[data-node-id]` 和块级 `[data-type^="Node"]`（避免裸 `[data-type]` 内联格式 span 噪声）及常规交互元素，并遍历 open shadow DOM（shadow 内元素分配 uid，CSS 选择器为 `null`）。uid 严格代次：同一页面每次新快照使**该页**旧 uid 报 `STALE_UID`（其他页面快照不影响；比上游按后端节点复用 uid 更严格，属有意约定），导航/移除也失效。`mode:"accessibility"` 通过 CDP 读 AX 树并按 `backendDOMNodeId` 直接解析句柄，不再做全量 DOM 索引路径往返；句柄与 `nodeId` 留在 Node 侧 `SnapshotStore`。
+- **快照与 uid 语义**：`take_snapshot` 默认 `mode:"dom"` 在文本行输出 `blockId="..." dataType="..." dataSubtype="..."`，可直接喂给语义定位；候选只含 `[data-node-id]` 和块级 `[data-type^="Node"]`（避免裸 `[data-type]` 内联格式 span 噪声）及常规交互元素，并遍历 open shadow DOM（shadow 内元素也能用 uid 定位）。uid 严格代次：同一页面每次新快照使**该页**旧 uid 报 `STALE_UID`（其他页面快照不影响；比上游按后端节点复用 uid 更严格，属有意约定），导航/移除也失效。`mode:"accessibility"` 通过 CDP 读 AX 树并按 `backendDOMNodeId` 直接解析句柄，不再做全量 DOM 索引路径往返；`SnapshotStore` 只保留 Node 侧句柄，查询匹配规则与伪元素时在当前 CDP 会话解析节点。指定 `selector` 后，`maxElements` 只限制目标子树。
 - **`wait_for`**：跨 frame 使用 Playwright 文本引擎做大小写敏感、空白归一化子串匹配；`visible:false`（默认）**包含隐藏文本**，`visible:true` 要求可见，跨内联标签文本可匹配。返回 `{ok,matched,text,visible}` 不自动附快照；真正超时 `WAIT_TIMEOUT`、页面关闭 `PAGE_CLOSED`、非导航类异常报 `PAGE_ACTION_FAILED`（不伪装成超时）。
 - **重资产**：`take_screenshot` 未传 `filePath` 且图片超过约 2 MB 时自动保存到 `os.tmpdir()/siyuan-devtools-artifacts` 并返回 `{ok:true,pageId,filePath,mimeType,bytes,autoSaved:true}`（工具 description 已同步写明）；过期文件在首次保存及之后按节流间隔（`min(maxAgeMs, 5min)`）由后续保存触发 24 小时清理，长驻 daemon 也会持续清理。
-- **CSS 来源与可见性**：`get_css_styles` 默认返回紧凑 computed/inline/box（元素 `visible` 与快照、伪元素一致检查 `opacity`）。`includeMatchedRules`/`includeInherited` 返回来源文件、行号与声明 `{property,value,important?,resolved?}`：规则按特异性/匹配顺序由高到低分页，默认过滤 UA 规则；`resolved` **只在该声明含 `var()` 且能解析时**给出代入当前自定义属性后的值，不再把元素最终 computed 值错贴给失败声明；因 CDP 原始规则顺序不含完整 `@layer !important` 优先级，**不输出近似的 `active` 标签**，最终生效计算值以顶层 `computed` 为准。继承链 `inheritedDepth` 从 1 起算最近祖先，传 `pseudo` 时额外给 `inheritedDepth:0, isHost:true` 的宿主规则。伪元素盒模型直接取 CDP 四边形，去掉手写 CSS 布局估算器。支持 shadow DOM 目标（uid 缓存 `nodeId`、selector 查不到时句柄桥接）。
+- **CSS 来源与可见性**：`get_css_styles` 默认返回紧凑 computed/inline/box（元素 `visible` 与快照、伪元素一致检查 `opacity`）。`includeMatchedRules`/`includeInherited` 返回来源文件、行号与声明 `{property,value,important?,resolved?}`：规则按特异性/匹配顺序由高到低分页，默认过滤 UA 规则；`resolved` **只在该声明含 `var()` 且能解析时**给出代入当前自定义属性后的值，不再把元素最终 computed 值错贴给失败声明；因 CDP 原始规则顺序不含完整 `@layer !important` 优先级，**不输出近似的 `active` 标签**，最终生效计算值以顶层 `computed` 为准。继承链 `inheritedDepth` 从 1 起算最近祖先，传 `pseudo` 时额外给 `inheritedDepth:0, isHost:true` 的宿主规则。伪元素盒模型直接取 CDP 四边形，去掉手写 CSS 布局估算器。支持 shadow DOM 目标（uid 按句柄解析、selector 查不到时回退到句柄）。
 - **控制台、网络与性能**：采用列表 + 详情模式。`list_console_messages` 返回带稳定 `id` 的摘要，`get_console_message` 读取完整文本、位置、参数摘要与堆栈（主 frame 导航清空消息但不重置 id）；`list_network_requests` 返回最近 300 条请求摘要并支持按资源类型/方法/失败/URL 过滤，`get_network_request` 返回请求与响应头、POST 数据与响应体；文本响应体超过约 8 KB 或二进制响应会保存到 `os.tmpdir()/siyuan-devtools-artifacts` 并返回摘要、预览与 `filePath`。`get_performance_metrics` 读取当前文档的 Navigation/Paint/LCP、资源体积与最慢请求、JS 堆及 CDP 累计任务/脚本/布局指标，不触发 trace 或重载。
 
 ## 沙盒与多 Agent 并发
@@ -114,7 +114,7 @@ API Token 只用于外部 HTTP API，siyuan-devtools 通过 CDP 操作页面，�
 | `--port <port>` | 思源内核端口（默认 `6806`） |
 | `--url <url>` | browser 页面默认前端 URL；不可达时不自动拉起桌面端 |
 | `--viewport <宽x高>` | browser 新页面默认视口，如 `390x844` |
-| `--workspace <dir>` | `launch_client` 自动拉起桌面端时默认使用的工作空间 |
+| `--workspace <dir>` | `launch_client` 和 Electron `new_page` 连接桌面端时核实的工作空间 |
 | `--sandbox-only` | 限制桌面连接、共享写入和页面工具的目标地址 |
 | `--kernel-path <file>` | 沙盒内核可执行文件路径 |
 | `--electron-path <file>` | SiYuan 桌面客户端可执行文件路径 |
@@ -152,7 +152,7 @@ API Token 只用于外部 HTTP API，siyuan-devtools 通过 CDP 操作页面，�
 | `SIYUAN_DEVTOOLS_ELECTRON_PATH` | 自动查找 | 思源桌面端可执行文件路径（`--electron-path` 优先） |
 | `SIYUAN_DEVTOOLS_ELECTRON_CDP_URL` | 未设置 | 显式指定桌面端 CDP 地址；显式配置失败会直接报错 |
 | `SIYUAN_DEVTOOLS_ELECTRON_PORT` | 未设置（读取 `DevToolsActivePort`） | 显式指定桌面端 CDP 端口；未设置时按默认流程读取 `DevToolsActivePort` |
-| `SIYUAN_DEVTOOLS_ELECTRON_WORKSPACE` | 思源默认/上次工作空间 | `launch_client` 自动拉起桌面端时的默认工作空间；`--workspace` / `launch_client(workspace)` 优先 |
+| `SIYUAN_DEVTOOLS_ELECTRON_WORKSPACE` | 思源默认/上次工作空间 | 桌面端启动或连接时核实的工作空间，工具参数 `workspace` 优先于 `--workspace` 和环境变量 |
 | `SIYUAN_PORT` | `6806` | browser 模式下默认思源端口；不可达时报 `SIYUAN_SERVER_UNAVAILABLE`（不自动拉起桌面端，`--port` 优先） |
 | `SIYUAN_DEVTOOLS_HEADED` | 有头（显示窗口） | 设为 `0` / `false` / `no` / `off` 时浏览器改用 headless；`--headless` / `--no-headless` 优先 |
 | `SIYUAN_DEVTOOLS_BROWSER_CHANNEL` | `chrome` | Playwright 浏览器 channel（`--browser-channel` 优先） |
@@ -236,7 +236,7 @@ src/McpPage.ts               单页状态与操作入口：动作执行、外观
 src/page/                    页面领域模块：PageRegistry / ElementResolver / SnapshotBuilder / AccessibilitySnapshotBuilder /
                              CssInspector / PerformanceInspector / PageActionRunner / AppearanceController；cdpNode.ts 提供 CDP 桥接（临时 global 返回前清理）
 src/drivers/PageDriver.ts    页面渲染级 target 差异：视口/设备模拟、截图、focus emulation 与 bringToFront（窗口生命周期差异在 McpContext/BrowserManager）
-src/SnapshotStore.ts         Node 侧快照引用表：uid（快照代次_序号）→ 元素句柄及可选 nodeId/backendNodeId，不把持久引用放页面 window
+src/SnapshotStore.ts         Node 侧快照引用表：uid（快照代次_序号）→ 元素句柄，不把持久引用放页面 window
 src/collectors/PageCollector.ts  页面事件收集器（PageCollector / ConsoleCollector）；NetworkCollector；DialogCollector（manual pending + 动作内策略）
 src/McpResponse.ts           MCP 返回结果：content + structuredContent、统一 {code,message} 错误
 src/ToolHandler.ts           单工具处理器：参数校验复用、显式并发策略与页面注入、blockedByDialog 预检、取消信号与结果归一化

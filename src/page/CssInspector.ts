@@ -314,9 +314,8 @@ export class CssInspector {
     return cdp;
   }
 
-  /** 快照目标优先用缓存 nodeId 或精确句柄桥接；selector 目标先用 CDP querySelector，shadow 场景回退句柄桥接。 */
+  /** nodeId 只在当前 CDP 会话有效，快照目标通过句柄解析；selector 目标先用 CDP querySelector，shadow 场景回退句柄桥接。 */
   private async resolveNodeId(cdp: CDPSession, target: ResolvedTarget): Promise<number> {
-    if (target.kind === 'snapshot' && target.nodeId !== undefined) return target.nodeId;
     if (target.kind === 'selector') {
       const rootResult = (await cdp.send('DOM.getDocument', { depth: 0, pierce: true })) as {
         root: { nodeId: number };

@@ -85,6 +85,46 @@ describe('BrowserManager 显式桌面连接与纯连接 resolveBrowserUrl', () =
     expect(launchElectron).not.toHaveBeenCalled();
   });
 
+  it('无端口同步失败后清除连接缓存，同一实例可以重试 launch', async () => {
+    const read = vi.fn(() => DEVTOOLS_PORT_INFO as DevToolsActivePortInfo | null)
+      .mockReturnValueOnce(null).mockReturnValueOnce(null);
+    const { manager, launchElectron } = makeManager({
+      readDevToolsActivePort: read, verifyDevToolsActivePort: async () => true,
+      fetchWorkspaceInfo: async () => null,
+    });
+    await expect(manager.ensureElectron(undefined, 500, { allowLaunch: false }))
+      .rejects.toMatchObject({ code: 'CLIENT_NOT_RUNNING' });
+    const conn = await manager.ensureElectron(undefined, 500);
+    expect(conn).toMatchObject({ mode: 'launch', workspaceDir: null });
+    expect(launchElectron).toHaveBeenCalledTimes(1);
+    await manager.close();
+  });
+
+  it('无法证实显式 workspace 时拒绝，绝不将参数冒充观测值', async () => {
+    const fetchWorkspaceInfo = vi.fn(async () => null);
+    const { manager } = makeManager({
+      connectOverCdp: vi.fn(async () => fakeCdpBrowser([fakePageWithUrl(APP_URL)])) as never,
+      readDevToolsActivePort: () => DEVTOOLS_PORT_INFO,
+      verifyDevToolsActivePort: async () => true,
+      fetchWorkspaceInfo,
+    });
+    await expect(manager.ensureElectron('wanted', 500)).rejects.toMatchObject({ code: 'WORKSPACE_UNVERIFIED' });
+    expect(fetchWorkspaceInfo).toHaveBeenCalledTimes(1);
+    await manager.close();
+  });
+
+  it('服务启动时指定的 workspace 同样用于 new_page 附加桌面客户端', async () => {
+    const { manager } = makeManager({
+      connectOverCdp: vi.fn(async () => fakeCdpBrowser([fakePageWithUrl(APP_URL)])) as never,
+      readDevToolsActivePort: () => DEVTOOLS_PORT_INFO,
+      verifyDevToolsActivePort: async () => true,
+      fetchWorkspaceInfo: async () => 'current',
+    }, ServerConfig.create({ env: {}, cliArgs: { workspace: 'wanted' } }));
+    await expect(manager.ensureElectron(undefined, 500, { allowLaunch: false }))
+      .rejects.toMatchObject({ code: 'WORKSPACE_MISMATCH' });
+    await manager.close();
+  });
+
   it('allowLaunch:false 在有客户端但无调试端口时报 ELECTRON_ATTACH_REQUIRED', async () => {
     const { manager, launchElectron } = makeManager({ findRunningSiyuanProcess: () => true });
     await expect(manager.ensureElectron(undefined, 500, { allowLaunch: false })).rejects.toMatchObject({
@@ -105,6 +145,8 @@ describe('BrowserManager 显式桌面连接与纯连接 resolveBrowserUrl', () =
 
     const okConn = await manager.ensureElectron('D:\\real-ws', 1000, { allowLaunch: false });
     expect(okConn.mode).toBe('attach');
+    expect(okConn.workspaceDir).toBe('D:\\real-ws');
+    expect(fetchWorkspaceInfo).toHaveBeenCalledTimes(1);
     expect(okConn.kernelOrigin).toBe('http://127.0.0.1:6806');
 
     await expect(
@@ -197,9 +239,8 @@ function makeFakeBrowserManagerForContext(appPages: Page[]) {
       return 'http://127.0.0.1:6806/stage/build/desktop/';
     }),
     getContext: vi.fn(async (name: string | null) => ({ context: browserContext, key: name ?? '__default__' })),
-    ensureElectron: vi.fn(async () => ({ mode: 'launch', app, executablePath: 'fake', endpoint: 'http://127.0.0.1:51501' })),
+    ensureElectron: vi.fn(async () => ({ mode: 'launch', app, workspaceDir: 'D:\\mock-workspace', executablePath: 'fake', endpoint: 'http://127.0.0.1:51501' })),
     waitForAppPages: vi.fn(async () => appPages),
-    getKernelWorkspaceDir: vi.fn(async () => 'D:\\mock-workspace'),
     releaseContext: vi.fn(async () => undefined),
     close: vi.fn(async () => undefined),
   };
@@ -227,6 +268,15 @@ describe('McpContext 沙盒与 launch_client 联动', () => {
     expect(launched.kernelPort).toBe(6806);
     expect(launched.workspaceDir).toBe('D:\\mock-workspace');
     expect(launched.page.pageId).toBeGreaterThan(0);
+
+    const popup = makeFakeBrowserPage('http://127.0.0.1:8801/popup');
+    (browserFake.app as unknown as EventEmitter).emit('window', popup.page);
+    await vi.waitFor(async () => expect(await context.listPages()).toHaveLength(2));
+    const child = (await context.listPages()).find((p) => p.url === popup.page.url())!;
+    await context.selectPage(child.pageId);
+    const again = await context.launchClient();
+    expect(again.page.pageId).toBe(launched.page.pageId);
+    expect(again.kernelUrl).toBe(launched.kernelUrl);
 
     // 不传 url 的 browser new_page 应使用 launch_client 缓存的 kernelUrl 拼入口
     const opened = await context.newPage({ target: 'browser' });

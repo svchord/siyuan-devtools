@@ -173,10 +173,9 @@ export class AccessibilitySnapshotBuilder {
       const items: SnapshotItem[] = [];
       const candidates: Array<number | null> = [];
       let truncated = false;
-      let stopped = false;
 
       const walk = (node: AxNode | undefined, ancestorName: string | null, ownerIndex: number | null): void => {
-        if (!node || stopped || visited.has(node.nodeId)) return;
+        if (!node || truncated || visited.has(node.nodeId)) return;
         visited.add(node.nodeId);
         const ignored = node.ignored === true;
         const role = ignored ? '' : normalizeWhitespace(node.role?.value);
@@ -194,9 +193,8 @@ export class AccessibilitySnapshotBuilder {
             const includeGeneric = role === 'generic' && args.verbose === true && name.length > 0;
             const shouldEmitRole = role !== 'generic' || includeGeneric;
             if (shouldEmitRole && !roleForbidden && (name.length > 0 || ALWAYS_EMIT_ROLES.has(role))) {
-              if (candidates.length >= maxElements) {
+              if (!rootElement && candidates.length >= maxElements) {
                 truncated = true;
-                stopped = true;
                 return;
               }
               const candidateIndex = candidates.length;
@@ -210,45 +208,47 @@ export class AccessibilitySnapshotBuilder {
         const nextAncestor = !ignored && role !== 'StaticText' && nameRaw ? nameRaw : ancestorName;
         for (const childId of node.childIds ?? []) {
           walk(byId.get(childId), nextAncestor, nextOwner);
-          if (stopped) return;
+          if (truncated) return;
         }
       };
 
       const rootList = roots.length > 0 ? roots : nodes[0] ? [nodes[0]] : [];
       for (const rootNode of rootList) {
         walk(rootNode, null, null);
-        if (stopped) break;
+        if (truncated) break;
       }
 
-      const resolved = await elementsForBackendIds(this.#page, cdp, candidates);
+      const entries: SnapshotEntry[] = [];
+      const uidByCandidate = new Map<number, string>();
       let committed = false;
       try {
-        const keptCandidates = new Set<number>();
-        const entries: SnapshotEntry[] = [];
-        const uidByCandidate = new Map<number, string>();
-
-        const inRoot = await this.subtreeFlags(rootElement, resolved);
-        for (let index = 0; index < resolved.length; index++) {
-          if (!inRoot[index]) continue;
-          keptCandidates.add(index);
+        // 有 selector 时先判定归属，额外找到一个匹配项才算截断。每批只持有有限的临时句柄。
+        for (let start = 0; start < candidates.length; start += 64) {
+          options.signal?.throwIfAborted();
+          const batch = await elementsForBackendIds(this.#page, cdp, candidates.slice(start, start + 64));
+          try {
+            const inRoot = await this.subtreeFlags(rootElement, batch);
+            for (const [i, handle] of batch.entries()) {
+              if (!handle || !inRoot[i]) continue;
+              if (entries.length >= maxElements) {
+                truncated = true;
+                break;
+              }
+              entries.push({ handle });
+              batch[i] = null; // 句柄所有权交给 entries。
+              uidByCandidate.set(start + i, snapshotId + '_' + entries.length);
+            }
+          } finally {
+            await Promise.all(batch.map((handle) => handle?.dispose().catch(() => undefined)));
+          }
+          if (rootElement && truncated) break;
         }
-        for (let index = 0; index < resolved.length; index++) {
-          if (!keptCandidates.has(index)) continue;
-          const entry = resolved[index]!;
-          uidByCandidate.set(index, `${snapshotId}_${entries.length + 1}`);
-          entries.push({
-            handle: entry.handle,
-            selector: entry.selector,
-            ...(entry.nodeId !== null ? { nodeId: entry.nodeId } : {}),
-            backendNodeId: entry.backendNodeId,
-          });
-        }
-
+        options.signal?.throwIfAborted();
         const lines: string[] = [];
         for (const item of items) {
           if (item.kind === 'text') {
             const keep = rootElement
-              ? item.ownerCandidateIndex !== null && keptCandidates.has(item.ownerCandidateIndex)
+              ? item.ownerCandidateIndex !== null && uidByCandidate.has(item.ownerCandidateIndex)
               : true;
             if (keep) lines.push(`- ${item.text}`);
             continue;
@@ -264,9 +264,7 @@ export class AccessibilitySnapshotBuilder {
         return { text: lines.join('\n'), count: entries.length, truncated };
       } finally {
         if (!committed) {
-          for (const entry of resolved) {
-            if (entry) await entry.handle.dispose().catch(() => undefined);
-          }
+          await Promise.all(entries.map((entry) => entry.handle.dispose().catch(() => undefined)));
         }
       }
     } finally {
@@ -276,10 +274,9 @@ export class AccessibilitySnapshotBuilder {
 
   private async subtreeFlags(
     rootElement: ElementHandle | null,
-    resolved: Array<{ handle: ElementHandle } | null>
+    handles: Array<ElementHandle | null>
   ): Promise<boolean[]> {
-    if (!rootElement) return resolved.map((entry) => entry !== null);
-    const handles = resolved.map((entry) => entry?.handle ?? null);
+    if (!rootElement) return handles.map((handle) => handle !== null);
     return this.#page.evaluate((arg: unknown): boolean[] => {
       const [root, els] = arg as [Element, Array<Element | null>];
       return els.map((el) => (el ? root === el || root.contains(el) : false));

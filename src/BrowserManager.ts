@@ -18,6 +18,7 @@ import {
   resolveElectronExecutable,
   verifyDevToolsActivePort,
 } from './config/electron.ts';
+import { getDesktopWorkspaceDir, sameWorkspace } from './kernel.ts';
 import { ServerConfig } from './config/ServerConfig.ts';
 import { frontendUrl, isSiyuanAppUrl, type Frontend } from './config/url.ts';
 import { DESKTOP_VIEWPORT } from './config/viewport.ts';
@@ -31,12 +32,14 @@ export type ElectronConnection =
       executablePath: string;
       endpoint: string;
       kernelOrigin?: string | null;
+      workspaceDir?: string | null;
     }
   | {
       mode: 'attach';
       browser: Browser;
       endpoint: string;
       kernelOrigin?: string | null;
+      workspaceDir?: string | null;
     };
 
 export interface EnsureElectronOptions {
@@ -59,8 +62,8 @@ export interface BrowserManagerDependencies {
   buildElectronLaunchArgs?: typeof buildElectronLaunchArgs;
   readDevToolsActivePort?: typeof readDevToolsActivePort;
   verifyDevToolsActivePort?: typeof verifyDevToolsActivePort;
-  /** 查询内核当前工作空间目录（默认 POST /api/system/getWorkspaceInfo，失败返回 null）。 */
-  fetchWorkspaceInfo?: (kernelOrigin: string, timeoutMs: number) => Promise<string | null>;
+  /** 从桌面主窗口同源查询工作空间，调用方统一处理查询失败。 */
+  fetchWorkspaceInfo?: (kernelOrigin: string, timeoutMs: number, page: Page) => Promise<string | null>;
 }
 
 function delay(ms: number, signal?: AbortSignal): Promise<void> {
@@ -84,26 +87,6 @@ function delay(ms: number, signal?: AbortSignal): Promise<void> {
 
 function closedError(): EnvironmentError {
   return new EnvironmentError('浏览器管理器已关闭', 'BROWSER_MANAGER_CLOSED');
-}
-
-async function defaultFetchWorkspaceInfo(kernelOrigin: string, timeoutMs: number): Promise<string | null> {
-  try {
-    const response = await fetch(`${kernelOrigin.replace(/\/+$/, '')}/api/system/getWorkspaceInfo`, {
-      method: 'POST',
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!response.ok) return null;
-    const body = (await response.json()) as { code?: unknown; data?: { workspaceDir?: unknown } | null } | null;
-    if (!body || body.code !== 0 || typeof body.data?.workspaceDir !== 'string' || !body.data.workspaceDir) return null;
-    return body.data.workspaceDir;
-  } catch {
-    return null;
-  }
-}
-
-function normalizeWorkspacePath(value: string): string {
-  const resolved = resolvePath(value);
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
 function originOfPage(page: Page): string | null {
@@ -187,7 +170,7 @@ export class BrowserManager {
       buildElectronLaunchArgs: dependencies.buildElectronLaunchArgs ?? buildElectronLaunchArgs,
       readDevToolsActivePort: dependencies.readDevToolsActivePort ?? readDevToolsActivePort,
       verifyDevToolsActivePort: dependencies.verifyDevToolsActivePort ?? verifyDevToolsActivePort,
-      fetchWorkspaceInfo: dependencies.fetchWorkspaceInfo ?? defaultFetchWorkspaceInfo,
+      fetchWorkspaceInfo: dependencies.fetchWorkspaceInfo ?? getDesktopWorkspaceDir,
     };
   }
 
@@ -206,42 +189,43 @@ export class BrowserManager {
   async ensureBrowser(): Promise<Browser> {
     this.assertOpen();
     if (this.browser && this.browser.isConnected()) return this.browser;
-    if (this.browserPromise) return this.browserPromise;
+    const pending = this.browserPromise ??= this.launchBrowser();
+    try {
+      return await pending;
+    } finally {
+      if (this.browserPromise === pending) this.browserPromise = null;
+    }
+  }
+
+  private async launchBrowser(): Promise<Browser> {
     const headless = this.config.headless;
     const channel = this.config.browserChannel;
     this.log(`Launching Chrome (channel=${channel}, headless=${headless})`);
-    let pending!: Promise<Browser>;
-    pending = (async () => {
-      try {
-        const browser = await this.dependencies.launchBrowser({ channel, headless });
-        if (this.closed) {
-          await browser.close().catch(() => undefined);
-          throw closedError();
-        }
-        this.browser = browser;
-        this.log(`Chrome launched (channel=${channel})`);
-        browser.once('disconnected', () => {
-          if (this.browser !== browser) return;
-          this.browser = null;
-          this.browserPromise = null;
-          this.contexts.clear();
-          this.options.onBrowserDisconnected?.();
-        });
-        return browser;
-      } catch (cause: unknown) {
-        if (isClosedError(cause)) throw cause;
-        if (this.closed) throw closedError();
-        this.log(`Chrome launch failed: ${describeError(cause)}`);
-        throw new EnvironmentError(
-          `无法启动 Chrome（channel=${channel}）：${describeError(cause)}；确认已安装 Chrome，或设置 --browser-channel / SIYUAN_DEVTOOLS_BROWSER_CHANNEL`,
-          'BROWSER_LAUNCH_FAILED'
-        );
-      } finally {
-        if (this.browserPromise === pending) this.browserPromise = null;
+    try {
+      const browser = await this.dependencies.launchBrowser({ channel, headless });
+      if (this.closed) {
+        await browser.close().catch(() => undefined);
+        throw closedError();
       }
-    })();
-    this.browserPromise = pending;
-    return pending;
+      this.browser = browser;
+      this.log(`Chrome launched (channel=${channel})`);
+      browser.once('disconnected', () => {
+        if (this.browser !== browser) return;
+        this.browser = null;
+        this.browserPromise = null;
+        this.contexts.clear();
+        this.options.onBrowserDisconnected?.();
+      });
+      return browser;
+    } catch (cause: unknown) {
+      if (isClosedError(cause)) throw cause;
+      if (this.closed) throw closedError();
+      this.log(`Chrome launch failed: ${describeError(cause)}`);
+      throw new EnvironmentError(
+        `无法启动 Chrome（channel=${channel}）：${describeError(cause)}；确认已安装 Chrome，或设置 --browser-channel / SIYUAN_DEVTOOLS_BROWSER_CHANNEL`,
+        'BROWSER_LAUNCH_FAILED'
+      );
+    }
   }
 
   async getContext(name: string | null): Promise<{ context: BrowserContext; key: string }> {
@@ -264,6 +248,9 @@ export class BrowserManager {
       throw closedError();
     }
     this.contexts.set(key, context);
+    context.once('close', () => {
+      if (this.contexts.get(key) === context) this.contexts.delete(key);
+    });
     return { context, key };
   }
 
@@ -480,35 +467,8 @@ export class BrowserManager {
     );
   }
 
-  private firstAppOrigin(conn: ElectronConnection): string | null {
-    try {
-      const page = this.electronPagesList(conn).find(
-        (item) => !item.isClosed() && isSiyuanAppUrl(item.url())
-      );
-      return page ? originOfPage(page) : null;
-    } catch {
-      return null;
-    }
-  }
-
-  /** 查询内核当前工作空间目录；接口不可用或超时返回 null。 */
-  async getKernelWorkspaceDir(kernelOrigin: string): Promise<string | null> {
-    return await this.dependencies.fetchWorkspaceInfo(kernelOrigin, 2_000);
-  }
-
-  private async assertElectronWorkspace(conn: ElectronConnection, workspace: string | undefined): Promise<void> {
-    const wanted = workspace?.trim();
-    if (!wanted) return;
-    const origin = conn.kernelOrigin ?? this.firstAppOrigin(conn);
-    if (!origin) return;
-    conn.kernelOrigin = origin;
-    const observed = await this.getKernelWorkspaceDir(origin);
-    if (observed && normalizeWorkspacePath(observed) !== normalizeWorkspacePath(wanted)) {
-      throw new UserError(
-        `工作空间不匹配：期望 ${resolvePath(wanted)}，当前桌面客户端打开的是 ${observed}。请先关闭当前客户端后用 launch_client 指定 workspace，或改用不带 workspace 的 launch_client。`,
-        'WORKSPACE_MISMATCH'
-      );
-    }
+  private firstAppPage(conn: ElectronConnection): Page | undefined {
+    return this.electronPagesList(conn).find((page) => !page.isClosed() && isSiyuanAppUrl(page.url()));
   }
 
   async ensureElectron(
@@ -518,110 +478,110 @@ export class BrowserManager {
   ): Promise<ElectronConnection> {
     this.assertOpen();
     const allowLaunch = options.allowLaunch !== false;
-    let connectionPromise: Promise<ElectronConnection>;
-    if (this.electron) {
-      if (this.isElectronConnectionAlive(this.electron)) {
-        connectionPromise = Promise.resolve(this.electron);
-      } else {
-        this.clearElectron(this.electron);
-        connectionPromise = this.connectOrLaunchElectron(workspace, timeout, allowLaunch);
+    const wanted = workspace?.trim() || this.config.workspace;
+    if (this.electron && !this.isElectronConnectionAlive(this.electron)) this.clearElectron(this.electron);
+    let conn = this.electron;
+    if (!conn) {
+      const pending = this.electronPromise ??= this.connectOrLaunchElectron(wanted ?? undefined, timeout, allowLaunch);
+      try {
+        conn = await pending;
+      } finally {
+        if (this.electronPromise === pending) this.electronPromise = null;
       }
-    } else if (this.electronPromise) {
-      connectionPromise = this.electronPromise;
-    } else {
-      connectionPromise = this.connectOrLaunchElectron(workspace, timeout, allowLaunch);
     }
-    const conn = await connectionPromise;
-    await this.assertElectronWorkspace(conn, workspace);
+    if (wanted || allowLaunch) {
+      const page = this.firstAppPage(conn);
+      const origin = page ? originOfPage(page) : null;
+      conn.kernelOrigin = origin;
+      let observed: string | null = null;
+      if (page && origin) {
+        try {
+          observed = await this.dependencies.fetchWorkspaceInfo(origin, Math.min(timeout, 2_000), page);
+        } catch (cause) {
+          this.log('读取桌面工作空间失败 ' + describeError(cause));
+        }
+      }
+      conn.workspaceDir = observed;
+      if (wanted && !observed) {
+        throw new EnvironmentError('无法核实桌面客户端的工作空间，请检查内核连接和认证', 'WORKSPACE_UNVERIFIED');
+      }
+      if (wanted && observed && !sameWorkspace(observed, wanted)) {
+        throw new UserError(
+          `工作空间不匹配：期望 ${resolvePath(wanted)}，当前桌面客户端打开的是 ${observed}。`,
+          'WORKSPACE_MISMATCH'
+        );
+      }
+    }
     return conn;
   }
 
-  private connectOrLaunchElectron(
+  private async connectOrLaunchElectron(
     workspace: string | undefined,
     timeout: number,
     allowLaunch: boolean
   ): Promise<ElectronConnection> {
-    let pending!: Promise<ElectronConnection>;
-    pending = (async () => {
-      try {
-        const endpoint = this.config.electronEndpoint;
-        const tryAttach = async (
-          candidate: { url: string; explicit: boolean }
-        ): Promise<ElectronConnection | null> => {
-          const attached = await this.attachElectron(candidate, timeout);
-          if (!attached) return null;
-          if (this.closed) {
-            await this.closeElectronConnection(attached);
-            throw closedError();
-          }
-          if (!this.isElectronConnectionAlive(attached)) {
-            await this.closeElectronConnection(attached);
-            throw new EnvironmentError(
-              '桌面客户端调试连接在窗口就绪后已断开',
-              'ELECTRON_ATTACH_FAILED'
-            );
-          }
-          return attached;
-        };
-
-        let attached: ElectronConnection | null = null;
-        if (endpoint.url) {
-          attached = await tryAttach({ url: endpoint.url, explicit: endpoint.explicit });
-        } else {
-          // 默认流程：必须从 DevToolsActivePort 读取实际调试端口（适配 --remote-debugging-port=0）。
-          const portInfo = this.dependencies.readDevToolsActivePort();
-          if (portInfo) {
-            if (await this.dependencies.verifyDevToolsActivePort(portInfo)) {
-              this.log(`Attaching Electron via DevToolsActivePort: ${portInfo.url}`);
-              attached = await tryAttach({ url: portInfo.url, explicit: false });
-            } else {
-              this.log(`Ignoring stale DevToolsActivePort: ${portInfo.url}`);
-            }
-          }
-        }
-        if (attached) {
-          this.electron = attached;
-          return attached;
-        }
-        if (!allowLaunch) {
-          if (this.dependencies.findRunningSiyuanProcess()) {
-            throw new EnvironmentError(
-              '检测到 SiYuan 桌面客户端正在运行，但未从 DevToolsActivePort 读取到可连接的调试端口。请先关闭客户端后调用 launch_client（会以 --remote-debugging-port=0 启动），或显式配置 --electron-cdp-url / --electron-port。',
-              'ELECTRON_ATTACH_REQUIRED'
-            );
-          }
-          throw new EnvironmentError(
-            '未检测到可连接的桌面客户端：请先调用 launch_client 启动桌面客户端（new_page 不会自动拉起桌面客户端）',
-            'CLIENT_NOT_RUNNING'
-          );
-        }
-        if (this.dependencies.findRunningSiyuanProcess()) {
-          throw new EnvironmentError(
-            '检测到 SiYuan 桌面客户端正在运行，但未从 DevToolsActivePort 读取到可连接的调试端口。请关闭客户端后调用 launch_client（会以 --remote-debugging-port=0 启动并读取 DevToolsActivePort），或显式配置 --electron-cdp-url / --electron-port，或改用 target:"browser"。',
-            'ELECTRON_ATTACH_REQUIRED'
-          );
-        }
-        const effectiveWorkspace = workspace ?? this.config.workspace ?? undefined;
-        const launched = await this.launchElectron(effectiveWorkspace, timeout);
-        if (this.closed) {
-          await this.closeElectronConnection(launched);
-          throw closedError();
-        }
-        if (!this.isElectronConnectionAlive(launched)) {
-          await this.closeElectronConnection(launched);
-          throw new EnvironmentError(
-            'SiYuan 桌面客户端在窗口就绪后已退出',
-            'ELECTRON_LAUNCH_FAILED'
-          );
-        }
-        this.electron = launched;
-        return launched;
-      } finally {
-        if (this.electronPromise === pending) this.electronPromise = null;
+    const endpoint = this.config.electronEndpoint;
+    const tryAttach = async (
+      candidate: { url: string; explicit: boolean }
+    ): Promise<ElectronConnection | null> => {
+      const attached = await this.attachElectron(candidate, timeout);
+      if (!attached) return null;
+      if (this.closed) {
+        await this.closeElectronConnection(attached);
+        throw closedError();
       }
-    })();
-    this.electronPromise = pending;
-    return pending;
+      if (!this.isElectronConnectionAlive(attached)) {
+        await this.closeElectronConnection(attached);
+        throw new EnvironmentError(
+          '桌面客户端调试连接在窗口就绪后已断开',
+          'ELECTRON_ATTACH_FAILED'
+        );
+      }
+      return attached;
+    };
+
+    let attached: ElectronConnection | null = null;
+    if (endpoint.url) {
+      attached = await tryAttach({ url: endpoint.url, explicit: endpoint.explicit });
+    } else {
+      // 默认流程：必须从 DevToolsActivePort 读取实际调试端口（适配 --remote-debugging-port=0）。
+      const portInfo = this.dependencies.readDevToolsActivePort();
+      if (portInfo) {
+        if (await this.dependencies.verifyDevToolsActivePort(portInfo)) {
+          this.log(`Attaching Electron via DevToolsActivePort: ${portInfo.url}`);
+          attached = await tryAttach({ url: portInfo.url, explicit: false });
+        } else {
+          this.log(`Ignoring stale DevToolsActivePort: ${portInfo.url}`);
+        }
+      }
+    }
+    if (attached) {
+      this.electron = attached;
+      return attached;
+    }
+    if (this.dependencies.findRunningSiyuanProcess()) {
+      throw new EnvironmentError(
+        '检测到 SiYuan 正在运行，但未读取到可连接的调试端口。请关闭客户端后调用 launch_client，或指定 --electron-cdp-url / --electron-port。',
+        'ELECTRON_ATTACH_REQUIRED'
+      );
+    }
+    if (!allowLaunch) {
+      throw new EnvironmentError('未检测到可连接的桌面客户端，请先调用 launch_client', 'CLIENT_NOT_RUNNING');
+    }
+    const launched = await this.launchElectron(workspace, timeout);
+    if (this.closed) {
+      await this.closeElectronConnection(launched);
+      throw closedError();
+    }
+    if (!this.isElectronConnectionAlive(launched)) {
+      await this.closeElectronConnection(launched);
+      throw new EnvironmentError(
+        'SiYuan 桌面客户端在窗口就绪后已退出',
+        'ELECTRON_LAUNCH_FAILED'
+      );
+    }
+    this.electron = launched;
+    return launched;
   }
 
   async isUrlReachable(url: string, timeoutMs = 2_000): Promise<boolean> {

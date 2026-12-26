@@ -282,7 +282,7 @@ describe('take_snapshot 遍历与业务属性', () => {
     expect(snapshot.count).toBe(0);
   });
 
-  it('输出 blockId/dataType/dataSubtype 属性，shadow DOM 子树元素也分配 uid 且 selector 为 null', () => {
+  it('输出 blockId/dataType/dataSubtype 属性，shadow DOM 子树元素也获得 uid 并保留元素句柄', () => {
     const shadowButton = fakeNode({
       tag: 'button',
       text: '影子按钮',
@@ -310,6 +310,6 @@ describe('take_snapshot 遍历与业务属性', () => {
     expect(snapshot.text).toContain('blockId="20261224-abc" dataType="NodeHeading" dataSubtype="h2"');
     expect(snapshot.text).toContain('blockId="shadow-node-1"');
     expect(snapshot.count).toBe(2);
-    expect(snapshot.selectors[1]).toBeNull();
+    expect(snapshot.elements[1]).toBe(shadowButton);
   });
 });

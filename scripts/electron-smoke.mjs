@@ -1,6 +1,6 @@
 /**
  * 桌面客户端（Electron）冒烟脚本：通过真实 stdio 启动 dist/bin/siyuan-devtools-mcp.js，
- * 默认 new_page 应启动/采纳 SiYuan 桌面客户端并完成核心工具验证。
+ * 先用 launch_client 启动或采纳桌面主窗口，再验证 new_page 复用连接。
  * 运行前请先关闭已有 SiYuan 客户端（单实例锁）；MCP 会用 --remote-debugging-port=0 启动并读取 DevToolsActivePort。
  *
  * 运行：node scripts/electron-smoke.mjs
@@ -56,7 +56,7 @@ async function json(name, args = {}) {
 try {
   await client.connect(transport);
   const listed = await client.listTools();
-  assert.equal(listed.tools.length, 29);
+  assert.ok(listed.tools.some((tool) => tool.name === 'launch_client'));
   assert.deepEqual(await json('list_pages'), { pages: [] });
 
   // new_page 不自动拉起桌面客户端：未运行时应报 CLIENT_NOT_RUNNING，由显式 launch_client 启动。

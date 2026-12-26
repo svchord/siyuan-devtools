@@ -54,9 +54,6 @@ export class SnapshotBuilder {
       if (meta.error === 'SELECTOR_NOT_FOUND') {
         throw new UserError(`take_snapshot 的 selector 找不到元素：${args.selector ?? ''}`, 'ELEMENT_NOT_FOUND');
       }
-      const selectors = await resultHandle.evaluate(
-        (result: { selectors: Array<string | null> }) => result.selectors
-      );
       const elementsHandle = await resultHandle.getProperty('elements');
       try {
         const properties = await elementsHandle.getProperties();
@@ -69,7 +66,7 @@ export class SnapshotBuilder {
               throw new Error(`take_snapshot 的第 ${index + 1} 个元素无法解析为 ElementHandle`);
             }
             retained.add(property);
-            entries.push({ handle: element, selector: selectors[index] ?? null });
+            entries.push({ handle: element });
           }
         } finally {
           // 未交给 SnapshotStore 的属性句柄（length、越界及中途失败项）全部释放。
@@ -80,6 +77,7 @@ export class SnapshotBuilder {
       } finally {
         await elementsHandle.dispose().catch(() => undefined);
       }
+      options.signal?.throwIfAborted();
       this.#snapshots.commit(snapshotId, entries);
       committed = true;
       return { text: meta.text, count: meta.count, truncated: meta.truncated };

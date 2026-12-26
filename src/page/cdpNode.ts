@@ -83,135 +83,53 @@ export async function nodeIdsForHandles(
   }
 }
 
-export interface ResolvedBackendElement {
-  handle: ElementHandle;
-  nodeId: number | null;
-  backendNodeId: number;
-  selector: string | null;
-}
-
 /** 按 AX 树给出的 backendNodeId 直接解析元素，避免全量 DOM 路径序列化与索引竞态。 */
 export async function elementsForBackendIds(
   page: Page,
   cdp: CDPSession,
   backendIds: Array<number | null>
-): Promise<Array<ResolvedBackendElement | null>> {
-  const out: Array<ResolvedBackendElement | null> = backendIds.map(() => null);
+): Promise<Array<ElementHandle | null>> {
+  const out: Array<ElementHandle | null> = backendIds.map(() => null);
   const pending = backendIds
     .map((backendNodeId, index) => ({ backendNodeId, index }))
     .filter((item): item is { backendNodeId: number; index: number } => item.backendNodeId !== null);
   if (pending.length === 0) return out;
 
-  await ensureDomRoot(cdp);
+  // AX 提供 backendDOMNodeId，DOM.resolveNode 无需为每批重新获取文档根。
   const key = randomKey('ax');
   const group = key;
   const ownedHandles: ElementHandle[] = [];
-  const objectIds: Array<{ index: number; objectId: string; nodeId: number | null }> = [];
   const globalId = await globalObjectId(cdp, group);
 
   try {
-    for (let start = 0; start < pending.length; start += 64) {
-      const chunk = pending.slice(start, start + 64);
-      const resolvedChunk = await Promise.all(
-        chunk.map(async ({ backendNodeId, index }) => {
-          try {
-            const { object } = await cdp.send('DOM.resolveNode', { backendNodeId, objectGroup: group });
-            if (!object.objectId || object.subtype === 'null') return null;
-            const { nodeId } = await cdp.send('DOM.requestNode', { objectId: object.objectId });
-            return { index, objectId: object.objectId, nodeId: nodeId || null };
-          } catch {
-            return null;
-          }
-        })
-      );
-      const ok = resolvedChunk.filter(
-        (item): item is { index: number; objectId: string; nodeId: number | null } => item !== null
-      );
-      if (ok.length === 0) continue;
-      objectIds.push(...ok);
-      await cdp.send('Runtime.callFunctionOn', {
-        objectId: globalId,
-        functionDeclaration:
-          'function(k, indices, ...els) { const a = globalThis[k] || (globalThis[k] = []); for (let i = 0; i < els.length; i++) a[indices[i]] = els[i]; }',
-        arguments: [
-          { value: key },
-          { value: ok.map((item) => item.index) },
-          ...ok.map((item) => ({ objectId: item.objectId })),
-        ],
-        objectGroup: group,
-        returnByValue: true,
-      });
-    }
-
-    if (objectIds.length === 0) return out;
-
+    const resolved = await Promise.all(pending.map(async ({ backendNodeId, index }) => {
+      try {
+        const { object } = await cdp.send('DOM.resolveNode', { backendNodeId, objectGroup: group });
+        return object.objectId && object.subtype !== 'null' ? { index, objectId: object.objectId } : null;
+      } catch {
+        return null;
+      }
+    }));
+    const ok = resolved.filter((item) => item !== null);
+    if (ok.length === 0) return out;
+    await cdp.send('Runtime.callFunctionOn', {
+      objectId: globalId,
+      functionDeclaration: 'function(k, ...els) { globalThis[k] = els; }',
+      arguments: [{ value: key }, ...ok.map(({ objectId }) => ({ objectId }))],
+      objectGroup: group,
+      returnByValue: true,
+    });
     const arrayHandle = await page.evaluateHandle((name) => (globalThis as Record<string, unknown>)[name], key);
     try {
-      const pairs: Array<{ item: (typeof objectIds)[number]; handle: ElementHandle }> = [];
-      for (const item of objectIds) {
-        const prop = await arrayHandle.getProperty(String(item.index));
-        const handle = prop.asElement();
-        if (handle) {
+      for (const [key, property] of await arrayHandle.getProperties()) {
+        const entry = ok[Number(key)];
+        const handle = property.asElement();
+        if (entry && handle) {
           ownedHandles.push(handle);
-          pairs.push({ item, handle });
+          out[entry.index] = handle;
         } else {
-          await prop.dispose().catch(() => undefined);
+          await property.dispose().catch(() => undefined);
         }
-      }
-      const selectors = (await arrayHandle.evaluate(
-        (arr: unknown, length) => {
-          const items = arr as Array<Element | undefined>;
-          const cssEscape = (value: string): string => {
-            if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') return CSS.escape(value);
-            return value.replace(/[^a-zA-Z0-9_-]/g, (ch) => `\\${ch}`);
-          };
-          const cssPath = (el: Element): string | null => {
-            if (typeof ShadowRoot !== 'undefined' && el.getRootNode() instanceof ShadowRoot) return null;
-            if (el === document.documentElement) return 'html';
-            const id = el.getAttribute('id');
-            if (id) {
-              const sel = `#${cssEscape(id)}`;
-              try {
-                if (document.querySelectorAll(sel).length === 1) return sel;
-              } catch {
-                // fall through
-              }
-            }
-            const parts: string[] = [];
-            let node: Element | null = el;
-            while (node && node !== document.documentElement) {
-              const tag = node.tagName.toLowerCase();
-              if (tag === 'body') {
-                parts.unshift('body');
-                break;
-              }
-              const parent: Element | null = node.parentElement;
-              if (!parent) break;
-              const current: Element = node;
-              const siblings = Array.from(parent.children).filter((child) => child.tagName === current.tagName);
-              parts.unshift(`${tag}:nth-of-type(${siblings.indexOf(current) + 1})`);
-              node = parent;
-            }
-            if (!parts.includes('body') && node !== document.documentElement) parts.unshift('body');
-            return parts.join(' > ') || 'body';
-          };
-          const result: Array<string | null> = new Array(length).fill(null);
-          for (let i = 0; i < length; i++) {
-            const el = items[i];
-            if (el) result[i] = cssPath(el);
-          }
-          return result;
-        },
-        backendIds.length
-      )) as Array<string | null>;
-
-      for (const { item, handle } of pairs) {
-        out[item.index] = {
-          handle,
-          nodeId: item.nodeId,
-          backendNodeId: backendIds[item.index]!,
-          selector: selectors[item.index] ?? null,
-        };
       }
     } finally {
       await arrayHandle.dispose().catch(() => undefined);

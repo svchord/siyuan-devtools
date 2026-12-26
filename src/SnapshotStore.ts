@@ -1,5 +1,5 @@
 /**
- * Node 侧快照引用表：uid → 元素句柄（及可选 CDP nodeId/backendNodeId）。
+ * Node 侧快照引用表：uid → 元素句柄。
  *
  * 不变量：
  * - uid 形如 `${snapshotId}_${序号}`，不同快照的 uid 空间不重叠，旧 uid 不会命中新快照里的元素；
@@ -10,11 +10,6 @@ import type { ElementHandle } from 'playwright-core';
 
 export interface SnapshotEntry {
   handle: ElementHandle;
-  /** 轻 DOM 中的唯一 CSS 路径；shadow DOM 内元素为 null（使用 nodeId/backendNodeId 路径定位）。 */
-  selector: string | null;
-  /** 可直接用于 CSS/DOM CDP 查询的节点 ID，避免再经 CSS 选择器查找（支持 shadow DOM）。 */
-  nodeId?: number;
-  backendNodeId?: number;
 }
 
 export class SnapshotStore {
