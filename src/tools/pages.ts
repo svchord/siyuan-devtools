@@ -17,12 +17,12 @@ export const newPageSchema = {
   target: z
     .enum(['electron', 'browser'])
     .optional()
-    .describe('electron=桌面客户端（默认）；browser=Chrome 浏览器。可用 SIYUAN_DEVTOOLS_TARGET 改默认'),
+    .describe('electron=桌面客户端（普通会话默认），browser=Chrome（沙盒默认）'),
   url: z
     .string()
     .min(1)
     .optional()
-    .describe('仅 browser：显式 URL；缺省用本会话内核或 SIYUAN_PORT（不可达不自动拉起桌面端）'),
+    .describe('仅 browser。多内核时传完整 URL，如 sandbox_start 的 frontendUrl'),
   frontend: z
     .enum(['app', 'desktop', 'mobile'])
     .optional()

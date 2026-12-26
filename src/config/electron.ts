@@ -319,7 +319,7 @@ export function resolveSiyuanKernelPaths(options: {
     }
   }
   throw new EnvironmentError(
-    `无法从桌面客户端安装目录定位 SiYuan 内核（已检查 ${executablePath} 旁的 resources/kernel）：请通过 kernelPath 参数显式指定 SiYuan-Kernel 可执行文件路径`,
+    `无法从桌面客户端安装目录定位 SiYuan 内核（已检查 ${executablePath} 旁的 resources/kernel）：请通过 --kernel-path 参数显式指定 SiYuan-Kernel 可执行文件路径`,
     'KERNEL_NOT_FOUND'
   );
 }

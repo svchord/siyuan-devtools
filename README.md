@@ -34,7 +34,7 @@ node dist/bin/siyuan-devtools-mcp.js
 要求 Node >= 22.18，以及：
 
 - **显式客户端工具 `launch_client`**：负责启动或连接思源桌面客户端（Electron）。幂等：先按 `DevToolsActivePort`（或显式 `--electron-cdp-url` / `--electron-port`）attach 已有客户端，未运行且无占用单实例锁的进程时才 launch（固定 `--remote-debugging-port=0` 并从 `DevToolsActivePort` 读取实际调试端口）；默认工作空间读取 `~/.config/siyuan/workspace.json` 最后存在的思源工作空间。返回主窗口 `page`（含 `pageId`）、`mode`（`launch`/`attach`）、`workspaceDir` 和真实内核地址 `kernelUrl`/`kernelPort`。
-- `new_page` **不再自动拉起桌面客户端或内核**：默认 `target:"electron"` 只连接已在运行且可调试的桌面客户端（未运行时返回 `CLIENT_NOT_RUNNING`，提示先调 `launch_client`）；`target:"browser"` 只打开已在运行的思源前端（显式 `url` 优先，其次是本会话 `launch_client`/`sandbox_start` 缓存的内核地址，否则 `http://127.0.0.1:${SIYUAN_PORT:-6806}`），不可达时报 `SIYUAN_SERVER_UNAVAILABLE`。
+- `new_page` 不启动客户端或内核。默认 `target:"electron"` 连接已运行的桌面端，未运行报 `CLIENT_NOT_RUNNING`，可随后用 `launch_client` 启动。普通会话中 Chrome 按显式 `url`、服务 `--url`、已连接的桌面内核、配置端口（默认 6806）的顺序选择地址，直接导航一次。沙盒会话遵循下文的独立路由规则。
 - `target:"browser"` 本机需已安装 Chrome（默认 `channel: "chrome"`）；并行沙盒开发用 `sandbox_start` 直接拉起独立无头内核（不经桌面客户端），配合 Chrome 页面完全绕开 Electron 单实例锁。
 
 如果本机已有思源桌面客户端在运行，但 `DevToolsActivePort` 缺失或指向失效端点，`launch_client` / `new_page` 会报 `ELECTRON_ATTACH_REQUIRED`：关闭它后调用 `launch_client` 启动（会以 `--remote-debugging-port=0` 启动并读取 `DevToolsActivePort`），或显式配置 `--electron-cdp-url` / `--electron-port`。若 `launch_client` 启动客户端后读不到有效的 `DevToolsActivePort`，会关闭刚启动的客户端并报 `ELECTRON_DEBUG_PORT_UNAVAILABLE`。
@@ -73,34 +73,35 @@ API Token 只用于外部 HTTP API，siyuan-devtools 通过 CDP 操作页面，�
 
 ## 沙盒与多 Agent 并发
 
-同一思源内核会把外观、插件启停、`window.siyuan.storage` 和 `reloadui` 广播同步给**所有已连接页面**，`isolatedContext` 只隔离浏览器 cookie/localStorage 隔不开这些。因此多 agent 带 `vite-plugin-siyuan` 热重载并发开发时，隔离单位应当是**独立内核端口 + 影子工作空间**，而不是共享内核或 Electron 多开（思源 Electron 硬编码 `userData` 与单实例锁，同一工作空间也有 `.lock`）。
+每个并行任务使用独立的工作空间、内核端口和构建目录。`isolatedContext` 可以隔离 Chrome 的 Cookie 和存储，同一个思源内核发出的 `reloadUI` 仍会刷新连到它的所有页面。
 
-### `sandbox_start` 派生规则
+### 从启动到回收
 
-`new_page` 之外先调用 `sandbox_start`（`concurrency: 'exclusive'`）：
+1. 在自己的 worktree 里调用 `sandbox_start({worktree})`。默认从上次使用的工作空间派生，也可用 `sourceWorkspace` 指定一个专用测试工作空间。按 `public/theme.json` 或 `public/plugin.json` 推断类型和包名。两种清单同时存在时指定 `kind`，没有清单时同时给出 `kind` 和 `packageName`。显式参数与清单冲突会在启动前报错。
+2. 在该 worktree 的独立 shell 中用返回的 `env` 运行 `pnpm vite build --watch`，或在 Bash 中执行 `watchCommand`。确认 `SIYUAN_PORT`、`SIYUAN_THEME_DIR`、`SIYUAN_PLUGIN_DIR` 属于本次沙盒。使用自定义 `publicDir` 时核对真实清单名与 `installDir`。等待首轮输出“会话就绪”。只测试已有前端时可跳过构建。
+3. 用 `new_page({target:"browser", url:frontendUrl})` 打开页面。测移动端时将 URL 中的 `desktop` 换成 `mobile` 并传 `frontend:"mobile"`。后续调用显式传 `pageId`，每次刷新后重新获取 `uid`。
+4. **先停自己的 watch，再调用 `sandbox_stop({sandboxId})`**。端口可能被复用，遗漏的 watch 可能向后来启动的内核发送刷新请求。服务不管理 watch 进程。
 
-- 参数：`worktree`（可选，推断类型与包名）、`sourceWorkspace`（默认思源上次工作空间）、`kind`（`theme`/`plugin`，缺省按 `public/theme.json` / `plugin.json` 推断）、`packageName`（缺省读清单 `name`）、`notebookIds`（默认自动挑源工作空间最小的 1 个非加密笔记本）、`linkAssets`（默认 `true`）、`linkDirs`、`kernelPath`、`timeout`（默认 60000）。
-- 影子工作空间位于 `os.tmpdir()/siyuan-devtools-sandboxes/<id>/ws`（独立 `home` 目录作 `--home-dir`），**不碰源工作空间**：
-  - **复制**：`conf/conf.json`（强制 `sync.enabled=false`、删除 `uiLayout` 字段、`accessAuthCode=""`）+ `conf/appearance` 子目录（字体/图标/表情/语言包等外观资源）+ 整个 `data/storage/petal/`（含 `petals.json` 启停表与所有插件 `saveData` 配置）+ 选定笔记本原目录（保留 notebook ID）。
-    - **`conf/appearance` 必须复制不能链接**（实机验证结论）：思源内核 `IsSensitivePath` 会对指向工作空间外的符号链接解析真实路径并套用 `conf/` 黑名单；若把沙盒的 `conf/appearance/langs` 链接到源工作区 `conf/`，`/appearance/langs/*.json` 会返回 **403** 导致前端卡 `stage=language`。复制为沙盒内实文件后即可正常加载。
-  - **JUNCTION / 符号链接（只读使用）**：`data/assets`、`data/emojis`，以及 `data/themes` / `data/plugins` 下**除目标 `packageName` 外**的所有背景主题与插件目录。目标包在 `data/themes/<name>`（或 `data/plugins/<name>`）下**留空不链接**，让 watch 写入沙盒私有实目录；
-  - **绝不复制**：`.lock`、`temp/`、`history/` 和 `data/storage/local.json`。
-- 直接拉起 `SiYuan-Kernel serve --workspace <ws> --home-dir <home> --port <空闲端口> --wd <resources> --fixed-port=false --accessAuthCode ""`（`--fixed-port=false` 防止多内核抢 6806 代理端口；`--home-dir` 隔离全局 `workspace.json`/`port.json`），日志写入沙盒 `kernel.log`。就绪判定要求 `POST /api/system/getWorkspaceInfo` 返回的 `workspaceDir` 与沙盒路径一致（防端口撞车误连），不符或超时清理进程与临时目录并报 `SANDBOX_START_FAILED`。
-- 返回 `{sandboxId, port, workspaceDir, homeDir, kernelUrl, frontendUrl, kind, packageName, installDir, env, watchCommand, logs}`，其中 `env` 是拼好的 `SIYUAN_PORT` / `SIYUAN_THEME_DIR` / `SIYUAN_PLUGIN_DIR`（`vite-plugin-siyuan` 原生识别，无需改它代码），`watchCommand` 是可直接在 Git Bash 执行的带环境变量前缀的 `pnpm vite build --watch` 命令。
+### 哪些数据进入沙盒
 
-### `sandbox_stop` 与自动回收
+| 数据 | 默认行为 |
+|---|---|
+| `conf/conf.json` | 保留外观和编辑器等设置，禁用同步、清空访问授权码，移除 `user`、`repo`、`api`、`uiLayout`。插件设置和其他配置可能含敏感数据 |
+| `conf/appearance` | 复制字体、图标、语言包等子目录。指向外部 `conf` 的链接可能导致思源拒绝加载语言包 |
+| 主题、插件、表情、`data/storage/petal` | 复制实目录和文件，跳过内部链接与特殊文件。开发包目录预先创建为空的私有实目录 |
+| 笔记本 | 默认复制最小的一个配置可读、未加密的笔记本。`notebookIds:[]` 不复制笔记，显式 ID 也必须是有效、未加密的笔记本实目录 |
+| 附件和额外资源 | `data/assets` 默认是空目录。**`linkAssets:true` 与 `linkDirs` 创建可写共享链接，修改会写回源工作空间**。`linkDirs` 仅接受额外的 `data` 实目录名，禁止笔记本、`assets`、`storage`、`plugins`、`themes`、`emojis`。共享目标必须是存在的实目录，建链失败会报错 |
+| 最小模式 | `minimal:true` 只派生语言、外观配置和外观资源，跳过背景包、插件设置和笔记，不能指定非空 `notebookIds` 或共享目录 |
 
-`sandbox_stop({sandboxId})` 依次执行：**关闭该沙盒内核 origin 下的 `browser` 页面（内部释放，不受 `LAST_PAGE` 限制）→ 调内核 `POST /api/system/exit` 并等进程退出（超时 `taskkill /T /F` / 进程组强杀）→ 删除临时沙盒目录**（带重试；删不掉返回 `cleanupPending:true` 和路径）。幂等可重复调用。`sandbox_stop` **不杀任何 watch 进程**；MCP 会话关闭（stdio 断开或 `sdc stop`）时自动对所有未停沙盒执行同样的回收。若内核已停而残留 watch 还在跑，它后续刷新只会请求已关闭的沙盒端口，不会串到其他内核。
+单次复制文件总量上限为 512 MiB。需要更少数据时选 `minimal:true` 或指定更小的测试工作空间。沙盒用于可信开发，内核和插件仍有宿主进程权限。只向可信调用方提供工具。
 
-### 多 Agent 标准工作流
+### 连接、路由与停止
 
-1. **并行阶段（各子代理）**：每个子代理使用自己的 stdio MCP 进程（各自独立 Chrome、`pageId`/`uid`/任务队列），宿主 MCP **工具白名单只放页面/调试工具和沙盒工具、不含 `launch_client`**：
-   - 在自己的 `worktree` 改代码 → 调 `sandbox_start({ worktree })`；
-   - 子代理**用宿主自己的 shell 后台任务**（不用 MCP 托管 watch，保证单一控制面与实时日志）在 `worktree` 中执行返回的 `watchCommand`；
-   - 读后台任务输出等到 **`会话就绪`**（注意 `vite-plugin-siyuan` **首轮就绪打的是 `会话就绪` 与预览地址，首轮不打 `build #1 ready`**，后续热重载才打 `build #N ready`/`failed`）；
-   - 调 `new_page({ target: "browser", url: frontendUrl })`（不要同时传 `workspace`）拿到 `pageId`，后续**每次调用都显式传自己的 `pageId`**，只用本会话返回的 `uid`。此后 watch 每次触发 `reloadUI` 只刷新本沙盒页面。
-   - 收尾：子代理先停掉自己的 watch 后台任务，再调 `sandbox_stop`（或直接结束 MCP 会话自动回收）。
-2. **合并与桌面串行验收（主代理）**：各分支合并并统一构建到验收环境后，主代理在唯一会话中显式调 `launch_client`（attach 已有客户端或拉起新桌面端）→ 用返回的主窗口 `pageId` 串行做 Electron 壳验收；不要在同一个运行中的 Electron 里给多个 agent 并发开窗口验收。`close_page` 对 electron 只解除跟踪、不退出客户端。
+- 通过 `--kernel-path` 或 `SIYUAN_DEVTOOLS_KERNEL_PATH` 在服务启动时指定内核程序。默认从思源安装目录定位。旧的 `sandbox_start.kernelPath` 已移除。内核使用独立的 `--workspace`、`--home-dir` 和随机端口。`timeout` 是就绪等待时间，默认 60000 ms。仅在 `getWorkspaceInfo` 返回预期工作空间后发布结果，`logs.kernel` 指向内核日志。
+- 显式 `url` 优先。启动沙盒后默认使用 Chrome，只有一个运行中的沙盒且未连接桌面端时可省略 URL。多个候选报 `AMBIGUOUS_KERNEL`。全部沙盒停止或意外退出后，隐式地址报 `SANDBOX_NOT_RUNNING`，不会自动落到 6806。可重新启动沙盒或显式连接桌面端。
+- 建议每个 worker 使用单独的 stdio 进程并在启动时加 `--sandbox-only`。此时禁止 `launch_client`、Electron 目标和可写共享目录。`new_page` 只接受本会话活动沙盒，`navigate_page` 会核对原沙盒的 ID 和地址，拒绝刷新已失效的页面。跨沙盒弹出页会被关闭。这些检查用于防误操作，无法拦截网络请求或隔离脚本和系统权限。
+- `sandbox_stop` 按登记的沙盒 ID 关页，包括已跳转到别处的页面。仅在子进程仍存活且复核工作空间成功时发送 JSON 退出请求。超时后尝试终止本次创建的进程树，确认退出才删目录。`cleanupPending:true` 时保留记录、`path` 和 `warning`，用相同 ID 重试。`stopped:false` 且仍待清理时切勿手动删目录。已清理的 ID 再停返回 `alreadyStopped:true`。
+- 断开 stdio 或 `sdc stop` 也会尝试回收。启动时指定 `--log-file` 可保留失败诊断。合并后由主进程通过 `launch_client` 串行验收桌面端。详见[沙盒设计](docs/multi-agent-sandbox-design.md)。
 
 ## CLI 参数
 
@@ -114,6 +115,8 @@ API Token 只用于外部 HTTP API，siyuan-devtools 通过 CDP 操作页面，�
 | `--url <url>` | browser 页面默认前端 URL；不可达时不自动拉起桌面端 |
 | `--viewport <宽x高>` | browser 新页面默认视口，如 `390x844` |
 | `--workspace <dir>` | `launch_client` 自动拉起桌面端时默认使用的工作空间 |
+| `--sandbox-only` | 限制桌面连接、共享写入和页面工具的目标地址 |
+| `--kernel-path <file>` | 沙盒内核可执行文件路径 |
 | `--electron-path <file>` | SiYuan 桌面客户端可执行文件路径 |
 | `--electron-port <port>` / `--electron-cdp-url <url>` | 连接已有桌面端的调试端口 / CDP 地址（CLI URL 优先于端口） |
 | `--browser-channel <name>` | Playwright Chromium channel（默认 `chrome`） |
@@ -144,6 +147,8 @@ API Token 只用于外部 HTTP API，siyuan-devtools 通过 CDP 操作页面，�
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `SIYUAN_DEVTOOLS_TARGET` | `electron` | 默认目标；`--target` 优先 |
+| `SIYUAN_DEVTOOLS_KERNEL_PATH` | 自动查找 | 沙盒内核路径（`--kernel-path` 优先） |
+| `SIYUAN_DEVTOOLS_SANDBOX_ONLY` | 未设置 | 设为 `1` 启用 `--sandbox-only` |
 | `SIYUAN_DEVTOOLS_ELECTRON_PATH` | 自动查找 | 思源桌面端可执行文件路径（`--electron-path` 优先） |
 | `SIYUAN_DEVTOOLS_ELECTRON_CDP_URL` | 未设置 | 显式指定桌面端 CDP 地址；显式配置失败会直接报错 |
 | `SIYUAN_DEVTOOLS_ELECTRON_PORT` | 未设置（读取 `DevToolsActivePort`） | 显式指定桌面端 CDP 端口；未设置时按默认流程读取 `DevToolsActivePort` |
@@ -212,6 +217,7 @@ pnpm run test:memory                      # 先 build，再跑 daemon 内存基�
 node scripts/electron-smoke.mjs           # 桌面端冒烟（含 new_page 不自动拉起断言与 launch_client launch；需先关闭已有客户端）
 node scripts/electron-attach-smoke.mjs    # 桌面端 attach 冒烟（自带临时客户端）
 node scripts/mcp-smoke.mjs                # 完整回归（真实思源页面 + 真实沙盒内核场景 + 夹具页全部 29 个工具覆盖）
+node scripts/mcp-smoke.mjs --scenario sandbox  # 构建后用临时夹具验证两个真实思源内核和 Chrome
 node scripts/mcp-smoke.mjs --list         # 列出冒烟场景
 node scripts/mcp-smoke.mjs --fixture-only --scenario fixture-core   # 只跑单个场景
 ```
@@ -239,7 +245,8 @@ src/ArtifactStore.ts         大型结果受管临时文件存储（截图自动
 src/types.ts                 工具参数类型从 zod schema 推导；页面信息与结果类型
 src/tools/                   工具定义：按领域拆分为 pages / client / sandbox / snapshot / input / css / script /
                              screenshot / emulation / console / network / dialogs / performance，tools.ts 聚合注册
-src/sandbox/                 沙盒派生与独立内核管理（SandboxManager：配置复制/JUNCTION 链接/归属校验/优雅回收）
+src/sandbox/                 包清单解析、工作空间派生、独立内核启动与回收
+src/kernel.ts                桌面与沙盒共用的工作空间核验、内核 HTTP 协议
 src/config/                  桌面端发现（electron）、目标与前端、设备、视口、URL、浏览器显示配置；
                              mcp-options / ConfigParser / ServerConfig 负责 CLI、配置文件与环境变量解析；
                              tool-cli 从工具 zod schema 经 z.toJSONSchema 动态生成 daemon CLI 参数

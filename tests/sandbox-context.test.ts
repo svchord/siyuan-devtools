@@ -9,6 +9,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BrowserManager, type BrowserManagerDependencies } from '../src/BrowserManager.ts';
 import { ServerConfig } from '../src/config/ServerConfig.ts';
 import { McpContext } from '../src/McpContext.ts';
+import { ToolHandler } from '../src/ToolHandler.ts';
+import { sandboxTools } from '../src/tools/sandbox.ts';
 import { SandboxManager } from '../src/sandbox/SandboxManager.ts';
 import type { DevToolsActivePortInfo } from '../src/config/electron.ts';
 
@@ -154,6 +156,7 @@ function makeFakeBrowserPage(initialUrl: string): FakeBrowserPageHandle {
     title: vi.fn(async () => 'SiYuan'),
     goto: vi.fn(async (target: string) => { current = target; return null; }),
     reload: vi.fn(async () => null),
+    waitForLoadState: vi.fn(async () => undefined),
     waitForFunction: vi.fn(async () => undefined),
     setViewportSize: vi.fn(async () => undefined),
     close,
@@ -178,7 +181,7 @@ function makeFakeBrowserPage(initialUrl: string): FakeBrowserPageHandle {
 
 function makeFakeBrowserManagerForContext(appPages: Page[]) {
   const createdPages: FakeBrowserPageHandle[] = [];
-  const browserContext = {
+  const browserContext = Object.assign(new EventEmitter(), {
     newPage: vi.fn(async () => {
       const handle = makeFakeBrowserPage('about:blank');
       createdPages.push(handle);
@@ -186,18 +189,12 @@ function makeFakeBrowserManagerForContext(appPages: Page[]) {
     }),
     newCDPSession: vi.fn(async () => ({ send: async () => undefined, detach: async () => undefined })),
     close: vi.fn(async () => undefined),
-  } as unknown as BrowserContext;
+  });
   const app = new EventEmitter() as unknown as ElectronApplication;
-  const electronConnection = {
-    mode: 'attach' as const,
-    browser: {} as Browser,
-    endpoint: 'http://127.0.0.1:51501',
-  };
-  void electronConnection;
   const manager = {
     resolveBrowserUrl: vi.fn(async (_frontend: string, explicitUrl: string | null) => {
       if (explicitUrl) return explicitUrl;
-      throw new Error('no default url');
+      return 'http://127.0.0.1:6806/stage/build/desktop/';
     }),
     getContext: vi.fn(async (name: string | null) => ({ context: browserContext, key: name ?? '__default__' })),
     ensureElectron: vi.fn(async () => ({ mode: 'launch', app, executablePath: 'fake', endpoint: 'http://127.0.0.1:51501' })),
@@ -206,7 +203,7 @@ function makeFakeBrowserManagerForContext(appPages: Page[]) {
     releaseContext: vi.fn(async () => undefined),
     close: vi.fn(async () => undefined),
   };
-  return { manager: manager as unknown as BrowserManager, stub: manager, createdPages };
+  return { manager: manager as unknown as BrowserManager, stub: manager, createdPages, app, browserContext };
 }
 
 function createSourceForContext(root: string): string {
@@ -247,6 +244,66 @@ describe('McpContext 沙盒与 launch_client 联动', () => {
     await context.close();
   });
 
+  it('sandbox-only 拒绝桌面连接、共享写入和非本沙盒的显式 URL', async () => {
+    const browser = makeFakeBrowserManagerForContext([]);
+    const sandboxes = new SandboxManager();
+    const context = new McpContext(
+      ServerConfig.create({ env: { SIYUAN_DEVTOOLS_SANDBOX_ONLY: '1' } }), () => {}, browser.manager, sandboxes
+    );
+    await expect(context.launchClient()).rejects.toMatchObject({ code: 'SANDBOX_ONLY' });
+    await expect(context.newPage({ target: 'electron' })).rejects.toMatchObject({ code: 'SANDBOX_ONLY' });
+    await expect(context.newPage({ url: APP_URL })).rejects.toMatchObject({ code: 'SANDBOX_ONLY' });
+    await expect(context.sandboxStart({ linkAssets: true })).rejects.toMatchObject({ code: 'SANDBOX_ONLY' });
+    expect(browser.stub.ensureElectron).not.toHaveBeenCalled();
+    expect(browser.stub.getContext).not.toHaveBeenCalled();
+    const origin = 'http://127.0.0.1:18109';
+    const active = vi.spyOn(sandboxes, 'list').mockReturnValue([{ sandboxId: 's1', kernelUrl: origin } as never]);
+    const page = await context.newPage({});
+    expect(page.url).toBe(origin + '/stage/build/desktop/');
+    await expect(context.getPage(page.pageId).navigate({ type: 'url', url: APP_URL }))
+      .rejects.toMatchObject({ code: 'SANDBOX_ONLY' });
+    const popup = makeFakeBrowserPage(APP_URL);
+    Object.assign(popup.page, { opener: async () => browser.createdPages[0]!.page });
+    browser.browserContext.emit('page', popup.page);
+    await vi.waitFor(() => expect(popup.close).toHaveBeenCalledTimes(1));
+    expect(await context.listPages()).toHaveLength(1);
+    // 内核已退出且同一端口被新沙盒复用，旧页不能再通过 reload 访问新内核。
+    active.mockReturnValue([{ sandboxId: 's2', kernelUrl: origin } as never]);
+    await expect(context.getPage(page.pageId).navigate({ type: 'reload' }))
+      .rejects.toMatchObject({ code: 'SANDBOX_ONLY' });
+    expect(browser.createdPages[0]!.page.reload).not.toHaveBeenCalled();
+    await context.close();
+  });
+
+  it('工具取消传递到管理器，等待回滚后才释放队列，未发布默认路由', async () => {
+    const root = makeTempDir('syd-context-cancel-');
+    const child = Object.assign(new EventEmitter(), { pid: 101, exitCode: null as number | null, signalCode: null });
+    const probe = vi.fn(async () => { throw new Error('not ready'); });
+    const sandboxes = new SandboxManager({ dependencies: {
+      spawn: (() => child) as never, fetchImpl: probe, findFreePort: async () => 18001, tmpRoot: root,
+      resolveKernel: () => ({ kernelPath: 'fake', resourcesDir: root }),
+      killTree: async () => { child.exitCode = 1; child.emit('exit', 1); },
+    } });
+    const browser = makeFakeBrowserManagerForContext([]);
+    const context = new McpContext(ServerConfig.create({ env: {} }), () => {}, browser.manager, sandboxes);
+    const controller = new AbortController();
+    const handler = new ToolHandler(sandboxTools.find((tool) => tool.name === 'sandbox_start')!);
+    const args = { sourceWorkspace: createSourceForContext(root), kind: 'theme', packageName: 'dev' };
+    const rejected = await handler.handle({ ...args, kernelPath: 'forbidden' }, context);
+    expect(rejected.isError).toBe(true);
+    const start = handler.handle(args, context, { signal: controller.signal });
+    await vi.waitFor(() => expect(probe).toHaveBeenCalled());
+    controller.abort();
+    const result = await start;
+    expect(JSON.parse((result.content[0] as { text: string }).text).code).toBe('CANCELLED');
+    const guard = await context.taskQueue.scheduleTask();
+    guard.release();
+    expect(child.exitCode).toBe(1);
+    expect(fs.readdirSync(path.join(root, 'siyuan-devtools-sandboxes'))).toEqual([]);
+    expect((await context.newPage({ target: 'browser' })).url).toBe('http://127.0.0.1:6806/stage/build/desktop/');
+    await context.close();
+  });
+
   it('sandbox_stop 在沙盒页是唯一页面时也能关闭（不报 LAST_PAGE），McpContext.close 自动回收未停沙盒', async () => {
     const root = makeTempDir('syd-ctx-sandbox-');
     const source = createSourceForContext(root);
@@ -256,18 +313,17 @@ describe('McpContext 沙盒与 launch_client 联动', () => {
 
     const wsByPort = new Map<number, string>();
     let nextPort = 18301;
-    const portsQueue: number[] = [];
-    const children: Array<{ exitCode: number | null } & EventEmitter> = [];
+    const children = new Map<number, { exitCode: number | null } & EventEmitter>();
     const fakeSpawn = vi.fn((_cmd: string, args: string[]) => {
       const ws = args[args.indexOf('--workspace') + 1]!;
-      const port = portsQueue.shift()!;
+      const port = Number(args[args.indexOf('--port') + 1]);
       wsByPort.set(port, ws);
       const child = Object.assign(new EventEmitter(), {
-        pid: 52000 + children.length,
+        pid: 52000 + children.size,
         exitCode: null as number | null,
         signalCode: null as string | null,
       });
-      children.push(child);
+      children.set(port, child);
       return child;
     }) as never;
     const fakeFetch = vi.fn(async (input: unknown) => {
@@ -277,12 +333,9 @@ describe('McpContext 沙盒与 launch_client 联动', () => {
         return { ok: true, json: async () => ({ code: 0, data: { workspaceDir: wsByPort.get(port) } }) } as unknown as Response;
       }
       if (url.endsWith('/api/system/exit')) {
-        for (const c of children) {
-          if (c.exitCode === null) {
-            c.exitCode = 0;
-            setTimeout(() => c.emit('exit', 0), 5);
-          }
-        }
+        const child = children.get(Number(new URL(url).port))!;
+        child.exitCode = 0;
+        child.emit('exit', 0);
         return { ok: true, json: async () => ({ code: 0 }) } as unknown as Response;
       }
       throw new Error(`unexpected url ${url}`);
@@ -292,11 +345,7 @@ describe('McpContext 沙盒与 launch_client 联动', () => {
       dependencies: {
         spawn: fakeSpawn,
         fetchImpl: fakeFetch,
-        findFreePort: async () => {
-          const p = nextPort++;
-          portsQueue.push(p);
-          return p;
-        },
+        findFreePort: async () => nextPort++,
         resolveKernel: () => ({ kernelPath: '/fake/kernel', resourcesDir: '/fake/resources' }),
         tmpRoot: root,
       },
@@ -315,10 +364,21 @@ describe('McpContext 沙盒与 launch_client 联动', () => {
     const p1 = await context.newPage({ target: 'browser', url: s1.frontendUrl });
     expect((await context.listPages()).map((p) => p.pageId)).toEqual([p1.pageId]);
 
+    const another = await context.sandboxStart({ worktree: wt, sourceWorkspace: source });
+    await expect(context.newPage({ target: 'browser' })).rejects.toMatchObject({ code: 'AMBIGUOUS_KERNEL' });
+    await context.newPage({ target: 'browser', url: another.frontendUrl });
+    // 两个页面交换地址，仍按创建时的归属关闭。
+    await browserFake.createdPages[0]!.page.goto(another.frontendUrl);
+    await browserFake.createdPages[1]!.page.goto(s1.frontendUrl);
+    await context.sandboxStop(another.sandboxId);
+    expect(browserFake.createdPages[0]!.close).not.toHaveBeenCalled();
+    expect(browserFake.createdPages[1]!.close).toHaveBeenCalledTimes(1);
+    expect((await context.newPage({})).url).toBe(s1.frontendUrl);
     const stopped = await context.sandboxStop(s1.sandboxId);
     expect(stopped).toMatchObject({ stopped: true, cleanupPending: false });
     expect(await context.listPages()).toEqual([]);
     expect(fs.existsSync(s1.workspaceDir)).toBe(false);
+    await expect(context.newPage({})).rejects.toMatchObject({ code: 'SANDBOX_NOT_RUNNING' });
 
     // 再启动一个沙盒但不显式 stop，验证 MCP close 自动回收
     const s2 = await context.sandboxStart({ worktree: wt, sourceWorkspace: source });

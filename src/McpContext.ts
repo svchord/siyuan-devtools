@@ -40,8 +40,11 @@ export class McpContext {
   private closing = false;
   private closed = false;
   private closePromise: Promise<void> | null = null;
+  private readonly shutdown = new AbortController();
   private readonly sandboxManager: SandboxManager;
-  private defaultBrowserKernelUrl: string | null = null;
+  private electronOrigin: string | null = null;
+  private usedSandbox = false;
+  private readonly sandboxOwners = new WeakMap<Page, string>();
   /** 上下文队列：与所有页面队列相关（互斥），生命周期/注册表操作走这里。 */
   readonly taskQueue: TaskQueue;
   private readonly pageTaskQueues = new Map<number, TaskQueue>();
@@ -70,8 +73,12 @@ export class McpContext {
         onBrowserDisconnected: () => this.handleBrowserDisconnected(),
         onElectronDisconnected: () => this.handleElectronDisconnected(),
       });
-    this.sandboxManager = sandboxManager ?? new SandboxManager({ log });
-    this.sandboxManager.setClosePagesForOrigin((origin) => this.closeBrowserPagesForOrigin(origin));
+    this.sandboxManager = sandboxManager ?? new SandboxManager({
+      log,
+      kernelPath: config.kernelPath,
+      electronPath: config.electronExecutablePath,
+    });
+    this.sandboxManager.setClosePages((id) => this.closeSandboxPages(id));
   }
 
   private assertOpen(): void {
@@ -198,6 +205,9 @@ export class McpContext {
       density: input.density ?? null,
       allowInsecure: this.config.allowInsecure,
       pathPolicy: this.pathPolicy,
+      ...(this.config.sandboxOnly ? {
+        checkNavigation: (url: string) => this.checkSandboxUrl(url, input.page),
+      } : {}),
       electronApp: meta.electronApp,
       allocateSnapshotId: this.allocateSnapshotId,
       onClose: () => this.handlePageClosed(input.id),
@@ -216,6 +226,18 @@ export class McpContext {
       if (!/^https?:\/\//i.test(page.url())) return null;
     }
     if (this.closing || this.closed || this.dismissedPages.has(page) || page.isClosed()) return null;
+    if (meta.target === 'browser') {
+      const opener = await page.opener?.().catch(() => null);
+      if (this.closing || this.closed || page.isClosed()) return null;
+      const owner = opener && this.sandboxOwners.get(opener);
+      if (owner) this.sandboxOwners.set(page, owner);
+      else this.rememberSandbox(page, page.url());
+      if (this.config.sandboxOnly && !this.isSandboxUrl(page.url(), page)) {
+        // 受限会话不登记其他内核的弹出页，也不让它脱离管理留在 Chrome 中。
+        await page.close().catch(() => undefined);
+        return null;
+      }
+    }
     const existingLater = this.registry.findByPlaywrightPage(page);
     if (existingLater) return existingLater;
 
@@ -267,6 +289,7 @@ export class McpContext {
   }
 
   private handleElectronDisconnected(): void {
+    this.electronOrigin = null;
     this.handleTargetDisconnected('electron');
   }
 
@@ -416,12 +439,13 @@ export class McpContext {
     }
   }
 
-  private rememberKernelOrigin(pageUrl: string, conn?: ElectronConnection): string | null {
+  private rememberKernelOrigin(pageUrl: string, conn: ElectronConnection): string | null {
     try {
       const origin = new URL(pageUrl).origin;
       if (!origin || origin === 'null') return null;
-      this.defaultBrowserKernelUrl = origin;
-      if (conn) conn.kernelOrigin = origin;
+      this.electronOrigin = origin;
+      if (!this.sandboxManager.list().length) this.usedSandbox = false;
+      conn.kernelOrigin = origin;
       return origin;
     } catch {
       return null;
@@ -458,6 +482,7 @@ export class McpContext {
   }> {
     this.assertOpen();
     const timeout = args.timeout ?? READY_TIMEOUT_MS;
+    if (this.config.sandboxOnly) throw new UserError('沙盒模式禁用桌面连接', 'SANDBOX_ONLY');
     const conn = await this.browserManager.ensureElectron(args.workspace, timeout, { allowLaunch: true });
     this.watchElectronConnection(conn);
     const chosen = await this.adoptElectronWindows(conn, timeout);
@@ -481,21 +506,24 @@ export class McpContext {
     };
   }
 
-  async sandboxStart(args: SandboxStartArgs = {}): Promise<SandboxInfo> {
+  async sandboxStart(args: SandboxStartArgs = {}, signal?: AbortSignal): Promise<SandboxInfo> {
     this.assertOpen();
-    const info = await this.sandboxManager.start(args);
-    this.defaultBrowserKernelUrl = info.kernelUrl;
+    if (this.config.sandboxOnly && (args.linkAssets || args.linkDirs?.length)) {
+      throw new UserError('沙盒模式禁用可写共享目录', 'SANDBOX_ONLY');
+    }
+    const cancellation = signal ? AbortSignal.any([signal, this.shutdown.signal]) : this.shutdown.signal;
+    const info = await this.sandboxManager.start(args, cancellation);
+    if (cancellation.aborted) {
+      await this.sandboxManager.stop(info.sandboxId);
+      cancellation.throwIfAborted();
+    }
+    this.usedSandbox = true;
     return info;
   }
 
   async sandboxStop(sandboxId: string): Promise<SandboxStopResult> {
     this.assertOpen();
-    const existing = this.sandboxManager.list().find((item) => item.sandboxId === sandboxId.trim());
-    const result = await this.sandboxManager.stop(sandboxId);
-    if (existing && this.defaultBrowserKernelUrl === existing.kernelUrl) {
-      this.defaultBrowserKernelUrl = null;
-    }
-    return result;
+    return this.sandboxManager.stop(sandboxId);
   }
 
   async listPages(): Promise<PageInfo[]> {
@@ -509,7 +537,7 @@ export class McpContext {
     const choice = resolveTargetChoice({
       target: args.target,
       frontend: args.frontend,
-      defaultTarget: this.config.target,
+      defaultTarget: this.usedSandbox || this.config.sandboxOnly ? 'browser' : this.config.target,
     });
     const { target, frontend } = choice;
     if (frontend === 'mobile' && args.density === 'compact') {
@@ -524,6 +552,7 @@ export class McpContext {
     const timeout = args.timeout ?? READY_TIMEOUT_MS;
 
     if (target === 'electron') {
+      if (this.config.sandboxOnly) throw new UserError('沙盒模式禁用桌面连接', 'SANDBOX_ONLY');
       // resolveTargetChoice 已保证 target=electron 时 frontend 固定为 app，并拒绝了非 app 前端。
       if (explicitUrl) {
         throw new UserError('target=electron 不支持 url；桌面客户端入口由自身决定，需要自定义 URL 请用 target:"browser"', 'INVALID_ARGUMENT');
@@ -537,19 +566,15 @@ export class McpContext {
       return this.newElectronPage(args, timeout, parsedViewport);
     }
 
-    const pageExplicitUrl = explicitUrl ?? this.config.url;
     if (args.workspace) {
       throw new UserError(
-        'target:"browser" 的 workspace 参数不再触发自动拉起；请先调用 launch_client({workspace}) 或 sandbox_start，再用返回的 frontendUrl 作为 url',
+        'target:"browser" 不接受 workspace。请用 launch_client 返回的 kernelUrl 拼接前端路径，或传入 sandbox_start 的 frontendUrl',
         'INVALID_ARGUMENT'
       );
     }
-    const candidateUrl =
-      pageExplicitUrl ??
-      (this.defaultBrowserKernelUrl
-        ? `${this.defaultBrowserKernelUrl}/stage/build/${frontend}/`
-        : null);
     const viewport = parsedViewport ?? this.config.viewport ?? viewportFor(frontend);
+    const candidateUrl = explicitUrl ?? this.defaultBrowserUrl(frontend);
+    if (this.config.sandboxOnly) this.checkSandboxUrl(candidateUrl ?? '');
     const url = await this.browserManager.resolveBrowserUrl(frontend, candidateUrl);
     const { context, key } = await this.browserManager.getContext(args.isolatedContext ?? null);
     const browserMeta: PageDiscoveryMeta = {
@@ -560,6 +585,7 @@ export class McpContext {
     };
     this.watchContext(context, browserMeta);
     const page = await context.newPage();
+    this.rememberSandbox(page, url);
     const id = this.nextPageId;
     this.nextPageId += 1;
     const entry = this.createPageEntry({
@@ -581,6 +607,7 @@ export class McpContext {
     try {
       await entry.initialize();
       await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+      if (this.config.sandboxOnly) this.checkSandboxUrl(page.url(), page);
       await entry.maybeWaitForReady(timeout);
       await entry.applyInitialAppearance(args.theme ?? null, args.density ?? null);
       if (page.isClosed() || !this.registry.has(id)) {
@@ -617,17 +644,42 @@ export class McpContext {
     await this.releaseContextIfUnused(entry.contextKey);
   }
 
-  private async closeBrowserPagesForOrigin(origin: string): Promise<void> {
-    for (const entry of this.registry.list()) {
-      if (entry.target !== 'browser') continue;
-      let entryOrigin: string;
-      try {
-        entryOrigin = new URL(entry.page.url()).origin;
-      } catch {
-        continue;
-      }
-      if (entryOrigin === origin) await this.destroyBrowserPage(entry);
+  private defaultBrowserUrl(frontend: Frontend): string | null {
+    const active = this.sandboxManager.list();
+    if (active.length > 1 || (active.length === 1 && this.electronOrigin)) {
+      throw new UserError('有多个内核，请显式指定 url', 'AMBIGUOUS_KERNEL');
     }
+    if (active.length) return active[0]!.kernelUrl + '/stage/build/' + frontend + '/';
+    if (this.usedSandbox || this.config.sandboxOnly) {
+      throw new UserError('当前没有运行中的沙盒，请先调用 sandbox_start', 'SANDBOX_NOT_RUNNING');
+    }
+    return this.config.url ?? (this.electronOrigin ? this.electronOrigin + '/stage/build/' + frontend + '/' : null);
+  }
+
+  private sandboxForUrl(url: string): SandboxInfo | undefined {
+    const origin = URL.parse(url)?.origin;
+    return this.sandboxManager.list().find((item) => item.kernelUrl === origin);
+  }
+
+  private isSandboxUrl(url: string, page?: Page): boolean {
+    const sandbox = this.sandboxForUrl(url);
+    return !!sandbox && (!page || this.sandboxOwners.get(page) === sandbox.sandboxId);
+  }
+
+  private checkSandboxUrl(url: string, page?: Page): void {
+    if (!this.isSandboxUrl(url, page)) {
+      throw new UserError('请使用当前沙盒返回的 frontendUrl', 'SANDBOX_ONLY');
+    }
+  }
+
+  private rememberSandbox(page: Page, url: string): void {
+    const sandbox = this.sandboxForUrl(url);
+    if (sandbox) this.sandboxOwners.set(page, sandbox.sandboxId);
+  }
+
+  private async closeSandboxPages(sandboxId: string): Promise<void> {
+    const pages = this.registry.list().filter((entry) => this.sandboxOwners.get(entry.page) === sandboxId);
+    await Promise.all(pages.map((entry) => this.destroyBrowserPage(entry)));
   }
 
   async closePage(pageId: number): Promise<{ closed: number; remaining: number[] }> {
@@ -667,6 +719,7 @@ export class McpContext {
       }
     }
     const reason = new UserError('MCP 上下文已关闭', 'CONTEXT_CLOSED');
+    this.shutdown.abort(reason);
     this.taskQueue.dispose(reason);
     for (const [pageId, queue] of this.pageTaskQueues) {
       queue.dispose(new UserError(`页面 ${pageId} 已关闭`, 'PAGE_CLOSED'));
@@ -674,7 +727,7 @@ export class McpContext {
     this.pageTaskQueues.clear();
     let guard: TaskGuard | null = null;
     try {
-      guard = await this.taskRunner.pause();
+      guard = await this.taskRunner.pause(AbortSignal.timeout(2_000));
     } catch {
       guard = null;
     }
@@ -694,7 +747,7 @@ export class McpContext {
         if (entry.closesUnderlyingPage) await entry.page.close().catch(() => undefined);
       }
       this.initializingPages.clear();
-      this.defaultBrowserKernelUrl = null;
+      this.electronOrigin = null;
     } finally {
       try {
         await this.browserManager.close();

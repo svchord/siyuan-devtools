@@ -28,10 +28,11 @@ export class ServerConfig {
   readonly target: TargetKind;
   readonly headless: boolean;
   readonly port: string;
-  readonly portExplicit: boolean;
   readonly url: string | null;
   readonly viewport: Viewport | null;
   readonly workspace: string | null;
+  readonly sandboxOnly: boolean;
+  readonly kernelPath: string | null;
   readonly electronEndpoint: ElectronEndpoint;
   readonly electronExecutablePath: string | null;
   readonly browserChannel: string;
@@ -45,10 +46,11 @@ export class ServerConfig {
     target: TargetKind;
     headless: boolean;
     port: string;
-    portExplicit: boolean;
     url: string | null;
     viewport: Viewport | null;
     workspace: string | null;
+    sandboxOnly: boolean;
+    kernelPath: string | null;
     electronEndpoint: ElectronEndpoint;
     electronExecutablePath: string | null;
     browserChannel: string;
@@ -61,10 +63,11 @@ export class ServerConfig {
     this.target = values.target;
     this.headless = values.headless;
     this.port = values.port;
-    this.portExplicit = values.portExplicit;
     this.url = values.url;
     this.viewport = values.viewport;
     this.workspace = values.workspace;
+    this.sandboxOnly = values.sandboxOnly;
+    this.kernelPath = values.kernelPath;
     this.electronEndpoint = values.electronEndpoint;
     this.electronExecutablePath = values.electronExecutablePath;
     this.browserChannel = values.browserChannel;
@@ -100,7 +103,6 @@ export class ServerConfig {
     const envPort = env.SIYUAN_PORT?.trim();
     const portInput = rawPort !== undefined ? String(rawPort) : envPort;
     const port = parsePort(portInput);
-    const portExplicit = portInput !== undefined && portInput.trim() !== '';
 
     const rawUrl = trimToNull(pick('url'));
     const url = rawUrl === null ? null : validateUrl(rawUrl, { allowInsecure });
@@ -136,10 +138,11 @@ export class ServerConfig {
       target,
       headless,
       port,
-      portExplicit,
       url,
       viewport,
       workspace,
+      sandboxOnly: pick('sandboxOnly') ?? env.SIYUAN_DEVTOOLS_SANDBOX_ONLY === '1',
+      kernelPath: trimToNull(pick('kernelPath') ?? env.SIYUAN_DEVTOOLS_KERNEL_PATH),
       electronEndpoint,
       electronExecutablePath,
       browserChannel,

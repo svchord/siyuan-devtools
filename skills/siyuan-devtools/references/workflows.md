@@ -114,18 +114,18 @@
 
 ### 子代理（Worker）流程
 
-前置：每个子代理用**自己的 stdio MCP 进程**（各自独立 Chrome、`pageId`/`uid` 表和任务队列）；宿主的 MCP 工具白名单只放行页面/调试工具与 `sandbox_start`/`sandbox_stop`，**不放 `launch_client`**，worker 只用 `target:"browser"`。
+每个子代理单独启动 stdio MCP 服务并加 `--sandbox-only`。该开关禁止连接桌面端、可写共享目录和跨沙盒的显式 URL。仅移除 `launch_client` 仍可能通过 `new_page` 连接桌面端。服务用于可信开发环境，脚本、插件仍有各自的网络或宿主权限。
 
 1. 在宿主分配的 `git worktree` 改代码（各 worktree 源码与依赖独立）。
-2. 调 `sandbox_start`（通常传 `worktree` 即可；非默认工作空间传 `sourceWorkspace`）：
-   - 自动复制外观 `conf.json`（关云同步 `sync.enabled=false`、清空 `uiLayout`、关锁屏码）+ 全部插件启停与插件配置 `data/storage/petal/` + 一个最小测试笔记本；
-   - 背景主题/插件、字体/图标与 `data/assets` 以链接方式带入，**只有本 worker 要开发的 `<packageName>` 目录留给 watch 写**（避免多个沙盒共享同名安装目录互相覆盖产物）；
-   - 独立端口启动无头 `SiYuan-Kernel serve`（`--fixed-port=false` 不抢 6806 代理，`--home-dir` 不污染全局 `workspace.json`），校验返回的工作空间目录无误后才返回。
+2. 调 `sandbox_start({worktree})`，需要时用 `sourceWorkspace` 指定测试工作空间。清单与显式包名要一致。内核路径由服务参数 `--kernel-path` 配置。
+   - 默认复制清理过的配置、字体、图标、语言包、背景主题和插件、表情、插件设置及最小非加密笔记本。`notebookIds:[]` 可跳过笔记，`minimal:true` 只带入语言、外观和外观资源。复制总量上限 512 MiB。
+   - 开发目录和附件目录预先建为空的私有实目录。普通模式下可显式启用 `linkAssets:true` 或 `linkDirs`，要求源目录为存在的实目录。共享目录上的写入会修改源工作空间。测上传时保留默认设置。
+   - 服务校验独立内核归属后返回 `sandboxId`、`frontendUrl`、`installDir`、`env` 和日志路径。自定义 `publicDir` 时，先核对构建实际使用的清单和 `installDir`。
 3. 子代理**用宿主自己的 shell 后台任务**（不要别的 MCP 或同事帮忙起第二个 watch）在该 `worktree` 中运行返回的 `watchCommand`（或带返回的 `env` 跑 `pnpm vite build --watch`）：
    - `vite-plugin-siyuan` 原生读 `SIYUAN_PORT`/`SIYUAN_THEME_DIR`/`SIYUAN_PLUGIN_DIR`，会把产物写进本沙盒安装目录，激活与 `reloadUI` 都只打本沙盒端口；
    - 从后台任务输出等首轮 **`会话就绪`**（注意首轮不打 `build #1 ready`，只有后续热重载才打 `build #N ready` / `failed`）。若报错先读 watch 日志修复。
 4. 调 `new_page({ target: "browser", url: frontendUrl })`（`frontendUrl` 由 `sandbox_start` 返回；测移动端把 URL 中 `desktop` 换成 `mobile` 并传 `frontend:"mobile"`）拿到 `pageId`。之后**所有工具调用显式传这个 `pageId`**，只用自己本会话返回的 `uid`（`uid` 在刷新后失效就重新 `take_snapshot`）。
-5. 收尾顺序：**先用 shell 任务停止工具停掉自己的 watch → 再调 `sandbox_stop`**（或结束本 MCP 会话自动回收）。若先停了内核忘了停 watch，残留的 watch 后续刷新只会打到已关闭的沙盒端口不会串别人，但重开沙盒前必须确认旧 watch 已停。
+5. **先停自己的 watch，再调 `sandbox_stop({sandboxId})`。** 端口可能复用，残留的 watch 可能向其他内核发送刷新。收到 `cleanupPending:true` 时保留 `path` 与 `warning`，用同一 ID 重试。若 `stopped:false` 且待清理，请勿手动删除可能仍在使用中的目录。
 
 ### 主代理串行验收流程
 

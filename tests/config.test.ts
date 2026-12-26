@@ -21,7 +21,12 @@ describe('ServerConfig', () => {
     expect(config.target).toBe('electron');
     expect(config.headless).toBe(false);
     expect(config.port).toBe('6806');
-    expect(config.portExplicit).toBe(false);
+    expect(config.sandboxOnly).toBe(false);
+    expect(config.kernelPath).toBeNull();
+    expect(ServerConfig.create({ env: { SIYUAN_DEVTOOLS_KERNEL_PATH: '/kernel' } }).kernelPath).toBe('/kernel');
+    expect(ServerConfig.create({
+      env: { SIYUAN_DEVTOOLS_KERNEL_PATH: '/kernel' }, cliArgs: { kernelPath: '/cli' },
+    }).kernelPath).toBe('/cli');
     expect(config.url).toBeNull();
     expect(config.viewport).toBeNull();
     expect(config.workspace).toBeNull();
@@ -50,7 +55,6 @@ describe('ServerConfig', () => {
     expect(config.target).toBe('browser');
     expect(config.headless).toBe(true);
     expect(config.port).toBe('8899');
-    expect(config.portExplicit).toBe(true);
     expect(config.workspace).toBe('D:\\ws');
     expect(config.electronExecutablePath).toBe('D:\\SiYuan\\SiYuan.exe');
     expect(config.electronEndpoint).toEqual({ url: 'http://127.0.0.1:9333', explicit: true });
@@ -88,7 +92,6 @@ describe('ServerConfig', () => {
     expect(config.target).toBe('browser');
     expect(config.headless).toBe(false);
     expect(config.port).toBe('7200');
-    expect(config.portExplicit).toBe(true);
     expect(config.url).toBe('https://example.test/stage/build/desktop/');
     expect(config.viewport).toEqual({ width: 390, height: 844 });
     expect(config.workspace).toBe('/tmp/ws');
@@ -171,6 +174,8 @@ describe('ConfigParser', () => {
         `\uFEFF${JSON.stringify({
           target: 'browser',
           port: 7100,
+          kernelPath: 'kernel-from-file',
+          sandboxOnly: true,
           viewport: '1200x800',
           workspace: join(dir, 'ws'),
           logFile: join(dir, 'file.log'),
@@ -186,7 +191,8 @@ describe('ConfigParser', () => {
       expect(config.configPath).toBe(file);
       expect(config.target).toBe('browser');
       expect(config.port).toBe('7200');
-      expect(config.portExplicit).toBe(true);
+      expect(config.sandboxOnly).toBe(true);
+      expect(config.kernelPath).toBe('kernel-from-file');
       expect(config.viewport).toEqual({ width: 1200, height: 800 });
       expect(config.workspace).toBe(join(dir, 'ws'));
       expect(config.logFile).toBe(join(dir, 'file.log'));

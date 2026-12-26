@@ -15,7 +15,7 @@
 | 工具 | 参数 | 说明 |
 |---|---|---|
 | `list_pages` | 无 | 返回 `{pages:[{pageId,url,title,selected,target,electronMode,frontend,viewport,device,theme,density,overrides,isolatedContext}]}`；`theme`/`density` 由 DOM 属性与内存 `appearance.mode` / `appearance.compactMode` 交叉校验（不一致为 `null`），`overrides` 是显式请求的 override 集合；不启动浏览器或桌面端 |
-| `new_page` | `target?` (electron / browser), `url?`, `frontend?` (app / desktop / mobile), `viewport?`, `device?`, `theme?`, `density?`, `isolatedContext?`, `workspace?`, `timeout?` | **不自动拉起桌面端或内核**。默认 `target:"electron"` + `frontend:"app"`：仅 attach 已运行桌面端并采纳主窗口（`/stage/build/app/`；未运行报 `CLIENT_NOT_RUNNING`，启动请用 `launch_client`）。`target:"browser"` 用 Chrome（默认有头）打开思源前端：显式 `url` 优先，其次本会话 `launch_client`/`sandbox_start` 缓存的内核 URL，否则 `http://127.0.0.1:${SIYUAN_PORT:-6806}/stage/build/<frontend>/`；不可达报 `SIYUAN_SERVER_UNAVAILABLE`（不自动拉起）。electron 拒绝 `url`/`device`/`isolatedContext`；browser 拒绝 `workspace`；`frontend:"desktop"`/`"mobile"` 未指定 target 时自动走 browser；mobile + `density:"compact"` 报 `INVALID_ARGUMENT`；popup 新页面自动注册（不抢占选中页） |
+| `new_page` | `target?` (electron / browser), `url?`, `frontend?` (app / desktop / mobile), `viewport?`, `device?`, `theme?`, `density?`, `isolatedContext?`, `workspace?`, `timeout?` | **不自动拉起桌面端或内核**。默认 `target:"electron"` + `frontend:"app"`：仅 attach 已运行桌面端并采纳主窗口（`/stage/build/app/`；未运行报 `CLIENT_NOT_RUNNING`，启动请用 `launch_client`）。`target:"browser"` 用 Chrome（默认有头）打开思源前端：显式 `url` 优先，普通会话其次使用 `--url`、已连接的桌面内核或配置端口（默认 6806）。启动沙盒后默认用 Chrome，单一沙盒可省略 URL，多内核要指定 URL。沙盒全停后不回退到默认端口。不可达报 `SIYUAN_SERVER_UNAVAILABLE`（不自动拉起）。electron 拒绝 `url`/`device`/`isolatedContext`；browser 拒绝 `workspace`；`frontend:"desktop"`/`"mobile"` 未指定 target 时自动走 browser；mobile + `density:"compact"` 报 `INVALID_ARGUMENT`；popup 新页面自动注册（不抢占选中页） |
 | `select_page` | `pageId`（必填）, `bringToFront?` | 设为当前选中页（只改 MCP 选中状态，标 `readOnlyHint:true`）；`bringToFront:true` 时同时带到前台 |
 | `close_page` | `pageId`（必填） | browser 关闭页面（最后一个不能关）；electron 只解除 MCP 跟踪、不关闭桌面窗口，且同一窗口之后不会被自动发现重新注册。解除/关闭前会自动 dismiss 遗留 pending 弹窗，避免原生模态框卡住 |
 | `navigate_page` | `pageId`, `type?` (url / back / forward / reload), `url?`, `timeout?`, `dialogPolicy?`, `promptText?` | 导航后回放该页显式请求过的 `theme` / `density` override（外部整页刷新如内核 `reloadui` 后也会自动回放）；等待思源前端就绪；可附带 `dialogs` / `consoleErrors` 等动作反馈。存在动作外遗留的 pending 弹窗时报 `DIALOG_OPEN`（先 `handle_dialog`） |
@@ -26,8 +26,8 @@
 | 工具 | 参数 | 说明 |
 |---|---|---|
 | `launch_client` | `workspace?`, `timeout?` | 显式启动或连接真实桌面客户端（`SiYuan.exe`）：幂等，先 attach（`DevToolsActivePort` 或显式 CDP 端点），未运行且无占用进程时才 launch（`--remote-debugging-port=0`）。传 `workspace` 时校验一致（不符报 `WORKSPACE_MISMATCH`）。采纳主窗口并设为选中页，返回 `{mode:"launch"\|"attach", page:PageInfo, workspaceDir, kernelUrl, kernelPort}`；缓存 `kernelUrl` 供后续 browser `new_page` 缺省使用。MCP 退出时 attach 的客户端不关闭，本次 launch 的客户端关闭 |
-| `sandbox_start` | `worktree?`, `sourceWorkspace?`, `kind?` (theme / plugin), `packageName?`, `notebookIds?`, `linkAssets?`, `linkDirs?`, `kernelPath?`, `timeout?` | 派生影子工作空间（复制清理后的 `conf.json` + `conf/appearance` 资源 + `data/storage/petal/` + 测试笔记本；`data/` 下 JUNCTION 链接 `assets` 与背景主题插件；目标 `<packageName>` 在 `data/themes|plugins` 下留空不链接。注：`conf/appearance` 必须复制不能链接，否则跨工作区指向 `conf/` 的符号链接被内核 `IsSensitivePath` 拒绝返回 403）并在临时目录拉起独立 `SiYuan-Kernel serve`（`--fixed-port=false`、独立 `--home-dir`、`--accessAuthCode ""`），校验 `getWorkspaceInfo` 归属一致后返回 `{sandboxId,port,workspaceDir,homeDir,kernelUrl,frontendUrl,kind,packageName,installDir,env,watchCommand,logs}`。`env`/`watchCommand` 供子代理在自己 shell 后台跑 `vite build --watch`（本工具不启动 watch、不开页面、不开桌面端） |
-| `sandbox_stop` | `sandboxId`（必填） | 关闭该沙盒 origin 下的所有 browser 页面（内部释放，不受 `LAST_PAGE` 限制）→ `POST /api/system/exit` 优雅停内核（超时强杀进程树）→ 删除临时沙盒目录（重试后仍失败返回 `cleanupPending:true` 与 `path`/`warning`）。幂等（已回收返回 `alreadyStopped:true`）。**不停止 watch**；MCP 关闭时自动回收所有未停沙盒 |
+| `sandbox_start` | `worktree?`, `sourceWorkspace?`, `kind?` (theme / plugin), `packageName?`, `notebookIds?`, `linkAssets?`, `linkDirs?`, `minimal?`, `timeout?` | 派生独立工作空间，启动 `SiYuan-Kernel serve` 并校验工作空间归属。默认复制外观资源、清理后的配置、插件设置、背景包和最小非加密笔记本，`notebookIds:[]` 不复制笔记。开发目录与附件目录初始为空。复制上限 512 MiB。`linkAssets:true` 和 `linkDirs` 共享可写源目录，写入会修改源文件。`linkDirs` 禁止笔记本和保留目录。`minimal:true` 只保留语言和外观，不能指定笔记本或链接。返回 `{sandboxId,port,workspaceDir,homeDir,kernelUrl,frontendUrl,kind,packageName,installDir,env,watchCommand,logs}`。调用方自行启动 watch 和页面 |
+| `sandbox_stop` | `sandboxId`（必填） | 先自行停止 watch。按登记 ID 关闭页面，复核工作空间后请求内核退出，确认进程结束后删除目录。`cleanupPending:true` 时查看 `warning` 与 `path` 并用原 ID 重试。`stopped:false` 且待清理表示进程退出未确认。已清理返回 `alreadyStopped:true` |
 
 ## 快照与交互
 
@@ -90,9 +90,11 @@
 - `BROWSER_LAUNCH_FAILED`：Chrome 启动失败（检查安装与 `SIYUAN_DEVTOOLS_BROWSER_CHANNEL`）。
 - `CLIENT_NOT_RUNNING`：`target:"electron"` 的 `new_page` 在没有可连接桌面客户端时返回；先调用 `launch_client`。
 - `SIYUAN_SERVER_UNAVAILABLE`：browser 目标 URL/默认内核不可达（`new_page` 不再自动拉起）；先 `launch_client`、`sandbox_start` 或显式 `url`。
+- `AMBIGUOUS_KERNEL` 表示多个内核同时可用，显式传 `url`。`SANDBOX_NOT_RUNNING` 表示需先启动沙盒。
+- `SANDBOX_ONLY` 表示服务限制了桌面目标、显式导航地址与共享目录，请使用自己的沙盒入口。
 - `WORKSPACE_MISMATCH`：`launch_client` 或 electron `new_page` 传入的 `workspace` 与 attach 到的客户端实际工作空间不一致。
 - `SANDBOX_START_FAILED`：沙盒内核启动失败、提前退出、`getWorkspaceInfo` 归属校验不符或就绪超时（消息含 `kernel.log` 尾部）。
-- `SOURCE_WORKSPACE_INVALID` / `KERNEL_NOT_FOUND`：源工作空间缺少 `conf/conf.json` / 找不到 `SiYuan-Kernel` 可执行文件（可显式传 `kernelPath`）。
+- `SOURCE_WORKSPACE_INVALID` / `KERNEL_NOT_FOUND`：源工作空间缺少 `conf/conf.json` / 找不到 `SiYuan-Kernel` 可执行文件（在服务启动时指定 `--kernel-path`）。
 - `ELECTRON_NOT_FOUND`：找不到思源桌面可执行文件。
 - `ELECTRON_ATTACH_REQUIRED`：已有桌面客户端运行但 `DevToolsActivePort` 无效；关闭后用 `launch_client` 启动、显式指定端点或用沙盒/browser。
 - `ELECTRON_ATTACH_FAILED` / `ELECTRON_INVALID_ENDPOINT`：显式 CDP 地址连接失败或不合法（仅 loopback http/https）。
@@ -101,11 +103,13 @@
 - `INVALID_ARGUMENT` / `INVALID_VIEWPORT` / `INVALID_URL` / `INVALID_SCRIPT` / `SCRIPT_ERROR` / `NO_HISTORY`：参数或脚本/导航错误。
 - `CANCELLED`：请求被取消（`AbortSignal`）；底层已开始动作会继续占住队列直到结束。
 
-## electron 环境变量
+## 桌面端与沙盒环境变量
 
 - `SIYUAN_DEVTOOLS_TARGET`：默认目标，`electron`（默认）或 `browser`。
 - `SIYUAN_DEVTOOLS_ELECTRON_PATH`：桌面端可执行文件路径。
 - `SIYUAN_DEVTOOLS_ELECTRON_CDP_URL` / `SIYUAN_DEVTOOLS_ELECTRON_PORT`：显式 attach 地址/端口；未配置时默认读取 `DevToolsActivePort` 并校验后连接。
+- `SIYUAN_DEVTOOLS_KERNEL_PATH` 指定服务端内核程序路径，CLI 参数为 `--kernel-path`。
+- `SIYUAN_DEVTOOLS_SANDBOX_ONLY=1` 或 `--sandbox-only` 禁止桌面连接和共享目录，`new_page` 只接受活动沙盒，`navigate_page` 会核实原沙盒的 ID 和地址。跨沙盒弹出页会被关闭。该选项不隔离脚本和系统权限。
 - `SIYUAN_DEVTOOLS_ELECTRON_WORKSPACE`：`launch_client` 拉起桌面端时的默认工作空间（优先 `launch_client(workspace)`）；不配置则读 `~/.config/siyuan/workspace.json` 中最后存在的默认工作空间。
 
 ## browser 环境变量

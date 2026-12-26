@@ -3,6 +3,7 @@
  * siyuan-devtools daemon：后台托管 McpServer，通过本地 socket / named pipe 接收
  * CLI 的 invoke_tool / status / stop 请求。stdio MCP 入口不经过这里。
  */
+import { SHUTDOWN_TIMEOUT_MS } from '../utils/shutdown.ts';
 import fs from 'node:fs';
 import net from 'node:net';
 import process from 'node:process';
@@ -51,7 +52,7 @@ async function cleanup(exitCode = 0): Promise<void> {
   if (cleaningUp) return;
   cleaningUp = true;
   log('Cleaning up daemon...');
-  const forceExit = setTimeout(() => process.exit(exitCode), 5_000);
+  const forceExit = setTimeout(() => process.exit(exitCode), SHUTDOWN_TIMEOUT_MS);
   forceExit.unref();
   const activeServer = server;
   let serverClosed: Promise<void> | null = null;

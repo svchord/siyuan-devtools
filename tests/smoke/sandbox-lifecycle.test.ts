@@ -1,13 +1,9 @@
-/**
- * 沙盒生命周期冒烟：用构建后的真实 MCP stdio server + 真实 spawn 子进程（以 node 可执行文件作 kernelPath，
- * 通过 NODE_OPTIONS preload 把入口 'serve' 替换为一个最小 HTTP 假内核）测试 sandbox_start / sandbox_stop
- * 与 MCP 断开自动回收。不需要安装思源，跨 Windows / Linux / macOS 运行，CI 的 test:smoke 矩阵会直接执行。
- */
+/** 构建后的 MCP 启动 Node 执行临时目录中的 serve 脚本，检查真实 HTTP 请求和子进程退出。 */
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterEach, describe, expect, it } from 'vitest';
 
 const root = path.resolve(import.meta.dirname, '..', '..');
@@ -28,23 +24,22 @@ afterEach(async () => {
   }
 });
 
-function writeFakeKernelPreload(dir: string): string {
-  const preloadPath = path.join(dir, 'fake-kernel-preload.cjs').split(path.sep).join('/');
-  writeFileSync(
-    preloadPath,
-    `const Module = require('node:module');
-const http = require('node:http');
-const origLoad = Module._load;
-let started = false;
-function startFakeKernel() {
-  if (started) return { fake: true };
-  started = true;
+function writeFakeKernel(dir: string) {
+  writeFileSync(path.join(dir, 'serve'), `
+  const http = require('node:http');
   const argv = process.argv;
   const port = Number(argv[argv.indexOf('--port') + 1]);
   const ws = argv[argv.indexOf('--workspace') + 1];
-  const server = http.createServer((req, res) => {
+  const server = http.createServer(async (req, res) => {
     res.setHeader('Content-Type', 'application/json');
     if (req.url.includes('/api/system/exit')) {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      if (req.method !== 'POST' || req.headers['content-type'] !== 'application/json' || body !== '{}') {
+        res.end(JSON.stringify({ code: -1, msg: 'expected JSON body' }));
+        return;
+      }
+      require('node:fs').writeFileSync('exited', 'ok');
       res.end(JSON.stringify({ code: 0 }));
       setTimeout(() => process.exit(0), 20);
       return;
@@ -56,18 +51,7 @@ function startFakeKernel() {
     res.end(JSON.stringify({ code: 0, status: 'ok' }));
   });
   server.listen(port, '127.0.0.1');
-  return { fake: true };
-}
-Module._load = function (request, parent, isMain) {
-  const entry = process.argv[1] || '';
-  const isServeEntry = entry.endsWith('serve');
-  if (isMain && isServeEntry) return startFakeKernel();
-  return origLoad.apply(this, arguments);
-};
-`,
-    'utf8'
-  );
-  return preloadPath;
+  `);
 }
 
 function createSourceWorkspace(dir: string): string {
@@ -83,15 +67,11 @@ function createSourceWorkspace(dir: string): string {
   return source;
 }
 
-async function connectSandboxMcp(preloadPath: string): Promise<Client> {
+async function connectSandboxMcp(dir: string): Promise<Client> {
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: [bin],
-    cwd: root,
-    env: {
-      ...getDefaultEnvironment(),
-      NODE_OPTIONS: `--require "${preloadPath}"`,
-    },
+    args: [bin, '--kernel-path', process.execPath],
+    cwd: dir,
   });
   const client = new Client({ name: 'siyuan-devtools-sandbox-smoke', version: '1.0.0' });
   await client.connect(transport);
@@ -111,15 +91,14 @@ describe('sandbox built artifact lifecycle (fake kernel child process)', () => {
   it('sandbox_start 真实拉起子进程内核并通过归属校验，sandbox_stop 停进程删目录且幂等', async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'syd-sandbox-smoke-'));
     cleanupStack.push({ close: () => rmSync(dir, { recursive: true, force: true }) });
-    const preloadPath = writeFakeKernelPreload(dir);
+    writeFakeKernel(dir);
     const source = createSourceWorkspace(dir);
-    const client = await connectSandboxMcp(preloadPath);
+    const client = await connectSandboxMcp(dir);
 
     const started = await callJson(client, 'sandbox_start', {
       kind: 'theme',
       packageName: 'smoke-theme',
       sourceWorkspace: source,
-      kernelPath: process.execPath,
     });
     expect(started.sandboxId).toBeTruthy();
     expect(started.port).toBeGreaterThan(0);
@@ -140,6 +119,7 @@ describe('sandbox built artifact lifecycle (fake kernel child process)', () => {
     const stopped = await callJson(client, 'sandbox_stop', { sandboxId: started.sandboxId });
     expect(stopped).toMatchObject({ stopped: true, cleanupPending: false });
     expect(existsSync(wsDir)).toBe(false);
+    expect(readFileSync(path.join(dir, 'exited'), 'utf8')).toBe('ok');
 
     // 内核进程确实退出（连接拒绝而不是还在监听）
     await expect(
@@ -153,15 +133,14 @@ describe('sandbox built artifact lifecycle (fake kernel child process)', () => {
   it('不显式 sandbox_stop 时，关闭 MCP 客户端连接也会自动停止沙盒子进程并清理目录', async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'syd-sandbox-close-'));
     cleanupStack.push({ close: () => rmSync(dir, { recursive: true, force: true }) });
-    const preloadPath = writeFakeKernelPreload(dir);
+    writeFakeKernel(dir);
     const source = createSourceWorkspace(dir);
-    const client = await connectSandboxMcp(preloadPath);
+    const client = await connectSandboxMcp(dir);
 
     const started = await callJson(client, 'sandbox_start', {
       kind: 'plugin',
       packageName: 'smoke-plugin',
       sourceWorkspace: source,
-      kernelPath: process.execPath,
     });
     const wsDir = started.workspaceDir;
     expect(existsSync(wsDir)).toBe(true);
@@ -176,6 +155,7 @@ describe('sandbox built artifact lifecycle (fake kernel child process)', () => {
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
     expect(existsSync(wsDir)).toBe(false);
+    expect(readFileSync(path.join(dir, 'exited'), 'utf8')).toBe('ok');
 
     // 子进程内核也随 MCP 退出被停掉（不会成为孤儿继续监听）
     await expect(

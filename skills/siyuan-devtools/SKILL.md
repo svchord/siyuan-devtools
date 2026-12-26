@@ -9,7 +9,7 @@ description: 通过 MCP 在真实思源前端（桌面客户端 Electron、Chrom
 
 ## 基本流程
 
-1. 先 `launch_client`（幂等启动/attach 桌面端，返回主窗口 `pageId` 与 `kernelUrl`）或 `sandbox_start`（独立沙盒内核），再 `new_page`。`new_page` 不再自动拉起桌面端或内核：默认 `target:"electron"` + `frontend:"app"` 仅连接已运行桌面端；`target:"browser"` 用 Chrome 打开前端（`frontend` 默认 `desktop` 1600x1000，`mobile` 390x844+iPhone 13），显式 `url` 优先，其次本会话已连接内核，否则 `SIYUAN_PORT`（默认 6806）。`isolatedContext` 仅 browser 支持（只隔离浏览器 cookie/storage）。
+1. 桌面端用 `launch_client` 返回的 `page.pageId` 操作主窗口，`kernelUrl` 为内核地址。沙盒先调 `sandbox_start`，再用 `new_page({target:"browser",url:frontendUrl})`。`new_page` 不启动内核，普通会话默认连接已有 Electron。Chrome 默认 desktop 1600×1000，mobile 390×844 并模拟 iPhone 13。`isolatedContext` 仅隔离浏览器 Cookie 和存储。多个内核并存时显式给 URL，沙盒全停后不能靠省略 URL 打开主环境。
    页面级工具 `pageId` 可省略（默认 `select_page` 选中页）；`select_page`/`close_page` 必须显式给 `pageId`；多 agent 必须显式传 `pageId`。
 2. 先 `take_snapshot` 拿可交互元素、`uid`（`[uid=1_12]`）和思源属性令牌（`blockId`/`dataType`/`dataSubtype`）；元素多时用 `selector` 只抓子树。默认 `mode:"dom"` 输出这些属性；需原生无障碍角色/名称时传 `mode:"accessibility"`。
 3. 用 `uid`、唯一 `selector` 或语义定位调交互工具。`fill` 直接设值；测 Protyle 逐键输入先 `click` 编辑区再调无目标的 `type_text`；`upload_file` 支持 input 与 filechooser。动作后短等落定，`includeSnapshot:true` 附新快照。
@@ -35,7 +35,7 @@ description: 通过 MCP 在真实思源前端（桌面客户端 Electron、Chrom
 - 失败返回 `isError:true`+`{code,message}`，按 `code` 分支（如 `STALE_UID`、`CLIENT_NOT_RUNNING`、`SIYUAN_SERVER_UNAVAILABLE`、`WORKSPACE_MISMATCH`、`SANDBOX_START_FAILED`）；对象结果同时给 `structuredContent`。
 - Electron attach 与不同 daemon session 可能共享同一客户端与内核；多 agent 不要并发直连同一桌面端或同一内核写配置。
 - 单环境 `vite-plugin-siyuan` 联调：先 `launch_client`（或 `sandbox_start`）确保内核运行，再自己在 shell 后台跑 `vite build --watch`；`new_page` 不会拉起内核。
-- **多 agent 并发沙盒**：各自 worktree 调 `sandbox_start` → 自己在 shell 后台跑返回的 `watchCommand`（读输出等 `会话就绪`，首轮不打 `build #1 ready`）→ `new_page({target:"browser", url:frontendUrl})`，显式传自己的 `pageId`；先停 watch 再 `sandbox_stop`。worker 工具白名单不含 `launch_client`；合并后由主 agent 用 `launch_client` 串行验收桌面端。完整流程见 `references/workflows.md`。
+- **多 agent 并发沙盒**：各自 worktree 调 `sandbox_start` → 自己在 shell 后台跑返回的 `watchCommand`（读输出等 `会话就绪`，首轮不打 `build #1 ready`）→ `new_page({target:"browser", url:frontendUrl})`，显式传自己的 `pageId`；先停 watch 再 `sandbox_stop`。worker 建议在启动服务时加 `--sandbox-only`，白名单去掉 `launch_client` 仍可能连接桌面。默认附件为空，`linkAssets:true` 和 `linkDirs` 会写回源目录。只需要外观时选 `minimal:true`。收到 `cleanupPending:true` 时用原 ID 重试。合并后由主 agent 串行验收桌面端。完整流程见 `references/workflows.md`。
 - 不主动退出用户桌面客户端（不点退出、不杀进程）：`close_page` 对 browser 关标签（不能关最后一个）、对 electron 只解除跟踪；回收在 MCP 退出、`sdc stop` 或 `sandbox_stop`。
 
 ## 资料

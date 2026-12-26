@@ -107,6 +107,8 @@ export interface McpPageOptions {
   /** 初始的显式外观 override（只来自调用方请求，不是从页面读到的现状）。 */
   theme: ThemeMode | null;
   density: Density | null;
+  /** 在受限会话中检查显式导航的目标。 */
+  checkNavigation?: (url: string) => void;
   allowInsecure: boolean;
   /** 写盘路径策略；缺省为 cwd + 系统临时目录。 */
   pathPolicy?: PathPolicy | undefined;
@@ -143,6 +145,7 @@ export class McpPage {
   readonly consoleCollector: ConsoleCollector;
   readonly networkCollector: NetworkCollector;
   readonly dialogCollector: DialogCollector;
+  private readonly checkNavigation: McpPageOptions['checkNavigation'];
   private readonly allowInsecure: boolean;
   private readonly pathPolicy: PathPolicy;
   /** 页面级 target 差异全部收在 driver 里（Chrome / Electron）。 */
@@ -186,6 +189,7 @@ export class McpPage {
     this.viewport = options.viewport;
     this.device = options.device;
     this.allowInsecure = options.allowInsecure;
+    this.checkNavigation = options.checkNavigation;
     this.pathPolicy = options.pathPolicy ?? new PathPolicy();
     this.snapshots = new SnapshotStore(options.allocateSnapshotId);
     this.resolver = new ElementResolver(options.page, this.snapshots);
@@ -394,6 +398,7 @@ export class McpPage {
         if (type === 'url') {
           if (!args.url) throw new UserError('navigate_page 的 type=url 需要 url 参数', 'INVALID_ARGUMENT');
           const target = validateUrl(args.url, { allowInsecure: this.allowInsecure });
+          this.checkNavigation?.(target);
           try {
             await this.page.goto(target, { waitUntil: 'domcontentloaded', timeout });
           } catch (cause) {
@@ -401,6 +406,7 @@ export class McpPage {
           }
         } else {
           if (args.url) throw new UserError(`navigate_page 的 type=${type} 不接受 url 参数`, 'INVALID_ARGUMENT');
+          this.checkNavigation?.(this.page.url());
           if (type === 'reload') {
             try {
               await this.page.reload({ waitUntil: 'domcontentloaded', timeout });
@@ -417,6 +423,7 @@ export class McpPage {
             }
           }
         }
+        this.checkNavigation?.(this.page.url());
         options.signal?.throwIfAborted();
         await this.maybeWaitForReady(timeout, options);
         // 只回放调用方请求过的 override，不把打开页面时读到的现状强加回去。

@@ -72,6 +72,17 @@ describe('docs', () => {
     expect(missing, 'tools.md 漏写的 schema 参数；补进参数列或对应说明').toEqual([]);
   });
 
+  it('文档明确沙盒选项与写回语义，宿主可执行文件不作为工具参数', () => {
+    for (const doc of [readme, skill, toolsRef, workflowsRef]) {
+      expect(doc).toContain('--sandbox-only');
+      expect(doc).toContain('linkAssets:true');
+      expect(doc).toContain('minimal:true');
+    }
+    expect(toolsRef).not.toContain('`kernelPath?`');
+    expect(readme).toContain('--kernel-path');
+    expect(readme).toContain('cleanupPending:true');
+  });
+
   it('package bin 暴露 MCP、skill 安装入口与 sdc 别名', () => {
     expect(pkg.bin).toEqual({
       'siyuan-devtools': './dist/bin/siyuan-devtools-mcp.js',

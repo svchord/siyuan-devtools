@@ -1,4 +1,5 @@
 /** daemon 客户端：启动/停止/探测后台 MCP 进程，并通过本地 socket 发送命令。 */
+import { SHUTDOWN_TIMEOUT_MS } from '../utils/shutdown.ts';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -35,14 +36,11 @@ function delay(ms: number): Promise<void> {
 async function waitFor(
   check: () => boolean,
   timeoutMessage: string,
-  getStartupError?: () => Error | undefined,
   timeout = FILE_TIMEOUT
 ): Promise<void> {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
     if (check()) return;
-    const startupError = getStartupError?.();
-    if (startupError) throw startupError;
     const remaining = deadline - Date.now();
     if (remaining > 0) await delay(Math.min(READY_CHECK_INTERVAL, remaining));
   }
@@ -214,10 +212,12 @@ export async function stopDaemon(sessionId: string): Promise<void> {
       // ignore
     }
   }
+  const stopTimeout = SHUTDOWN_TIMEOUT_MS + 1_000;
   try {
     await waitFor(
       () => !stillSameProcess(),
-      `Timeout: daemon (pid ${observed.pid}) 未在 ${FILE_TIMEOUT}ms 内退出`
+      `Timeout: daemon (pid ${observed.pid}) 未在 ${stopTimeout}ms 内退出`,
+      stopTimeout
     );
   } catch (error) {
     if (stillSameProcess()) {

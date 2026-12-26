@@ -6,10 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import type { ChildProcess } from 'node:child_process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  SandboxManager,
-  prepareSandboxWorkspace,
-} from '../src/sandbox/SandboxManager.ts';
+import { SandboxManager } from '../src/sandbox/SandboxManager.ts';
+import { prepareSandboxWorkspace } from '../src/sandbox/workspace.ts';
 
 const tempRoots: string[] = [];
 
@@ -87,7 +85,7 @@ function createSourceWorkspace(root: string, options: SourceFixtureOptions = {})
 }
 
 describe('prepareSandboxWorkspace', () => {
-  it('复制并清理配置、petal 与最小非加密笔记本，链接背景资源且目标包留空', async () => {
+  it('复制并清理配置、petal 与最小非加密笔记本，验证各类目录写入均不影响源文件', async () => {
     const root = makeTempDir('syd-prep-');
     const source = createSourceWorkspace(root);
     const sandboxRoot = path.join(root, 'sand', 's1');
@@ -96,13 +94,11 @@ describe('prepareSandboxWorkspace', () => {
       rootDir: sandboxRoot,
       kind: 'theme',
       packageName: 'DevTheme',
-      linkDirs: ['templates'],
-      platform: process.platform,
     });
 
     const sandboxWs = path.join(sandboxRoot, 'ws');
     const conf = JSON.parse(fs.readFileSync(path.join(sandboxWs, 'conf', 'conf.json'), 'utf8'));
-    expect(conf.sync).toEqual({ enabled: false, provider: 's3' });
+    expect(conf.sync).toEqual({ enabled: false });
     expect(conf.accessAuthCode).toBe('');
     expect('uiLayout' in conf).toBe(false);
     expect(conf.appearance).toMatchObject({ mode: 1, themeLight: 'Rem Craft Dev' });
@@ -126,19 +122,113 @@ describe('prepareSandboxWorkspace', () => {
     expect(fs.existsSync(path.join(sandboxWs, 'temp'))).toBe(false);
     expect(fs.existsSync(path.join(sandboxWs, 'history'))).toBe(false);
 
-    // 目标开发包不链接（同名但不同 kind 的背景包不受影响，其它背景包链接共享）。
-    expect(fs.existsSync(path.join(sandboxWs, 'data', 'themes', 'DevTheme'))).toBe(false);
-    const otherThemeStat = fs.lstatSync(path.join(sandboxWs, 'data', 'themes', 'OtherTheme'));
-    expect(otherThemeStat.isSymbolicLink()).toBe(true);
-    const sameNamePluginStat = fs.lstatSync(path.join(sandboxWs, 'data', 'plugins', 'DevTheme'));
-    expect(sameNamePluginStat.isSymbolicLink()).toBe(true);
-    expect(fs.lstatSync(path.join(sandboxWs, 'data', 'assets')).isSymbolicLink()).toBe(true);
+    for (const dir of ['themes/DevTheme', 'themes/OtherTheme', 'plugins/DevTheme', 'assets']) {
+      const target = path.join(sandboxWs, 'data', dir);
+      expect(fs.lstatSync(target).isDirectory()).toBe(true);
+      fs.writeFileSync(path.join(target, 'built'), 'new');
+      expect(fs.existsSync(path.join(source, 'data', dir, 'built'))).toBe(false);
+    }
     // conf/appearance 用复制而非链接（避免跨工作空间指向 conf/ 的符号链接触发内核 IsSensitivePath 403）
     expect(fs.lstatSync(path.join(sandboxWs, 'conf', 'appearance', 'fonts')).isSymbolicLink()).toBe(false);
     expect(fs.readFileSync(path.join(sandboxWs, 'conf', 'appearance', 'fonts', 'custom.woff2'), 'utf8')).toBe('font-bytes');
+  });
 
-    // linkDirs 链接额外目录（templates 不存在时报错；先建一个再验证）。
-    expect(fs.existsSync(path.join(sandboxWs, 'data', 'templates'))).toBe(true);
+  it('Windows 大小写别名不能把构建产物写回原主题', async () => {
+    const root = makeTempDir('syd-case-');
+    const sourceWorkspace = createSourceWorkspace(root);
+    const original = path.join(sourceWorkspace, 'data', 'themes', 'DevTheme', 'theme.css');
+    fs.writeFileSync(original, 'old');
+    await prepareSandboxWorkspace({
+      rootDir: root, sourceWorkspace, kind: 'theme', packageName: 'devtheme', platform: 'win32',
+    });
+    const target = path.join(root, 'ws', 'data', 'themes', 'devtheme');
+    expect(fs.readdirSync(target)).toEqual([]);
+    fs.writeFileSync(path.join(target, 'theme.css'), 'new');
+    expect(fs.readFileSync(original, 'utf8')).toBe('old');
+  });
+
+  it('仅显式共享的资源可写回，建链失败不回退到复制', async () => {
+    const root = makeTempDir('syd-shared-');
+    const sourceWorkspace = createSourceWorkspace(root);
+    const input = {
+      rootDir: root, sourceWorkspace, kind: 'plugin' as const, packageName: 'dev',
+      linkDirs: ['templates'], linkAssets: true, notebookIds: [],
+    };
+    const spy = vi.spyOn(fsp, 'symlink').mockRejectedValueOnce(new Error('EPERM'));
+    try {
+      await expect(prepareSandboxWorkspace({ ...input, rootDir: path.join(root, 'denied') })).rejects.toThrow('EPERM');
+    } finally {
+      spy.mockRestore();
+    }
+    try {
+      const nested = path.join(sourceWorkspace, 'data', 'themes', 'OtherTheme', 'external');
+      await fsp.symlink(path.join(sourceWorkspace, 'data', 'assets'), nested, process.platform === 'win32' ? 'junction' : 'dir');
+      await prepareSandboxWorkspace(input);
+      expect(fs.existsSync(path.join(root, 'ws', 'data', 'themes', 'OtherTheme', 'external'))).toBe(false);
+    } catch (error) {
+      // 受限 Windows 会禁止创建目录联接，此时明确失败也符合约定。
+      if (process.platform === 'win32' && String(error).includes('EPERM')) return;
+      throw error;
+    }
+    expect(fs.existsSync(path.join(root, 'ws', 'data', '20260202000000-bbbbbbb'))).toBe(false);
+    for (const name of ['templates', 'assets']) {
+      fs.writeFileSync(path.join(root, 'ws', 'data', name, 'sample'), 'shared');
+      expect(fs.readFileSync(path.join(sourceWorkspace, 'data', name, 'sample'), 'utf8')).toBe('shared');
+    }
+  });
+
+  it('显式共享附件时要求源目录存在，最小模式不依赖 data 目录', async () => {
+    const root = makeTempDir('syd-assets-');
+    const sourceWorkspace = path.join(root, 'source');
+    fs.mkdirSync(path.join(sourceWorkspace, 'conf'), { recursive: true });
+    fs.writeFileSync(path.join(sourceWorkspace, 'conf', 'conf.json'), '{}');
+    const input = { sourceWorkspace, kind: 'theme' as const, packageName: 'dev' };
+    await expect(prepareSandboxWorkspace({ ...input, rootDir: path.join(root, 'linked'), linkAssets: true }))
+      .rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    fs.writeFileSync(path.join(sourceWorkspace, 'data'), 'unavailable');
+    await prepareSandboxWorkspace({ ...input, rootDir: root, minimal: true });
+    expect(fs.readdirSync(path.join(root, 'ws', 'data', 'assets'))).toEqual([]);
+  });
+
+  it('排除保留目录、加密本和未选择的笔记本，最小模式不带用户数据', async () => {
+    const root = makeTempDir('syd-minimal-');
+    const sourceWorkspace = createSourceWorkspace(root);
+    const input = { sourceWorkspace, kind: 'plugin' as const, packageName: 'dev' };
+    const bad = [
+      { notebookIds: ['storage'] }, { notebookIds: ['20260303000000-ccccccc'] },
+      { linkDirs: ['20260101000000-aaaaaaa'] }, { linkAssets: false, linkDirs: ['assets'] },
+      { minimal: true, linkDirs: ['templates'] }, { linkDirs: ['missing'] },
+    ];
+    for (const [i, flags] of bad.entries()) {
+      await expect(prepareSandboxWorkspace({ ...input, rootDir: path.join(root, String(i)), ...flags }))
+        .rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    }
+    await prepareSandboxWorkspace({ ...input, rootDir: root, minimal: true });
+    const config = JSON.parse(fs.readFileSync(path.join(root, 'ws', 'conf', 'conf.json'), 'utf8'));
+    expect(config.editor).toBeUndefined();
+    expect(config.appearance.mode).toBe(1);
+    for (const name of ['storage/petal', 'plugins/demo-plugin', 'themes/DevTheme', '20260202000000-bbbbbbb']) {
+      expect(fs.existsSync(path.join(root, 'ws', 'data', name))).toBe(false);
+    }
+  });
+
+  it('复制字节数超限时停止并清理，不启动内核', async () => {
+    const root = makeTempDir('syd-copy-');
+    const args = { worktree: makePluginWorktree(root), sourceWorkspace: createSourceWorkspace(root) };
+    const { manager, spawnArgsLog } = setupFakeManager({ tmpRoot: root });
+    const lstat = fsp.lstat.bind(fsp);
+    const spy = vi.spyOn(fsp, 'lstat').mockImplementation(async (file) => {
+      const stat = await lstat(file);
+      if (String(file).endsWith('custom.woff2')) stat.size = 513 * 1024 * 1024;
+      return stat;
+    });
+    try {
+      await expect(manager.start(args)).rejects.toThrow('512 MiB');
+      expect(spawnArgsLog).toEqual([]);
+      expect(fs.readdirSync(path.join(root, 'siyuan-devtools-sandboxes'))).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('显式 notebookIds / linkAssets:false 与非法名称参数校验', async () => {
@@ -155,7 +245,7 @@ describe('prepareSandboxWorkspace', () => {
       linkAssets: false,
     });
     expect(fs.existsSync(path.join(root, 'ok', 'ws', 'data', '20260101000000-aaaaaaa'))).toBe(true);
-    expect(fs.existsSync(path.join(root, 'ok', 'ws', 'data', 'assets'))).toBe(false);
+    expect(fs.readdirSync(path.join(root, 'ok', 'ws', 'data', 'assets'))).toEqual([]);
     await expect(
       prepareSandboxWorkspace({
         sourceWorkspace: source,
@@ -216,6 +306,7 @@ function setupFakeManager(options: {
   killGraceMs?: number;
   killTree?: (pid: number) => Promise<void>;
   rmDir?: (target: string) => Promise<void>;
+  findFreePort?: () => Promise<number>;
   failWorkspaceInfoFetch?: boolean;
 }) {
   const children: Array<ReturnType<typeof createFakeChild>> = [];
@@ -263,7 +354,7 @@ function setupFakeManager(options: {
     dependencies: {
       spawn,
       fetchImpl,
-      findFreePort: async () => 17891,
+      findFreePort: options.findFreePort ?? (async () => 17891),
       resolveKernel: () => ({ kernelPath: '/fake/SiYuan-Kernel.exe', resourcesDir: '/fake/resources' }),
       tmpRoot: options.tmpRoot,
       killTree: options.killTree ?? (async (pid) => { events.push(`killTree:${pid}`); for (const item of children) item.exitWith(137); }),
@@ -272,8 +363,8 @@ function setupFakeManager(options: {
       ...(options.killGraceMs !== undefined ? { killGraceMs: options.killGraceMs } : {}),
     },
   });
-  manager.setClosePagesForOrigin(async (origin, port) => {
-    events.push(`closePages:${origin}:${port}`);
+  manager.setClosePages(async (id) => {
+    events.push('closePages:' + id);
   });
   return { manager, spawnArgsLog, events, children };
 }
@@ -291,6 +382,17 @@ function makePluginWorktree(root: string): string {
 }
 
 describe('SandboxManager 生命周期（fake 内核进程）', () => {
+  it('显式传入空白源路径时禁止回退到用户上次打开的工作空间', async () => {
+    const root = makeTempDir('syd-source-');
+    const findSourceWorkspace = vi.fn(() => createSourceWorkspace(root));
+    const manager = new SandboxManager({ dependencies: {
+      findSourceWorkspace, resolveKernel: () => { throw new Error('should not resolve'); },
+    } });
+    await expect(manager.start({ sourceWorkspace: '   ', kind: 'plugin', packageName: 'dev' }))
+      .rejects.toMatchObject({ code: 'SOURCE_WORKSPACE_INVALID' });
+    expect(findSourceWorkspace).not.toHaveBeenCalled();
+  });
+
   it('start 拉起带关键参数的内核并校验归属，stop 先关页面再停内核再删目录且幂等', async () => {
     const root = makeTempDir('syd-mgr-life-');
     const source = createSourceWorkspace(root);
@@ -327,11 +429,11 @@ describe('SandboxManager 生命周期（fake 内核进程）', () => {
     expect(manager.list()).toEqual([]);
   });
 
-  it('getWorkspaceInfo 归属不匹配时超时报 SANDBOX_START_FAILED 并回收进程与临时目录', async () => {
+  it('getWorkspaceInfo 归属不匹配时报 SANDBOX_START_FAILED 并回收进程与临时目录', async () => {
     const root = makeTempDir('syd-mgr-mismatch-');
     const source = createSourceWorkspace(root);
     const worktree = makePluginWorktree(root);
-    const { manager } = setupFakeManager({
+    const { manager, events } = setupFakeManager({
       tmpRoot: root,
       respondWorkspaceDir: () => 'D:\\other-workspace',
     });
@@ -340,10 +442,41 @@ describe('SandboxManager 生命周期（fake 内核进程）', () => {
       manager.start({ worktree, sourceWorkspace: source, timeout: 1000 })
     ).rejects.toMatchObject({ code: 'SANDBOX_START_FAILED' });
     expect(manager.list()).toEqual([]);
+    expect(events).not.toContain('exit-api');
+    expect(events).toContain('killTree:41001');
     const sandboxRootParent = path.join(root, 'siyuan-devtools-sandboxes');
     const leftover = fs.existsSync(sandboxRootParent) ? fs.readdirSync(sandboxRootParent) : [];
     expect(leftover).toEqual([]);
   }, 10_000);
+
+  it.each(['log', 'spawn', 'owner'])('启动阶段 %s 失败时回滚全部已取得的资源', async (stage) => {
+    const root = makeTempDir('syd-start-failure-');
+    const args = { worktree: makePluginWorktree(root), sourceWorkspace: createSourceWorkspace(root) };
+    const { manager, children, events, spawnArgsLog } = setupFakeManager({
+      tmpRoot: root,
+      ...(stage === 'spawn' ? { spawnImpl: () => { throw new Error('spawn failure'); } } : {}),
+    });
+    const write = fsp.writeFile.bind(fsp);
+    const spy = vi.spyOn(fsp, 'writeFile').mockImplementation(async (file, data, options) => {
+      const target = String(file);
+      if (stage === 'owner' && path.basename(target) === 'owner.json') throw new Error('owner failure');
+      if (stage === 'log' && path.basename(target) === 'conf.json') {
+        // 日志只允许独占创建，预置同名文件模拟冲突。
+        await write(path.resolve(path.dirname(target), '..', '..', 'kernel.log'), 'occupied');
+      }
+      return write(file, data, options);
+    });
+    try {
+      await expect(manager.start(args)).rejects.toMatchObject({ code: 'SANDBOX_START_FAILED' });
+      expect(spawnArgsLog).toHaveLength(stage === 'log' ? 0 : 1);
+      if (stage === 'owner') expect(children[0]!.child.exitCode).toBe(137);
+      expect(events).not.toContain('exit-api');
+      expect(manager.list()).toEqual([]);
+      expect(fs.readdirSync(path.join(root, 'siyuan-devtools-sandboxes'))).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 
   it('内核提前退出时快速报错并清理，不空等超时', async () => {
     const root = makeTempDir('syd-mgr-earlyexit-');
@@ -366,18 +499,14 @@ describe('SandboxManager 生命周期（fake 内核进程）', () => {
     expect(manager.list()).toEqual([]);
   });
 
-  it('优雅退出超时时走强杀分支，删目录失败返回 cleanupPending:true 且幂等', async () => {
+  it('强杀失败保留活进程目录，晚到的 exit 和删目录失败都可重试', async () => {
     const root = makeTempDir('syd-mgr-kill-');
     const source = createSourceWorkspace(root);
     const worktree = makePluginWorktree(root);
-    const killTree = vi.fn(async (pid: number) => {
-      void pid;
-      // 杀树后子进程退出由 killGraceMs 内超时体现（fake 不主动 exit，返回 cleanup 仍继续）
-    });
-    const rmDir = vi.fn(async () => {
-      throw new Error('EBUSY simulated');
-    });
-    const { manager, events } = setupFakeManager({
+    const killTree = vi.fn(async () => { throw new Error('kill denied'); });
+    const rmDir = vi.fn(async (dir: string) => fsp.rm(dir, { recursive: true }))
+      .mockRejectedValueOnce(new Error('EBUSY simulated'));
+    const { manager, events, children } = setupFakeManager({
       tmpRoot: root,
       autoExitOnExitApi: false,
       exitTimeoutMs: 60,
@@ -389,7 +518,12 @@ describe('SandboxManager 生命周期（fake 内核进程）', () => {
     const info = await manager.start({ worktree, sourceWorkspace: source });
     const result = await manager.stop(info.sandboxId);
     expect(killTree).toHaveBeenCalledWith(41001);
-    expect(result).toMatchObject({
+    expect(result).toMatchObject({ stopped: false, cleanupPending: true, warning: expect.stringContaining('kill denied') });
+    expect(rmDir).not.toHaveBeenCalled();
+    expect(fs.existsSync(info.workspaceDir)).toBe(true);
+    children[0]!.exitWith(137);
+    expect(manager.list()).toEqual([]);
+    expect(await manager.stop(info.sandboxId)).toMatchObject({
       sandboxId: info.sandboxId,
       stopped: true,
       cleanupPending: true,
@@ -397,10 +531,50 @@ describe('SandboxManager 生命周期（fake 内核进程）', () => {
     });
     expect(events).toContain('exit-api');
     expect(manager.list()).toEqual([]);
-    void rmDir;
+    expect(await manager.stop(info.sandboxId)).toMatchObject({ stopped: true, cleanupPending: false });
+    expect(fs.existsSync(info.workspaceDir)).toBe(false);
   });
 
-  it('kind/packageName 从 worktree 清单推断，非法 worktree 拒绝且不产生临时目录', async () => {
+  it('端口分配失败无残留，取消就绪等待只停止自己的进程', async () => {
+    const root = makeTempDir('syd-cancel-');
+    const args = { worktree: makePluginWorktree(root), sourceWorkspace: createSourceWorkspace(root) };
+    const failed = setupFakeManager({ tmpRoot: root, findFreePort: async () => { throw new Error('busy'); } });
+    await expect(failed.manager.start(args)).rejects.toThrow('busy');
+    const parent = path.join(root, 'siyuan-devtools-sandboxes');
+    expect(fs.existsSync(parent)).toBe(false);
+    const { manager, children, events } = setupFakeManager({ tmpRoot: root, failWorkspaceInfoFetch: true });
+    const controller = new AbortController();
+    const start = manager.start(args, controller.signal);
+    await vi.waitFor(() => expect(children.length).toBe(1));
+    controller.abort();
+    await expect(start).rejects.toMatchObject({ name: 'AbortError' });
+    expect(events).toEqual(['killTree:41001']);
+    expect(fs.readdirSync(parent)).toEqual([]);
+    expect(manager.list()).toEqual([]);
+  });
+
+  it('已就绪但端口被复用时禁止 HTTP 退出，子进程自退不再参与路由', async () => {
+    const root = makeTempDir('syd-port-');
+    let replaced = false;
+    const { manager, children, events } = setupFakeManager({
+      tmpRoot: root, respondWorkspaceDir: (dir) => replaced ? root : dir,
+    });
+    const args = { worktree: makePluginWorktree(root), sourceWorkspace: createSourceWorkspace(root) };
+    const info = await manager.start(args);
+    replaced = true;
+    await manager.stop(info.sandboxId);
+    expect(events).not.toContain('exit-api');
+    expect(events).toContain('killTree:41001');
+    replaced = false;
+    const second = await manager.start(args);
+    children[1]!.exitWith(1);
+    expect(manager.list()).toEqual([]);
+    await manager.closeAll();
+    expect(fs.existsSync(second.workspaceDir)).toBe(false);
+    expect(events).not.toContain('exit-api');
+  });
+
+  it('kind/packageName 从清单推断，显式包名冲突时不产生临时目录', async () => {
     const root = makeTempDir('syd-mgr-infer-');
     const source = createSourceWorkspace(root);
     const themeWt = path.join(root, 'wt-theme');
@@ -408,11 +582,14 @@ describe('SandboxManager 生命周期（fake 内核进程）', () => {
     fs.writeFileSync(path.join(themeWt, 'public', 'theme.json'), JSON.stringify({ name: 'DevTheme' }), 'utf8');
     const { manager } = setupFakeManager({ tmpRoot: root });
 
+    await expect(manager.start({ worktree: themeWt, sourceWorkspace: source, packageName: 'OtherTheme' }))
+      .rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(fs.existsSync(path.join(root, 'siyuan-devtools-sandboxes'))).toBe(false);
     const info = await manager.start({ worktree: themeWt, sourceWorkspace: source });
     expect(info.kind).toBe('theme');
     expect(info.packageName).toBe('DevTheme');
     expect(fs.existsSync(path.join(info.workspaceDir, 'data', 'themes', 'OtherTheme'))).toBe(true);
-    expect(fs.existsSync(path.join(info.workspaceDir, 'data', 'themes', 'DevTheme'))).toBe(false);
+    expect(fs.readdirSync(info.installDir)).toEqual([]);
     await manager.closeAll();
     expect(manager.list()).toEqual([]);
   });

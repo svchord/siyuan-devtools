@@ -9,6 +9,8 @@ export interface CliArguments {
   viewport?: string;
   workspace?: string;
   electronPath?: string;
+  kernelPath?: string;
+  sandboxOnly?: boolean;
   electronPort?: number;
   electronCdpUrl?: string;
   browserChannel?: string;
@@ -48,6 +50,14 @@ export const mcpOptions: Record<string, Options> = {
   electronPath: {
     type: 'string',
     describe: 'SiYuan 桌面客户端可执行文件路径（默认自动发现）',
+  },
+  sandboxOnly: {
+    type: 'boolean',
+    describe: '限制工具只打开本会话沙盒的 Chrome 页面，禁用桌面连接和共享目录',
+  },
+  kernelPath: {
+    type: 'string',
+    describe: '沙盒 SiYuan-Kernel 可执行文件路径（默认从桌面端安装目录发现）',
   },
   electronPort: {
     type: 'number',

@@ -1,4 +1,5 @@
 /** MCP Server 创建与 stdio 启动入口（供 bin 入口脚本和测试内部使用，非 npm 库导入入口）。 */
+import { SHUTDOWN_TIMEOUT_MS } from './utils/shutdown.ts';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { ServerConfig } from './config/ServerConfig.ts';
 import { McpContext } from './McpContext.ts';
@@ -35,7 +36,7 @@ export async function startStdioServer(
     const timer = setTimeout(() => {
       log('Shutdown timeout exceeded, forcing exit');
       process.exit(0);
-    }, 5_000);
+    }, SHUTDOWN_TIMEOUT_MS);
     timer.unref();
     void cleanup().finally(() => {
       clearTimeout(timer);
