@@ -104,9 +104,6 @@ export interface McpPageOptions {
   viewport: Viewport;
   device: string | null;
   deviceProfile: DeviceProfile | null;
-  /** 初始的显式外观 override（只来自调用方请求，不是从页面读到的现状）。 */
-  theme: ThemeMode | null;
-  density: Density | null;
   /** 在受限会话中检查显式导航的目标。 */
   checkNavigation?: (url: string) => void;
   allowInsecure: boolean;
@@ -161,13 +158,17 @@ export class McpPage {
   private disposePromise: Promise<void> | null = null;
   /** 主 frame 导航后旧 uid 一律失效。 */
   private readonly onFrameNavigated = (frame: Frame): void => {
-    if (frame === this.page.mainFrame()) this.snapshots.invalidate();
+    if (frame === this.page.mainFrame()) {
+      this.snapshots.invalidate();
+      this.documentAppearance = null;
+    }
   };
-  private appearanceReplayChain: Promise<void> = Promise.resolve();
+  /** 初始外观、显式导航与 load 共享当前主文档的一次回放。 */
+  private documentAppearance: Promise<void> | null = null;
   /** 内核广播 reloadui 等外部刷新触发 load 时，等思源就绪后回放本页外观 override。 */
   private readonly onPageLoad = (): void => {
     if (!this.overrides.theme && !this.overrides.density) return;
-    void this.applyAppearanceOverrides({ afterExternalLoad: true }).catch(() => undefined);
+    void this.applyAppearanceOverrides(true).catch(() => undefined);
   };
   private readonly onPageClosed = (): void => {
     this.onClose?.();
@@ -210,8 +211,6 @@ export class McpPage {
       page: options.page,
       frontend: options.frontend,
       initialViewport: options.viewport,
-      initialTheme: options.theme,
-      initialDensity: options.density,
       applyViewport: (viewport) => this.applyViewport(viewport),
       settle: () => this.settle(),
       onViewportObserved: (viewport) => {
@@ -249,7 +248,11 @@ export class McpPage {
   }
 
   async waitSetup(): Promise<void> {
-    if (!this.setupSettled) await this.untilDialog(() => this.setupPromise);
+    if (this.setupSettled && !this.documentAppearance) return;
+    await this.untilDialog(async () => {
+      if (!this.setupSettled) await this.setupPromise;
+      await this.documentAppearance?.catch(() => undefined);
+    });
   }
 
   /** 只中断对后台任务和只读元数据的等待，让后续 handle_dialog 能获得队列。 */
@@ -339,22 +342,33 @@ export class McpPage {
 
   /** 应用调用方显式请求的外观 override（懒捕获 baseline；只记录传入的字段）。 */
   async applyInitialAppearance(theme: ThemeMode | null, density: Density | null): Promise<void> {
-    await this.appearance.applyInitial(theme, density);
+    if (theme === null && density === null) return;
+    await this.trackAppearance(this.appearance.applyInitial(theme, density));
   }
 
-  /** 串行回放已请求的外观 override，避免外部 load 回放与 navigate 回放并发换样式表。 */
-  private applyAppearanceOverrides(options: { afterExternalLoad?: boolean } = {}): Promise<void> {
-    const run = this.appearanceReplayChain.then(async () => {
-      if (options.afterExternalLoad) {
-        if (!this.overrides.theme && !this.overrides.density) return;
+  private async trackAppearance(task: Promise<void>): Promise<void> {
+    this.documentAppearance = task;
+    try {
+      await task;
+    } catch (cause) {
+      // load 超时后显式导航仍可重试。旧文档的失败不能清掉新文档的回放。
+      if (this.documentAppearance === task) this.documentAppearance = null;
+      throw cause;
+    }
+  }
+
+  private applyAppearanceOverrides(external = false): Promise<void> {
+    if (this.documentAppearance) return this.documentAppearance;
+    const run = async () => {
+      if (external) {
         if (this.page.isClosed() || !isSiyuanFrontendUrl(this.page.url())) return;
-        await this.maybeWaitForReady(10_000).catch(() => undefined);
-        if (this.page.isClosed() || !isSiyuanFrontendUrl(this.page.url())) return;
+        await this.maybeWaitForReady(10_000);
+        if (this.documentAppearance !== task || this.page.isClosed()) return;
       }
       await this.appearance.reapplyOverrides();
-    });
-    this.appearanceReplayChain = run.catch(() => undefined);
-    return run;
+    };
+    const task = run();
+    return this.trackAppearance(task);
   }
 
   /** 关闭该页时是否需要真实关闭底层页面（browser 关闭标签页；electron 只解除 MCP 跟踪）。 */

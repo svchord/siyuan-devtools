@@ -12,7 +12,8 @@ export const scenario = {
 
     // 显式 launch_client（幂等 attach 优先，未运行时 launch），再用默认 electron new_page 采纳主窗口。
     const launched = await json('launch_client', {});
-    assert.match(launched.kernelUrl, /^http:\/\/127\.0\.0\.1:\d+$/);
+    assert.match(launched.kernelUrl, /^https?:\/\/127\.0\.0\.1:\d+$/);
+    assert.equal(launched.kernelUrl, new URL(launched.page.url).origin);
     assert.ok(launched.page.pageId > 0);
 
     const created = await json('new_page', {});

@@ -163,8 +163,6 @@ describe('DialogCollector', () => {
       device: null,
       deviceProfile: null,
       allowInsecure: false,
-      theme: null,
-      density: null,
     });
     for (let i = 1; i <= 3; i += 1) {
       emitter.emit('dialog', makeDialog({ type: 'alert', message: `延迟 ${i}` }).dialog);

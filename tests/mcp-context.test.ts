@@ -92,7 +92,6 @@ function fakeBrowserManager(pages: Page[] = []) {
     endpoint: 'http://127.0.0.1:51501',
   };
   const manager = {
-    resolveBrowserUrl: vi.fn(async () => DESKTOP_URL),
     getContext: vi.fn(async (name: string | null) => ({
       context,
       key: name ?? '__default__',
@@ -303,6 +302,27 @@ describe('McpContext lifecycle', () => {
 
     await expect(context.close()).resolves.toBeUndefined();
     expect(fake.stub.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('反复关闭隔离上下文时同步释放发现监听器和清理回调', async () => {
+    const fake = fakeBrowserManager([]);
+    const context = createContext(fake.manager);
+    for (let i = 0; i < 3; i++) {
+      const page = fakePage({ url: DESKTOP_URL });
+      const group = Object.assign(new EventEmitter(), {
+        newPage: async () => page.page,
+        newCDPSession: async () => ({ send: async () => undefined, detach: async () => undefined }),
+      });
+      fake.stub.getContext.mockResolvedValueOnce({ context: group as unknown as BrowserContext, key: 'isolated' });
+      await context.newPage({ target: 'browser', isolatedContext: 'isolated' });
+      expect(group.listenerCount('page')).toBe(1);
+      group.emit('close');
+      expect(group.listenerCount('page')).toBe(0);
+      expect(group.listenerCount('close')).toBe(0);
+      expect(context['discoveryDisposers'].size).toBe(0);
+      await page.page.close();
+    }
+    await context.close();
   });
 
   it('browser context 出现新页面时自动注册，不抢占当前选中页', async () => {

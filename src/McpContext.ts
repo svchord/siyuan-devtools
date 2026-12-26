@@ -8,10 +8,9 @@ import { BrowserManager, type ElectronConnection } from './BrowserManager.ts';
 import { deviceNameFor, deviceProfile, type DeviceProfile } from './config/device.ts';
 import { ServerConfig } from './config/ServerConfig.ts';
 import { resolveTargetChoice, type TargetKind } from './config/target.ts';
-import { detectFrontendFromUrl, validateUrl, type Frontend } from './config/url.ts';
+import { detectFrontendFromUrl, frontendUrl, validateUrl, type Frontend } from './config/url.ts';
 import { parseViewport, viewportFor, type Viewport } from './config/viewport.ts';
 import { McpPage } from './McpPage.ts';
-import type { Density, ThemeMode } from './page-scripts/types.ts';
 import { PageRegistry } from './page/PageRegistry.ts';
 import type { ElectronMode, NewPageArgs, PageInfo } from './types.ts';
 import { SandboxManager, type SandboxInfo, type SandboxStartArgs, type SandboxStopResult } from './sandbox/SandboxManager.ts';
@@ -50,7 +49,7 @@ export class McpContext {
   private readonly pageTaskQueues = new Map<number, TaskQueue>();
   private readonly watchedContexts = new WeakSet<BrowserContext>();
   private readonly watchedElectronApps = new WeakSet<ElectronApplication>();
-  private readonly discoveryDisposers: Array<() => void> = [];
+  private readonly discoveryDisposers = new Set<() => void>();
   private readonly pendingAdoptions = new WeakMap<Page, Promise<McpPage | null>>();
   /** electron close_page 只解除 MCP 跟踪后，避免自动发现把同一窗口重新注册回来。 */
   private readonly dismissedPages = new WeakSet<Page>();
@@ -119,9 +118,14 @@ export class McpContext {
       this.scheduleDiscovery(page, meta);
     };
     context.on('page', onPage);
-    this.discoveryDisposers.push(() => {
+    const dispose = () => {
+      this.discoveryDisposers.delete(dispose);
+      this.watchedContexts.delete(context);
       context.off('page', onPage);
-    });
+      context.off('close', dispose);
+    };
+    this.discoveryDisposers.add(dispose);
+    context.on('close', dispose);
   }
 
   private watchElectronConnection(conn: ElectronConnection): void {
@@ -138,9 +142,14 @@ export class McpContext {
         this.scheduleDiscovery(page, meta);
       };
       conn.app.on('window', onWindow);
-      this.discoveryDisposers.push(() => {
+      const dispose = () => {
+        this.discoveryDisposers.delete(dispose);
+        this.watchedElectronApps.delete(conn.app);
         conn.app.off('window', onWindow);
-      });
+        conn.app.off('close', dispose);
+      };
+      this.discoveryDisposers.add(dispose);
+      conn.app.on('close', dispose);
       return;
     }
     const meta: PageDiscoveryMeta = {
@@ -186,8 +195,6 @@ export class McpContext {
     viewport: Viewport;
     device?: string | null;
     deviceProfile?: DeviceProfile | null;
-    theme?: ThemeMode | null;
-    density?: Density | null;
   }): McpPage {
     const { meta } = input;
     return new McpPage({
@@ -201,8 +208,6 @@ export class McpContext {
       viewport: { ...input.viewport },
       device: input.device ?? null,
       deviceProfile: input.deviceProfile ?? null,
-      theme: input.theme ?? null,
-      density: input.density ?? null,
       allowInsecure: this.config.allowInsecure,
       pathPolicy: this.pathPolicy,
       ...(this.config.sandboxOnly ? {
@@ -527,7 +532,6 @@ export class McpContext {
 
   async listPages(): Promise<PageInfo[]> {
     this.assertOpen();
-    // 有界并行读取：页面数很少，但避免顺序等待各自的 evaluate。
     return await Promise.all(this.registry.list().map((entry) => entry.info(entry.id === this.registry.selectedId)));
   }
 
@@ -545,11 +549,9 @@ export class McpContext {
     const parsedViewport = args.viewport ? parseViewport(args.viewport) : undefined;
     const deviceName = deviceNameFor(frontend, args.device ?? null);
     const profile = deviceName ? deviceProfile(deviceName) : null;
-    const explicitUrl = args.url
-      ? validateUrl(args.url, { allowInsecure: this.config.allowInsecure })
-      : null;
     const timeout = args.timeout ?? READY_TIMEOUT_MS;
 
+    const explicitUrl = args.url ? validateUrl(args.url, { allowInsecure: this.config.allowInsecure }) : null;
     if (target === 'electron') {
       if (this.config.sandboxOnly) throw new UserError('沙盒模式禁用桌面连接', 'SANDBOX_ONLY');
       // resolveTargetChoice 已保证 target=electron 时 frontend 固定为 app，并拒绝了非 app 前端。
@@ -572,9 +574,10 @@ export class McpContext {
       );
     }
     const viewport = parsedViewport ?? this.config.viewport ?? viewportFor(frontend);
-    const candidateUrl = explicitUrl ?? this.defaultBrowserUrl(frontend);
-    if (this.config.sandboxOnly) this.checkSandboxUrl(candidateUrl ?? '');
-    const url = await this.browserManager.resolveBrowserUrl(frontend, candidateUrl);
+    const url = explicitUrl ?? frontendUrl(frontend, this.defaultBrowserUrl(frontend), {
+      allowInsecure: this.config.allowInsecure, port: this.config.port,
+    });
+    if (this.config.sandboxOnly) this.checkSandboxUrl(url);
     const { context, key } = await this.browserManager.getContext(args.isolatedContext ?? null);
     const browserMeta: PageDiscoveryMeta = {
       target: 'browser',
@@ -599,8 +602,6 @@ export class McpContext {
       viewport,
       device: deviceName,
       deviceProfile: profile,
-      theme: args.theme ?? null,
-      density: args.density ?? null,
     });
     const previousSelected = this.registry.selectedId;
     this.registry.register(entry);
@@ -608,8 +609,12 @@ export class McpContext {
     this.initializingPages.add(id);
     try {
       await entry.initialize();
-      await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+      // 直接使用导航响应，避免预探测消耗一次性 URL 或额外占用超时。
+      const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
       if (this.config.sandboxOnly) this.checkSandboxUrl(page.url(), page);
+      if (response && response.status() >= 500) {
+        throw new EnvironmentError('思源服务返回 HTTP ' + response.status(), 'SIYUAN_SERVER_UNAVAILABLE');
+      }
       await entry.maybeWaitForReady(timeout);
       await entry.applyInitialAppearance(args.theme ?? null, args.density ?? null);
       if (page.isClosed() || !this.registry.has(id)) {
@@ -621,7 +626,11 @@ export class McpContext {
       await entry.dispose().catch(() => undefined);
       await page.close().catch(() => undefined);
       await this.releaseContextIfUnused(key);
-      if (cause instanceof UserError) throw cause;
+      if (cause instanceof UserError || cause instanceof EnvironmentError) throw cause;
+      if (/net::ERR_(?:CONNECTION_|ADDRESS_|NAME_NOT_RESOLVED|UNSAFE_PORT|EMPTY_RESPONSE|TIMED_OUT|PROXY_CONNECTION_)/.test(describeError(cause))) {
+        throw new EnvironmentError('无法连接思源服务，请检查 url 或先调用 launch_client / sandbox_start。' +
+          describeError(cause), 'SIYUAN_SERVER_UNAVAILABLE');
+      }
       throw new UserError(`打开页面失败：${describeError(cause)}`, 'NAVIGATION_ERROR');
     } finally {
       this.initializingPages.delete(id);
@@ -713,7 +722,7 @@ export class McpContext {
   }
 
   async #close(): Promise<void> {
-    for (const dispose of this.discoveryDisposers.splice(0)) {
+    for (const dispose of this.discoveryDisposers) {
       try {
         dispose();
       } catch {

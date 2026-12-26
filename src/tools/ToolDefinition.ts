@@ -86,11 +86,8 @@ type InputContextToolDefinition<Shape extends ZodRawShape> = Omit<
 >;
 type InputPageToolDefinition<Shape extends ZodRawShape> = Omit<
   PageToolDefinition<Shape>,
-  'inputSchema' | 'kind' | 'concurrency'
-> & {
-  /** 页面工具默认按页串行；会竞争共享窗口/全局状态时显式声明为 exclusive。 */
-  concurrency?: ToolConcurrency;
-};
+  'inputSchema' | 'kind'
+>;
 
 /** 上下文/生命周期工具：handler 直接拿到 McpContext。 */
 export function defineTool<Shape extends ZodRawShape>(inputSchema: Shape) {
@@ -109,13 +106,12 @@ export function definePageTool<Shape extends PageInputSchema>(inputSchema: Shape
     ...definition,
     kind: 'page',
     inputSchema,
-    concurrency: definition.concurrency ?? 'page',
   });
 }
 
 export const targetFields = {
   uid: z.string().min(1).optional().describe('take_snapshot 的 uid（推荐）'),
-  selector: z.string().min(1).optional().describe('CSS 选择器（唯一命中，与 uid 互斥）'),
+  selector: z.string().min(1).optional().describe('CSS 选择器（唯一命中，与 uid 和语义定位互斥）'),
   blockId: z.string().min(1).optional().describe('思源块 ID（data-node-id）'),
   dataType: z.string().min(1).optional().describe('思源 data-type（如 NodeParagraph）'),
   dataSubtype: z.string().min(1).optional().describe('思源 data-subtype（如 h2）'),
@@ -130,13 +126,7 @@ export const dialogFields = {
   promptText: z.string().optional().describe('accept 时传给 prompt 的文本'),
 };
 
-export const targetObject = z.object({
-  uid: z.string().min(1).optional().describe('take_snapshot 返回的元素 uid'),
-  selector: z.string().min(1).optional().describe('CSS 选择器；与 uid/语义定位互斥'),
-  blockId: z.string().min(1).optional().describe('思源块 ID（data-node-id）'),
-  dataType: z.string().min(1).optional().describe('思源 data-type（如 NodeParagraph）'),
-  dataSubtype: z.string().min(1).optional().describe('思源 data-subtype（如 h2）'),
-});
+export const targetObject = z.object(targetFields);
 
 /** 页面级工具的 pageId：可省略，缺省使用 select_page 选中的页面。 */
 export const pageIdField = z

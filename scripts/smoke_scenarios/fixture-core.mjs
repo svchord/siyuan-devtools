@@ -15,6 +15,12 @@ export const scenario = {
     // pageId 可省略：缺省使用 select_page 选中的当前页（new_page 已把新页设为选中页）。
     assert.match(textOf(await call('take_snapshot', { maxElements: 10 })), /\[uid=\d+_\d+\]/);
 
+    const once = await json('new_page', {
+      target: 'browser', url: new URL('/once', fixtureUrl).href, timeout: 6000,
+    });
+    assert.equal(once.page.title, 'request-1', 'slow single-use URL must be fetched only once');
+    await json('close_page', { pageId: once.page.pageId });
+
     const navigated = await json('navigate_page', { pageId, type: 'url', url: fixtureUrl });
     assert.equal(navigated.page.url, fixtureUrl);
     const fixtureWait = await json('wait_for', { pageId, text: ['交互夹具'], visible: true, timeout: 5000 });

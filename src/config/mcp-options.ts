@@ -77,11 +77,11 @@ export const mcpOptions: Record<string, Options> = {
   },
   allowUnrestrictedPaths: {
     type: 'boolean',
-    describe: '允许 take_screenshot 的 filePath 写入任意路径（默认只允许 cwd、系统临时目录与 --filesystem-root）',
+    describe: '允许 take_screenshot 写入和 upload_file 读取任意路径（默认只允许 cwd、系统临时目录与 --filesystem-root）',
   },
   filesystemRoot: {
     type: 'string',
-    describe: '额外允许 take_screenshot 写入的根目录（默认允许 cwd 与系统临时目录）',
+    describe: '额外允许 take_screenshot 写入和 upload_file 读取的根目录（默认允许 cwd 与系统临时目录）',
   },
   logFile: {
     type: 'string',

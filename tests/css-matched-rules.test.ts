@@ -210,8 +210,6 @@ function setup(options: {
     viewport: { width: 1280, height: 720 },
     device: null,
     deviceProfile: null,
-    theme: null,
-    density: null,
     allowInsecure: false,
   });
   return { mcpPage, send, newCDPSession };

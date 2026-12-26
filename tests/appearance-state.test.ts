@@ -19,25 +19,29 @@ function setup(behavior: SetupBehavior = {}) {
     themeMode: 'light',
     uiDensity: behavior.initialDensity ?? 'default',
   };
-  const page = {
-    on() {
-      return page;
-    },
-    off() {
-      return page;
-    },
-    url: () => 'http://127.0.0.1:6806/stage/build/app/',
+  const frontend = behavior.frontend ?? 'app';
+  const frame = { url: () => `http://127.0.0.1:6806/stage/build/${frontend}/` };
+  const emitter = new EventEmitter();
+  const page = Object.assign(emitter, {
+    mainFrame: () => frame,
+    isClosed: () => false,
+    url: frame.url,
     title: async () => 'SiYuan',
-    reload: async () => undefined,
+    reload: async () => {
+      emitter.emit('framenavigated', frame);
+      emitter.emit('load');
+    },
     waitForFunction: async () => undefined,
     evaluate: async (fn: (...args: never[]) => unknown, arg?: unknown) => {
       const name = fn?.name;
       if (name === 'readAppearance') {
         return {
-          frontend: 'app',
+          frontend,
           themeMode: state.themeMode,
           uiDensity: state.uiDensity,
-          url: 'http://127.0.0.1:6806/stage/build/app/',
+          mode: state.themeMode === 'dark' ? 1 : 0,
+          compactMode: state.uiDensity === 'compact',
+          url: frame.url(),
           title: 'SiYuan',
           viewport: { width: 1280, height: 800, dpr: 1 },
         };
@@ -55,7 +59,7 @@ function setup(behavior: SetupBehavior = {}) {
       }
       return undefined;
     },
-  };
+  });
   const mcpPage = new McpPage({
     id: 1,
     page: page as unknown as Page,
@@ -63,15 +67,13 @@ function setup(behavior: SetupBehavior = {}) {
     contextKey: '__default__',
     target: 'browser',
     electronMode: null,
-    frontend: behavior.frontend ?? 'app',
+    frontend,
     viewport: { width: 1280, height: 800 },
     device: null,
     deviceProfile: null,
-    theme: null,
-    density: null,
     allowInsecure: false,
   });
-  return { mcpPage, applied, state };
+  return { mcpPage, applied, state, page };
 }
 
 afterEach(() => {
@@ -121,60 +123,56 @@ describe('外观状态 requested vs observed', () => {
     expect(info.overrides).toEqual(EMPTY_OVERRIDES);
   });
 
-  it('内核广播 reloadui 触发的外部 load 自动回放本页 theme/density override', async () => {
-    const emitter = new EventEmitter();
-    const applied: string[] = [];
-    const state = { themeMode: 'light', uiDensity: 'default' };
-    const page = Object.assign(emitter, {
-      url: () => 'http://127.0.0.1:6806/stage/build/desktop/',
-      mainFrame: () => ({}),
-      isClosed: () => false,
-      title: async () => 'SiYuan',
-      waitForFunction: async () => undefined,
-      evaluate: async (fn: { name?: string }, arg?: unknown) => {
-        if (fn?.name === 'readAppearance') {
-          return {
-            frontend: 'desktop',
-            themeMode: state.themeMode,
-            uiDensity: state.uiDensity,
-            mode: state.themeMode === 'dark' ? 1 : 0,
-            compactMode: state.uiDensity === 'compact',
-            url: 'http://127.0.0.1:6806/stage/build/desktop/',
-            title: 'SiYuan',
-            viewport: { width: 1280, height: 800, dpr: 1 },
-          };
-        }
-        if (fn?.name === 'applyTheme') {
-          applied.push(`theme:${String(arg)}`);
-          state.themeMode = String(arg);
-          return { ok: true };
-        }
-        if (fn?.name === 'applyDensity') {
-          applied.push(`density:${String(arg)}`);
-          state.uiDensity = String(arg);
-          return { ok: true };
-        }
-        return undefined;
-      },
+  it('复用窗口时切换外观失败，不把失败的主题或密度带入下一次回放', async () => {
+    const behavior: SetupBehavior = {};
+    const { mcpPage, applied, page } = setup(behavior);
+    await mcpPage.applyInitialAppearance('light', null);
+    behavior.theme = 'fail';
+    await expect(mcpPage.applyInitialAppearance('dark', 'compact')).rejects.toMatchObject({
+      code: 'PAGE_ACTION_FAILED',
     });
-    const mcpPage = new McpPage({
-      id: 1,
-      page: page as unknown as Page,
-      context: {} as BrowserContext,
-      contextKey: '__default__',
-      target: 'browser',
-      electronMode: null,
-      frontend: 'desktop',
-      viewport: { width: 1280, height: 800 },
-      device: null,
-      deviceProfile: null,
-      theme: null,
-      density: null,
-      allowInsecure: false,
-    });
-
-    await mcpPage.emulate({ theme: 'dark', density: 'compact' });
+    expect(mcpPage.overrides).toEqual({ ...EMPTY_OVERRIDES, theme: 'light' });
+    expect(applied).toEqual(['theme:light', 'theme:dark', 'theme:light']);
+    behavior.theme = 'ok';
     applied.length = 0;
+    page.emit('framenavigated', page.mainFrame());
+    page.emit('load');
+    await mcpPage.waitSetup();
+    expect(applied).toEqual(['theme:light']);
+    await mcpPage.dispose();
+  });
+
+  it('load 等待超时后，仍允许同一文档的显式导航在就绪后回放外观', async () => {
+    const { mcpPage, applied, page } = setup();
+    await mcpPage.applyInitialAppearance('dark', null);
+    applied.length = 0;
+    vi.spyOn(mcpPage, 'maybeWaitForReady').mockRejectedValueOnce(new Error('load timeout'));
+    const reload = page.reload;
+    page.reload = async () => {
+      await reload();
+      await mcpPage.waitSetup();
+    };
+    await mcpPage.navigate({ type: 'reload', timeout: 30_000 });
+    expect(applied).toEqual(['theme:dark']);
+    await mcpPage.dispose();
+  });
+
+  it('内核广播 reloadui 触发的外部 load 自动回放本页 theme/density override', async () => {
+    const { mcpPage, applied, state, page: emitter } = setup({ frontend: 'desktop' });
+    const frame = emitter.mainFrame();
+
+    emitter.emit('framenavigated', frame);
+    emitter.emit('load');
+    await mcpPage.applyInitialAppearance('dark', 'compact');
+    emitter.emit('load');
+    await mcpPage.waitSetup();
+    expect(applied).toEqual(['theme:dark', 'density:compact']);
+    applied.length = 0;
+    await mcpPage.navigate({ type: 'reload' });
+    await mcpPage.waitSetup();
+    expect(applied).toEqual(['theme:dark', 'density:compact']);
+    applied.length = 0;
+    emitter.emit('framenavigated', frame);
     // 模拟内核 reloadui 广播导致的 location.reload：内核 conf 把外观重置回 light/default。
     state.themeMode = 'light';
     state.uiDensity = 'default';
@@ -264,8 +262,6 @@ describe('emulate 整组替换', () => {
       } as unknown as Page,
       frontend: 'app',
       initialViewport: { width: 1600, height: 1000 },
-      initialTheme: null,
-      initialDensity: null,
       applyViewport: async (viewport) => {
         appliedViewports.push(viewport);
         actualViewport = { ...viewport };
@@ -306,8 +302,6 @@ describe('density 非循环交叉校验', () => {
       } as unknown as Page,
       frontend: 'desktop',
       initialViewport: { width: 1280, height: 800 },
-      initialTheme: null,
-      initialDensity: null,
       applyViewport: async (viewport) => viewport,
       settle: async () => undefined,
     });

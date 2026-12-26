@@ -66,7 +66,8 @@ try {
 
   const launched = await json('launch_client', { workspace: smokeWorkspace });
   assert.equal(launched.mode, 'launch');
-  assert.match(launched.kernelUrl, /^http:\/\/127\.0\.0\.1:\d+$/);
+  assert.match(launched.kernelUrl, /^https?:\/\/127\.0\.0\.1:\d+$/);
+  assert.equal(launched.kernelUrl, new URL(launched.page.url).origin);
 
   // 已连接桌面端后，默认目标 new_page 直接采纳主窗口。
   const created = await json('new_page', { workspace: smokeWorkspace });

@@ -123,8 +123,6 @@ describe('ConsoleCollector', () => {
       viewport: { width: 1280, height: 720 },
       device: null,
       deviceProfile: null,
-      theme: null,
-      density: null,
       allowInsecure: false,
     });
     emitter.emit('console', makeConsoleMessage({ type: 'error', text: 'boom', lineNumber: 9, columnNumber: 5 }));

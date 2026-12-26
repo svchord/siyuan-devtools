@@ -6,7 +6,14 @@ import type { AnyToolDefinition } from './ToolDefinition.ts';
 export function toolSchemaHash(tool: AnyToolDefinition): string {
   const payload = {
     name: tool.name,
-    schema: z.toJSONSchema(z.object(tool.inputSchema), { io: 'input' }),
+    schema: z.toJSONSchema(z.object(tool.inputSchema), {
+      io: 'input',
+      // 只删 schema 注解，保留恰好叫 description 或 title 的输入字段。
+      override({ jsonSchema }) {
+        delete jsonSchema.description;
+        delete jsonSchema.title;
+      },
+    }),
   };
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 16);
 }

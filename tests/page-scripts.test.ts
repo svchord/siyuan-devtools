@@ -149,8 +149,6 @@ function newFakeMcpPage(pageOverrides: Record<string, unknown>): McpPage {
     viewport: { width: 1200, height: 800 },
     device: null,
     deviceProfile: null,
-    theme: null,
-    density: null,
     allowInsecure: false,
   });
 }

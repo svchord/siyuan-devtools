@@ -5,6 +5,7 @@ import type { NetworkRequestDetail, NetworkRequestSummary, NetworkResponseBody }
 import { describeError } from '../utils/errors.ts';
 import { PageCollector } from './PageCollector.ts';
 
+const NETWORK_BODY_CACHE_BYTES = 8 * 1024 * 1024;
 const NETWORK_AUTO_CAPTURE_BYTES = 512 * 1024;
 const NETWORK_BODY_INLINE_BYTES = 8 * 1024;
 const NETWORK_BODY_PREVIEW_CHARS = 2000;
@@ -132,6 +133,14 @@ async function buildResponseBody(
 export class NetworkCollector extends PageCollector<NetworkItem> {
   private readonly byRequest = new WeakMap<Request, NetworkItem>();
   private nextId = 1;
+  private cachedBytes = 0;
+  private pendingBytes = 0;
+
+  private release(item: NetworkItem): void {
+    this.byRequest.delete(item.request);
+    this.cachedBytes -= item.bodyBuffer?.length ?? 0;
+    item.bodyBuffer = null;
+  }
 
   private readonly onRequest = (request: Request): void => {
     const redirectedFrom = request.redirectedFrom();
@@ -162,6 +171,7 @@ export class NetworkCollector extends PageCollector<NetworkItem> {
       bodyPromise: null,
       bodyError: null,
     };
+    if (this.items.length >= this.maxItems && this.items[0]) this.release(this.items[0]);
     this.byRequest.set(request, item);
     this.push(item);
   };
@@ -179,10 +189,12 @@ export class NetworkCollector extends PageCollector<NetworkItem> {
     }
     const mime = mimeTypeOf(item.responseHeaders);
     const length = contentLengthOf(item.responseHeaders);
-    // 常见文本响应（尤其 XHR/fetch/document）提前缓存，避免导航后浏览器释放响应体；
-    // 大响应或二进制响应仍按需读取，避免把几百 KB 资源全部留在内存里。
-    if (isTextMime(mime) && (length === null || length <= NETWORK_AUTO_CAPTURE_BYTES)) {
-      void this.loadBody(item);
+    // 只预取有明确未压缩长度的小文本，并把在途请求计入预算。
+    if (isTextMime(mime) && length !== null && length > 0 && length <= NETWORK_AUTO_CAPTURE_BYTES &&
+        !headerValue(item.responseHeaders, 'content-encoding') &&
+        this.cachedBytes + this.pendingBytes + length <= NETWORK_BODY_CACHE_BYTES) {
+      this.pendingBytes += length;
+      void this.loadBody(item).finally(() => { this.pendingBytes -= length; });
     }
   };
 
@@ -221,13 +233,20 @@ export class NetworkCollector extends PageCollector<NetworkItem> {
       item.bodyPromise = response
         .body()
         .then((buffer) => {
-          item.bodyBuffer = buffer;
+          // 以实际字节数为准。已淘汰的请求即便稍后完成，也不能重新占用缓存。
+          if (buffer.length <= NETWORK_AUTO_CAPTURE_BYTES &&
+              this.cachedBytes + buffer.length <= NETWORK_BODY_CACHE_BYTES &&
+              this.byRequest.has(item.request)) {
+            item.bodyBuffer = buffer;
+            this.cachedBytes += buffer.length;
+          }
           return buffer;
         })
         .catch((cause: unknown) => {
           item.bodyError = describeError(cause);
           return null;
-        });
+        })
+        .finally(() => { item.bodyPromise = null; });
     }
     return item.bodyPromise;
   }
@@ -318,6 +337,7 @@ export class NetworkCollector extends PageCollector<NetworkItem> {
     this.page.off('response', this.onResponse);
     this.page.off('requestfinished', this.onRequestFinished);
     this.page.off('requestfailed', this.onRequestFailed);
+    for (const item of this.items) this.release(item);
     this.clear();
   }
 }

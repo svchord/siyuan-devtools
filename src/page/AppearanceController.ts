@@ -37,8 +37,6 @@ export interface AppearanceControllerOptions {
   page: Page;
   frontend: Frontend;
   initialViewport: Viewport;
-  initialTheme: ThemeMode | null;
-  initialDensity: Density | null;
   /** 应用视口并落定（由 McpPage 提供，内部会更新 viewport 缓存）。 */
   applyViewport: (viewport: Viewport) => Promise<Viewport>;
   settle: () => Promise<void>;
@@ -113,11 +111,7 @@ export class AppearanceController {
     this.#applyViewport = options.applyViewport;
     this.#settle = options.settle;
     this.#onViewportObserved = options.onViewportObserved;
-    this.#overrides = {
-      ...EMPTY_OVERRIDES,
-      theme: options.initialTheme,
-      density: options.initialDensity,
-    };
+    this.#overrides = { ...EMPTY_OVERRIDES };
     this.#initialViewport = options.initialViewport;
   }
 
@@ -168,17 +162,29 @@ export class AppearanceController {
   async applyInitial(theme: ThemeMode | null, density: Density | null): Promise<void> {
     // 只记录调用方显式给出的 override；null 表示“不覆盖”，不再把读到的现状写回状态。
     if (theme === null && density === null) return;
-    if (theme !== null) this.#overrides.theme = theme;
-    if (density !== null) this.#overrides.density = density;
-    await this.reapplyOverrides();
+    const next = {
+      ...this.#overrides,
+      theme: theme ?? this.#overrides.theme,
+      density: density ?? this.#overrides.density,
+    };
+    try {
+      await this.#applyAppearance(next);
+      this.#overrides = next;
+    } catch (cause) {
+      return this.#rollback(next, cause);
+    }
   }
 
   /** 重新应用已请求的外观 override（导航后调用；没有 override 就什么都不做）。 */
-  async reapplyOverrides(): Promise<void> {
-    if (!this.#overrides.theme && !this.#overrides.density) return;
+  reapplyOverrides(): Promise<void> {
+    return this.#applyAppearance(this.#overrides);
+  }
+
+  async #applyAppearance({ theme, density }: EmulationOverrides): Promise<void> {
+    if (!theme && !density) return;
     await this.ensureBaseline();
-    if (this.#overrides.theme) await this.#applyTheme(this.#overrides.theme);
-    if (this.#overrides.density) await this.#applyDensity(this.#overrides.density);
+    if (theme) await this.#applyTheme(theme);
+    if (density) await this.#applyDensity(density);
     await this.#settle();
   }
 
@@ -234,21 +240,21 @@ export class AppearanceController {
       this.#overrides = next;
       return { changes, appearance, overrides: { ...next } };
     } catch (cause) {
-      // 部分步骤失败时尽力回滚到调用前的 override 状态；override 状态只在全部成功后提交。
-      let rollbackError: string | null = null;
-      if (this.#baseline) {
-        try {
-          await this.#applyTarget(previous, next, []);
-          await this.#settle();
-        } catch (error) {
-          rollbackError = describeError(error);
-        }
-      }
-      if (cause instanceof UserError && rollbackError) {
-        throw new UserError(`${cause.message}；回滚到之前外观失败：${rollbackError}`, cause.code);
-      }
-      throw cause;
+      return this.#rollback(next, cause);
     }
+  }
+
+  /** new_page 也可能复用桌面窗口。应用失败后恢复上次成功的设置。 */
+  async #rollback(attempted: EmulationOverrides, cause: unknown): Promise<never> {
+    try {
+      await this.#applyTarget(this.#overrides, attempted, []);
+      await this.#settle();
+    } catch (error) {
+      if (cause instanceof UserError) {
+        throw new UserError(`${cause.message}；回滚到之前外观失败：${describeError(error)}`, cause.code);
+      }
+    }
+    throw cause;
   }
 
   /** 把 target 这组 override 相对 current 状态应用到页面；baseline 缺失时不会调用。 */

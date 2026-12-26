@@ -56,7 +56,7 @@ function fakeCdpBrowser(pages: Page[]) {
   return browser;
 }
 
-describe('BrowserManager 显式桌面连接与纯连接 resolveBrowserUrl', () => {
+describe('BrowserManager 显式桌面连接', () => {
   function makeManager(overrides: Partial<BrowserManagerDependencies> = {}, config = ServerConfig.create({ env: {} })) {
     const launchElectron = vi.fn(async () => fakeElectronApp([fakePageWithUrl(APP_URL)])) as never;
     const deps: BrowserManagerDependencies = {
@@ -153,21 +153,6 @@ describe('BrowserManager 显式桌面连接与纯连接 resolveBrowserUrl', () =
       manager.ensureElectron('D:\\other-ws', 1000, { allowLaunch: false })
     ).rejects.toMatchObject({ code: 'WORKSPACE_MISMATCH' });
   });
-
-  it('resolveBrowserUrl 目标不可达时直接报 SIYUAN_SERVER_UNAVAILABLE，绝不调 ensureElectron', async () => {
-    const { manager, launchElectron } = makeManager();
-    const reachableSpy = vi.spyOn(manager, 'isUrlReachable').mockResolvedValue(false);
-    await expect(
-      manager.resolveBrowserUrl('desktop', 'http://127.0.0.1:16801/stage/build/desktop/')
-    ).rejects.toMatchObject({ code: 'SIYUAN_SERVER_UNAVAILABLE' });
-    await expect(manager.resolveBrowserUrl('desktop', null)).rejects.toMatchObject({
-      code: 'SIYUAN_SERVER_UNAVAILABLE',
-    });
-    expect(launchElectron).not.toHaveBeenCalled();
-
-    reachableSpy.mockResolvedValue(true);
-    await expect(manager.resolveBrowserUrl('desktop', null)).resolves.toBe('http://127.0.0.1:6806/stage/build/desktop/');
-  });
 });
 
 interface FakeBrowserPageHandle {
@@ -234,10 +219,6 @@ function makeFakeBrowserManagerForContext(appPages: Page[]) {
   });
   const app = new EventEmitter() as unknown as ElectronApplication;
   const manager = {
-    resolveBrowserUrl: vi.fn(async (_frontend: string, explicitUrl: string | null) => {
-      if (explicitUrl) return explicitUrl;
-      return 'http://127.0.0.1:6806/stage/build/desktop/';
-    }),
     getContext: vi.fn(async (name: string | null) => ({ context: browserContext, key: name ?? '__default__' })),
     ensureElectron: vi.fn(async () => ({ mode: 'launch', app, workspaceDir: 'D:\\mock-workspace', executablePath: 'fake', endpoint: 'http://127.0.0.1:51501' })),
     waitForAppPages: vi.fn(async () => appPages),
@@ -256,15 +237,15 @@ function createSourceForContext(root: string): string {
 }
 
 describe('McpContext 沙盒与 launch_client 联动', () => {
-  it('launch_client 返回主窗口与真实 kernelUrl 并缓存，后续 browser new_page 复用该内核', async () => {
-    const appPage = makeFakeBrowserPage(APP_URL);
+  it.each(['http', 'https'])('launch_client 和 browser new_page 保留主窗口的 %s 协议和端口', async (scheme) => {
+    const origin = scheme + '://127.0.0.1:6806';
+    const appPage = makeFakeBrowserPage(origin + '/stage/build/app/');
     const browserFake = makeFakeBrowserManagerForContext([appPage.page]);
-    browserFake.stub.resolveBrowserUrl = vi.fn(async (_frontend: string, url: string | null) => url ?? '');
     const context = new McpContext(ServerConfig.create({ env: {} }), () => undefined, browserFake.manager);
 
     const launched = await context.launchClient({ workspace: 'D:\\mock-workspace' });
     expect(launched.mode).toBe('launch');
-    expect(launched.kernelUrl).toBe('http://127.0.0.1:6806');
+    expect(launched.kernelUrl).toBe(origin);
     expect(launched.kernelPort).toBe(6806);
     expect(launched.workspaceDir).toBe('D:\\mock-workspace');
     expect(launched.page.pageId).toBeGreaterThan(0);
@@ -280,8 +261,7 @@ describe('McpContext 沙盒与 launch_client 联动', () => {
 
     // 不传 url 的 browser new_page 应使用 launch_client 缓存的 kernelUrl 拼入口
     const opened = await context.newPage({ target: 'browser' });
-    expect(opened.url).toBe('http://127.0.0.1:6806/stage/build/desktop/');
-    expect(browserFake.stub.resolveBrowserUrl).toHaveBeenCalledWith('desktop', 'http://127.0.0.1:6806/stage/build/desktop/');
+    expect(opened.url).toBe(origin + '/stage/build/desktop/');
     await context.close();
   });
 
@@ -402,7 +382,6 @@ describe('McpContext 沙盒与 launch_client 联动', () => {
     });
 
     const browserFake = makeFakeBrowserManagerForContext([]);
-    browserFake.stub.resolveBrowserUrl = vi.fn(async (_f: string, url: string | null) => url!);
     const context = new McpContext(
       ServerConfig.create({ env: {} }),
       () => undefined,

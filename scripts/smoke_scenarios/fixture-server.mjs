@@ -139,8 +139,17 @@ function fixtureHtml(second = false) {
 }
 
 export async function startFixtureServer() {
+  let once = 0;
   const server = createServer((request, response) => {
     const path = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
+    if (path === '/once') {
+      const n = ++once;
+      setTimeout(() => {
+        response.writeHead(n === 1 ? 200 : 410, { 'content-type': 'text/html' });
+        response.end('<title>request-' + n + '</title>');
+      }, 2100);
+      return;
+    }
     if (path === '/fixture.html') {
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       response.end(fixtureHtml(false));

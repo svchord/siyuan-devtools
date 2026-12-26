@@ -43,6 +43,16 @@ describe('toolSchemaHash', () => {
     expect(first).toBe(expected);
   });
 
+  it('嵌套参数的说明不会影响兼容性，名为 description 的参数仍参与判定', () => {
+    const make = (help: string) => toolWithSchema({
+      target: z.object({ description: z.string().describe(help) }).describe(help),
+    });
+    expect(toolSchemaHash(make('原说明'))).toBe(toolSchemaHash(make('新说明')));
+    expect(toolSchemaHash(make('原说明'))).not.toBe(toolSchemaHash(toolWithSchema({
+      target: z.object({ description: z.number() }),
+    })));
+  });
+
   it('工具名或 inputSchema 字段变化改变该工具 hash；顺序不影响 map', () => {
     const a1 = toolWithSchema({ uid: z.string() }, 'alpha');
     const a2 = toolWithSchema({ uid: z.number() }, 'alpha');
@@ -76,10 +86,9 @@ describe('toolSchemaHash', () => {
   });
 
   it('真实工具集合按工具产出稳定指纹且工具数与契约一致', () => {
-    expect(ALL_TOOLS.length).toBe(29);
     const first = toolSchemaHashes(ALL_TOOLS);
     expect(first).toEqual(toolSchemaHashes(ALL_TOOLS));
-    expect(Object.keys(first)).toHaveLength(29);
+    expect(Object.keys(first)).toHaveLength(ALL_TOOLS.length);
     for (const hash of Object.values(first)) expect(hash).toMatch(HASH_PATTERN);
   });
 });

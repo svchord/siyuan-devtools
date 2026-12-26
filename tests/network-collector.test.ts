@@ -69,6 +69,55 @@ function makeResponse(
 }
 
 describe('NetworkCollector', () => {
+  it('未知长度及压缩响应按需读取，大 body 不通过已完成的 Promise 驻留', async () => {
+    const { page, emitter } = fakePage();
+    const collector = new NetworkCollector(page);
+    const request = makeRequest();
+    const response = makeResponse(request, { body: Buffer.alloc(600 * 1024) });
+    const read = vi.spyOn(response, 'body');
+    emitter.emit('request', request);
+    emitter.emit('response', response);
+    expect(read).not.toHaveBeenCalled();
+    const store = tempStore();
+    await Promise.all([collector.getDetail(1, store), collector.getDetail(1, store)]);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(collector.getById(1)).toMatchObject({ bodyBuffer: null, bodyPromise: null });
+    const compressed = makeRequest();
+    const zipped = makeResponse(compressed, {
+      headers: { 'content-type': 'text/plain', 'content-encoding': 'gzip', 'content-length': '42' },
+    });
+    const unzip = vi.spyOn(zipped, 'body');
+    emitter.emit('request', compressed);
+    emitter.emit('response', zipped);
+    expect(unzip).not.toHaveBeenCalled();
+    collector.dispose();
+  });
+
+  it('每页预取与已缓存响应合计受限，淘汰旧条目后可重新使用预算', async () => {
+    const { page, emitter } = fakePage();
+    const collector = new NetworkCollector(page, 17);
+    const size = 512 * 1024;
+    const send = () => {
+      const req = makeRequest();
+      const response = makeResponse(req, {
+        headers: { 'content-type': 'text/plain', 'content-length': String(size) }, body: Buffer.alloc(size),
+      });
+      const read = vi.spyOn(response, 'body');
+      emitter.emit('request', req);
+      emitter.emit('response', response);
+      return read;
+    };
+    for (let i = 0; i < 16; i++) expect(send()).toHaveBeenCalledOnce();
+    expect(send()).not.toHaveBeenCalled();
+    await Promise.all(collector.getData().map((item) => item.bodyPromise));
+    expect(collector.getData().reduce((sum, item) => sum + (item.bodyBuffer?.length ?? 0), 0)).toBe(8 * 1024 * 1024);
+    expect(send()).toHaveBeenCalledOnce();
+    const late = collector.getById(18)!;
+    collector.dispose();
+    await late.bodyPromise;
+    expect(late.bodyBuffer).toBeNull();
+  });
+
   it('列表返回紧凑摘要，详情返回请求/响应头、POST 数据与内联响应体', async () => {
     const { page, emitter } = fakePage();
     const collector = new NetworkCollector(page);
@@ -228,8 +277,6 @@ describe('NetworkCollector', () => {
       viewport: { width: 1280, height: 720 },
       device: null,
       deviceProfile: null,
-      theme: null,
-      density: null,
       allowInsecure: false,
     });
     const request = makeRequest({ url: 'https://example.test/api/mcp' });

@@ -20,7 +20,7 @@ import {
 } from './config/electron.ts';
 import { getDesktopWorkspaceDir, sameWorkspace } from './kernel.ts';
 import { ServerConfig } from './config/ServerConfig.ts';
-import { frontendUrl, isSiyuanAppUrl, type Frontend } from './config/url.ts';
+import { isSiyuanAppUrl } from './config/url.ts';
 import { DESKTOP_VIEWPORT } from './config/viewport.ts';
 import { EnvironmentError, UserError, describeError } from './utils/errors.ts';
 import { resolve as resolvePath } from 'node:path';
@@ -582,38 +582,6 @@ export class BrowserManager {
     }
     this.electron = launched;
     return launched;
-  }
-
-  async isUrlReachable(url: string, timeoutMs = 2_000): Promise<boolean> {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const response = await fetch(url, { method: 'GET', redirect: 'manual', signal: controller.signal });
-      await response.body?.cancel().catch(() => undefined);
-      return response.status >= 200 && response.status < 500;
-    } catch {
-      return false;
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  /**
-   * browser 模式只连接已在运行的思源内核/页面，不自动拉起桌面客户端或内核。
-   * 目标 URL 不可达时直接报 SIYUAN_SERVER_UNAVAILABLE，提示显式使用 launch_client 或 sandbox_start。
-   */
-  async resolveBrowserUrl(frontend: Frontend, explicitUrl: string | null): Promise<string> {
-    const targetUrl = explicitUrl
-      ? frontendUrl(frontend, explicitUrl, { allowInsecure: this.config.allowInsecure })
-      : frontendUrl(frontend, null, {
-          port: this.config.port,
-          allowInsecure: this.config.allowInsecure,
-        });
-    if (await this.isUrlReachable(targetUrl)) return targetUrl;
-    throw new EnvironmentError(
-      `无法连接思源服务 ${targetUrl}：请先调用 launch_client 启动桌面客户端，或调用 sandbox_start 启动沙盒内核（使用返回的 frontendUrl 作为 url），或检查指定 url 是否可达`,
-      'SIYUAN_SERVER_UNAVAILABLE'
-    );
   }
 
   async releaseContext(key: string): Promise<void> {

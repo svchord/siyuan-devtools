@@ -466,7 +466,7 @@
           "minLength": 1
         },
         "selector": {
-          "description": "CSS 选择器（唯一命中，与 uid 互斥）",
+          "description": "CSS 选择器（唯一命中，与 uid 和语义定位互斥）",
           "type": "string",
           "minLength": 1
         },
@@ -552,7 +552,7 @@
           "minLength": 1
         },
         "selector": {
-          "description": "CSS 选择器（唯一命中，与 uid 互斥）",
+          "description": "CSS 选择器（唯一命中，与 uid 和语义定位互斥）",
           "type": "string",
           "minLength": 1
         },
@@ -625,7 +625,7 @@
           "minLength": 1
         },
         "selector": {
-          "description": "CSS 选择器（唯一命中，与 uid 互斥）",
+          "description": "CSS 选择器（唯一命中，与 uid 和语义定位互斥）",
           "type": "string",
           "minLength": 1
         },
@@ -705,7 +705,7 @@
           "minLength": 1
         },
         "selector": {
-          "description": "CSS 选择器（唯一命中，与 uid 互斥）",
+          "description": "CSS 选择器（唯一命中，与 uid 和语义定位互斥）",
           "type": "string",
           "minLength": 1
         },
@@ -792,7 +792,7 @@
           "minLength": 1
         },
         "selector": {
-          "description": "CSS 选择器（唯一命中，与 uid 互斥）",
+          "description": "CSS 选择器（唯一命中，与 uid 和语义定位互斥）",
           "type": "string",
           "minLength": 1
         },
@@ -921,12 +921,12 @@
           "type": "object",
           "properties": {
             "uid": {
-              "description": "take_snapshot 返回的元素 uid",
+              "description": "take_snapshot 的 uid（推荐）",
               "type": "string",
               "minLength": 1
             },
             "selector": {
-              "description": "CSS 选择器；与 uid/语义定位互斥",
+              "description": "CSS 选择器（唯一命中，与 uid 和语义定位互斥）",
               "type": "string",
               "minLength": 1
             },
@@ -952,12 +952,12 @@
           "type": "object",
           "properties": {
             "uid": {
-              "description": "take_snapshot 返回的元素 uid",
+              "description": "take_snapshot 的 uid（推荐）",
               "type": "string",
               "minLength": 1
             },
             "selector": {
-              "description": "CSS 选择器；与 uid/语义定位互斥",
+              "description": "CSS 选择器（唯一命中，与 uid 和语义定位互斥）",
               "type": "string",
               "minLength": 1
             },
@@ -1033,7 +1033,7 @@
           "minLength": 1
         },
         "selector": {
-          "description": "CSS 选择器（唯一命中，与 uid 互斥）",
+          "description": "CSS 选择器（唯一命中，与 uid 和语义定位互斥）",
           "type": "string",
           "minLength": 1
         },
@@ -1197,7 +1197,7 @@
           "minLength": 1
         },
         "selector": {
-          "description": "CSS 选择器（唯一命中，与 uid 互斥）",
+          "description": "CSS 选择器（唯一命中，与 uid 和语义定位互斥）",
           "type": "string",
           "minLength": 1
         },
