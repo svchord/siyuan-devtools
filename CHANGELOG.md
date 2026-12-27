@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.9.0](https://github.com/svchord/siyuan-devtools/compare/v0.8.0...v0.9.0) (2026-12-27)
+
+
+### ⚠ BREAKING CHANGES
+
+* **sandbox:** Replace sandbox_start.kernelPath with the server option --kernel-path or SIYUAN_DEVTOOLS_KERNEL_PATH. Assets now default to an empty private directory. Use linkAssets only for intentional shared writes.
+
+### Bug Fixes
+
+* **devtools:** verify desktop workspaces and keep page and snapshot targets consistent ([5103d6e](https://github.com/svchord/siyuan-devtools/commit/5103d6e31afb2ea3c63d5804edfbf9eeba3a902d))
+* **sandbox:** isolate workspace writes and verify kernel ownership before shutdown ([cd7dc99](https://github.com/svchord/siyuan-devtools/commit/cd7dc990a0e1574de653378f824e2afbd1f74de1))
+
+
+### Performance Improvements
+
+* **devtools:** avoid duplicate navigation and appearance work and bound response caching ([9a1b04e](https://github.com/svchord/siyuan-devtools/commit/9a1b04ef1fd93e067a892757ce0d9c441eadab6c))
+
 ## [0.8.0](https://github.com/svchord/siyuan-devtools/compare/v0.7.1...v0.8.0) (2026-12-24)
 
 
