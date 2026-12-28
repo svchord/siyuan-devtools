@@ -542,13 +542,19 @@ describe('SandboxManager 生命周期（fake 内核进程）', () => {
     await expect(failed.manager.start(args)).rejects.toThrow('busy');
     const parent = path.join(root, 'siyuan-devtools-sandboxes');
     expect(fs.existsSync(parent)).toBe(false);
-    const { manager, children, events } = setupFakeManager({ tmpRoot: root, failWorkspaceInfoFetch: true });
     const controller = new AbortController();
-    const start = manager.start(args, controller.signal);
-    await vi.waitFor(() => expect(children.length).toBe(1));
-    controller.abort();
-    await expect(start).rejects.toMatchObject({ name: 'AbortError' });
-    expect(events).toEqual(['killTree:41001']);
+    const { manager, children, events } = setupFakeManager({
+      tmpRoot: root,
+      respondWorkspaceDir: () => {
+        controller.abort();
+        throw new Error('connection refused');
+      },
+    });
+    // 在首个内核就绪请求到达时取消（而非按固定时间轮询），start 从启动起即被断言接管直到回滚结束。
+    await expect(manager.start(args, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(children).toHaveLength(1);
+    expect(children[0]!.child.exitCode).toBe(137);
+    expect(events).toEqual(['getWorkspaceInfo', 'killTree:41001']);
     expect(fs.readdirSync(parent)).toEqual([]);
     expect(manager.list()).toEqual([]);
   });

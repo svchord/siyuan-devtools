@@ -296,7 +296,8 @@ describe('McpContext 沙盒与 launch_client 联动', () => {
   it('工具取消传递到管理器，等待回滚后才释放队列，未发布默认路由', async () => {
     const root = makeTempDir('syd-context-cancel-');
     const child = Object.assign(new EventEmitter(), { pid: 101, exitCode: null as number | null, signalCode: null });
-    const probe = vi.fn(async () => { throw new Error('not ready'); });
+    const controller = new AbortController();
+    const probe = vi.fn(async () => { controller.abort(); throw new Error('not ready'); });
     const sandboxes = new SandboxManager({ dependencies: {
       spawn: () => child as unknown as ChildProcess, fetchImpl: probe, findFreePort: async () => 18001, tmpRoot: root,
       resolveKernel: () => ({ kernelPath: 'fake', resourcesDir: root }),
@@ -304,22 +305,24 @@ describe('McpContext 沙盒与 launch_client 联动', () => {
     } });
     const browser = makeFakeBrowserManagerForContext([]);
     const context = new McpContext(ServerConfig.create({ env: {} }), () => {}, browser.manager, sandboxes);
-    const controller = new AbortController();
-    const handler = new ToolHandler(sandboxTools.find((tool) => tool.name === 'sandbox_start')!);
-    const args = { sourceWorkspace: createSourceForContext(root), kind: 'theme', packageName: 'dev' };
-    const rejected = await handler.handle({ ...args, kernelPath: 'forbidden' }, context);
-    expect(rejected.isError).toBe(true);
-    const start = handler.handle(args, context, { signal: controller.signal });
-    await vi.waitFor(() => expect(probe).toHaveBeenCalled());
-    controller.abort();
-    const result = await start;
-    expect(JSON.parse((result.content[0] as { text: string }).text).code).toBe('CANCELLED');
-    const guard = await context.taskQueue.scheduleTask();
-    guard.release();
-    expect(child.exitCode).toBe(1);
-    expect(fs.readdirSync(path.join(root, 'siyuan-devtools-sandboxes'))).toEqual([]);
-    expect((await context.newPage({ target: 'browser' })).url).toBe('http://127.0.0.1:6806/stage/build/desktop/');
-    await context.close();
+    try {
+      const handler = new ToolHandler(sandboxTools.find((tool) => tool.name === 'sandbox_start')!);
+      const args = { sourceWorkspace: createSourceForContext(root), kind: 'theme', packageName: 'dev' };
+      const rejected = await handler.handle({ ...args, kernelPath: 'forbidden' }, context);
+      expect(rejected.isError).toBe(true);
+      // 首次就绪探测即取消；ToolHandler 先返回 CANCELLED，底层回滚仍占独占队列，需排队确认回滚完成。
+      const result = await handler.handle(args, context, { signal: controller.signal });
+      const guard = await context.taskQueue.scheduleTask();
+      guard.release();
+      expect(probe).toHaveBeenCalledTimes(1);
+      expect(result.isError).toBe(true);
+      expect(JSON.parse((result.content[0] as { text: string }).text).code).toBe('CANCELLED');
+      expect(child.exitCode).toBe(1);
+      expect(fs.readdirSync(path.join(root, 'siyuan-devtools-sandboxes'))).toEqual([]);
+      expect((await context.newPage({ target: 'browser' })).url).toBe('http://127.0.0.1:6806/stage/build/desktop/');
+    } finally {
+      await context.close();
+    }
   });
 
   it('sandbox_stop 在沙盒页是唯一页面时也能关闭（不报 LAST_PAGE），McpContext.close 自动回收未停沙盒', async () => {
