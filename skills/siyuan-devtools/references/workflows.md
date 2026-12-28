@@ -82,7 +82,7 @@
 4. 插件资源 404、主题 CSS 加载失败或思源 API 请求异常：`list_network_requests` 按 `resourceTypes` / `methods` / `onlyFailed` / `urlContains` 过滤，再用 `get_network_request` 看请求/响应头、POST 数据和响应体；超大响应体返回 `preview` 与 `filePath`；
 5. 原生 JS 弹窗：在 browser/CDP 目标下，动作期间用 `dialogPolicy` 控制，动作外弹窗在 `list_dialogs` 为 `pending` 并用 `handle_dialog` 处理（处理后可消除 `DIALOG_OPEN`）；Electron 桌面壳的原生同步弹窗不走 CDP，需用户在桌面手动关闭（思源 `.b3-dialog` DOM 弹窗仍可直接 click）；
 6. 页面卡顿/加载慢：先 `get_performance_metrics` 看 Navigation/Paint/LCP、资源传输体积、最慢资源与 CDP 累计任务/布局耗时；需要干净加载指标时先 `navigate_page(reload)` 再读取；
-7. 需要详细堆栈/计算时用 `evaluate_script` / `get_css_styles`。
+7. 需要详细堆栈/计算时用 `evaluate_script` / `get_css_styles`；需要 trace 级长任务、主线程耗时与 insight 证据时见下文「11. 性能卡顿、CPU 节流、动画慢放与 Trace 分析」。
 
 ## 6. 截图交付
 
@@ -131,3 +131,79 @@
 
 1. 收齐各 worker 的分支与自验结果，合并代码、统一构建并部署到验收工作空间。
 2. 主代理调 `launch_client`（已在运行的桌面客户端会被 attach；未运行则启动）→ 用返回的主窗口 `pageId` 串行验收桌面端（若刚构建了新产物且客户端早已开着，先对该页 `navigate_page({type:"reload"})` 再验）。不要同时给多个 agent 开多个 Electron 窗口验收。
+
+## 10. 诊断动画中途短暂裁剪、跳变与运动曲线
+
+适用场景：菜单、气泡、拖拽或 `.b3-menu` 在交互中途被 `overflow:hidden` 容器短暂裁掉一截后又恢复，结束后截图或静态查询已看不到问题。
+
+1. **开启时间线录制（立即返回，不占后续交互的队列）**：
+
+   ```json
+   {"pageId":1,"targets":[{"selector":".b3-menu"}],"maxDuration":15000}
+   ```
+
+   - `targets` 1–8 个，支持 uid / 唯一 `selector` / 思源语义字段（每项三选一）。selector 允许此刻还不存在（例如点击后才创建的菜单），录制中自动识别出现、消失、节点替换和多义（多义时样本标 `state:"ambiguous"` 而不会拿第一个命中冒充）；uid 跟随原节点。
+   - 默认采集 `geometry`/`visibility`/`clipping`/`animations`，**既不采集遮挡也不开屏幕截图采集**。若怀疑元素只在中途被别的浮层/遮罩短暂盖住（结束后 `occludedRatio` 已恢复 0），必须在 `render_start_recording` 的 `include` 中**显式加上 `"occlusion"`**；需要与画面核对时再显式开启视觉帧（独立 JPEG 帧、不滚动、不等 settle，有额外开销）：
+
+   ```json
+   {"pageId":1,"targets":[{"selector":".b3-menu"}],"include":["geometry","visibility","clipping","animations","occlusion"],"maxDuration":15000}
+   ```
+
+   只想同时保留截图证据时把 `"screenshots"` 也追加到 `include` 数组即可。`occlusion` 开启时即使不开 `clipping`/`geometry` 也会先算祖先裁剪 `visibleBox`，只在可见交集内抽样遮挡（被裁掉的区域不算遮挡）。
+
+2. **在其它工具调用里触发交互**：紧接着调用 `click` / `hover` / `press_key` 或执行操作，然后等动画结束（如 `sleep` 或 `wait_for`）。也可以像普通操作一样等 `maxDuration` 到时自动冻结（默认 15s，上限 60s，页面不 rAF 也会冻结）。若主线程卡顿时长超过 `maxDuration`，窗口在 `startPerfNow + maxDuration` 处硬截止，之后发生的 `click` 标记/帧/动画事件不会混入，已冻结录制会在稍后 `render_stop_recording` 取回。
+3. **取结果与关键时刻证据**：
+   - `render_stop_recording({pageId, recordingId})` 返回紧凑预览摘要和 `samplesFilePath`（`.json.gz` 受管文件，内含全量 `frames`、`markers` 与未裁剪的全量 `summary.events`）。MCP `events` 最多 50 条：优先前 20 条裁剪类（`clipping`/`viewport_clipping`）与前 10 条遮挡（`occlusion`），其余按时间序补齐，截断标记按最终实际入选数给出（`clippingEventsTotal`/`clippingEventsTruncated`、`occlusionEventsTotal`/`occlusionEventsTruncated`、`eventsTotal`/`previewTruncated`）。重点看：
+     - `events` 中 `type:"clipping"` 的连续区间（按目标 `nodeId` 连续性与祖先 `nodeId` 区分：目标节点被替换、missing 或大断档分段，同一祖先改 class 不分裂；两个被未裁剪帧隔开的离散峰是两条事件）：`startMs`/`endMs` 是观测到裁剪的样本时刻、`previousCleanMs` 是同一目标身份之前未裁剪的样本时刻（新替换节点首段为 `null`）、`peakMs`/`maxClippedPx` 是峰值（不超过目标宽/高）、`suspectedAncestor:{selector,property,value,nodeId}` 是峰值帧当时裁剪它的祖先属性值；视口越界单独看 `type:"viewport_clipping"`（`viewport:true`，不归因 DOM 祖先）；
+     - **无需遍历 gzip 逐帧找遮挡**：开启过 `occlusion` 时，`render_stop_recording` 的 `events` 直接给出 `type:"occlusion"` 短暂遮挡区间：`{type:"occlusion",target,targetIndex,startMs,endMs,peakMs,maxOccludedRatio,occluders,occludedPoints,decidedPoints,heuristic:true}`（`occluders` 与 `occludedPoints`/`decidedPoints` 取自峰值帧，`decidedPoints = occludedPoints + unoccludedPoints`；只统计 `present`、已判定点 >0、`occludedRatio>0` 且未完全裁掉的连续样本，遇遮挡消失、无法判定 `occludedRatio:null`、节点替换或大断档自动分段，没开 `occlusion` 则 `occlusionEventsTotal` 为 0）；
+     - `frameStats`（帧间隔中位/p95/最大与长间隔 top10）、`motion`（`maxSpeedPxPerSec` 与考虑 `dt` 的 `topDisplacementJumps`）、`node_appeared`/`node_replaced`/`visibility_change`/`animation_start`/`animation_end`/`animation_cancel` 事件与 `interactionMarkers`（含 click/pointerdown 时刻，不含按键值）。同一 `Animation` 对象结束后 `a.play()` 重播会再记一对 `animation_start`/`animation_end`，普通 pause/resume 不会重复记 start；页面卡顿或尾段拉取失败不会让整份 stop 失败，而是标 `truncated:true` 与 `truncatedReasons`。
+   - 用峰值时刻回查该刻完整历史证据（**`get_render_frame`**，即使 DOM 现在已经恢复或遮挡层已移除也有效；下面 `timeMs` 可直接传某个 `type:"occlusion"` 事件的 `peakMs` 或 `type:"clipping"` 事件的 `peakMs`）：
+
+   ```json
+   {"pageId":1,"recordingId":"rec-...","timeMs":312}
+   ```
+
+   - 返回的 `targets[0].actualTimeMs`、`targets[0].deltaMs`（`actualTimeMs - timeMs`）标明最近样本时间与偏差：
+     - 遮挡事件在峰值回查 `targets[0].sample.occlusion`（`occludedRatio`、`occluders`、`occludedPoints`/`unoccludedPoints`/`unknownPoints`），应与事件的 `maxOccludedRatio` 和 `occluders` 对上；
+     - 裁剪事件在峰值回查 `targets[0].sample.clippingAncestors`（每项含 `selector`/`property`/`value`/`nodeId`/`clipBox`/`clippedEdges`）与 `targets[0].sample.clippedEdges`，另有 `visibleBox`/`intersectionRatio`/`computed`/`animations`。
+     - 开启过 `"screenshots"` 且有窗口内图像时给出最近的 `screenshot.filePath`（及 `screenshot.deltaMs`，图像与样本不一定一一对应，完整图像索引见 stop 的 `screenshots.indexFilePath`）；`screenshotNote` 会区分“未开启 `screenshots`”与“已开启但附近暂无窗口内 JPEG”。
+4. **即时快速排查一次静态状态**：`get_visibility_diagnostics({pageId, selector:".b3-menu", includeAncestors:true})`——不走 settle、不滚动，直接看四边裁剪量（clamp 到目标宽/高）、`clippingAncestors[].clipBox`、`occlusion`（`occludedRatio` 只在已判定点计算；`unknownPoints` 表示未命中目标不算遮挡）与 `visibilityReasons`；fixed/absolute（含 static 目标位于 escaped absolute/fixed 父级内的情况）按包含块规则跳过不该裁它的祖先 overflow。
+5. **边界与解读**：裁剪与遮挡是轴对齐盒与 `elementsFromPoint` 抽样的估算，`clip-path`/mask/圆角只标疑点；`frameStats`/速度/跃变是线索而非“掉帧/bug”的因果定论。每页只保留最近 2 份已结束录制（过期报 `RECORDING_EXPIRED`，原始 `.json.gz` 文件仍在磁盘上）。CLI 查目标示例：`sdc render_start_recording --pageId 1 --targets '{"selector":".b3-menu"}' --output-format json`（也可 `--targets '[{"selector":".b3-menu"}]'`），收尾用 `sdc render_stop_recording --recordingId rec-...`。
+
+## 11. 性能卡顿、CPU 节流、动画慢放与 Trace 分析
+
+### A. 交互过程 Trace（不刷新页面）
+
+1. `performance_start_trace({pageId, filePath:"./trace-interact.json.gz"})`：立即返回（默认不刷新不自动停），trace 是浏览器级会话（同 Chrome 其它标签页活动也可能进入 trace；同浏览器只能有一个录制者）。也可以 `autoStop:true` 让工具等 5 秒后直接返回 stop 结果。
+2. 调用 `click` / `hover` / `fill` / `evaluate_script` 触发要测的交互。
+3. `performance_stop_trace({pageId})`：写入 `.json` 或 `.json.gz`（优先 stop 的 `filePath` 否则 start 的），返回 `summary`（原始微秒 `bounds`、`metrics`、`longTasks` 长任务——按 `rendererThreadScope` 限定在目标 `CrRendererMain` 主线程、每条带 `pid`/`tid`、`rendering` 渲染事件耗时（同主线程口径）、`insightSets` 中 `id`/`insights[].name`/`state`、`customTracks`）。
+4. 深入具体 insight：从 `summary.insightSets` 挑 `id` 与其中实际存在的 `insights[].name` 调 `performance_analyze_insight({pageId, insightSetId, insightName})`，读取 `title`/`description`/`state`、`metricSavings`（FCP/LCP/TBT/INP 为 ms，CLS 为分数）、`model` 关键数值和 `relatedEvents` 的脚本 URL/调用栈/事件时间。名字写错会返回 `INSIGHT_NOT_FOUND` 并列出可用名称。
+5. 自定义扩展轨（插件/主题关键阶段计时）：
+
+   ```js
+   performance.measure('open-menu', {
+     start: performance.now(),
+     duration: 42,
+     detail: { devtools: { dataType: 'track-entry', track: 'plugin-menu', trackGroup: 'plugin-trace' } }
+   });
+   ```
+
+   随后 `performance_analyze_custom_track({pageId, trackName:"plugin-menu"})`（两种分析都基于本页受管分析副本读取，不怕同名导出路径被其它页覆盖）：不传 `trackGroup` 遇到同名跨组时看 `ambiguityHint` 再补 `trackGroup` 消歧；`min`/`max` 用 `summary.bounds` 时间轴的绝对 µs 过滤，`pageIdx` 0 起、`pageSize` 默认 50 最大 500；`byName` 给 inclusive 时长汇总，条目 `startMs` 为相对 `bounds.min` 的毫秒。
+
+### B. 加载性能 Trace
+
+trace 后台安全时长上限为 `safetyLimitMs`（120s）：到时自动后台停止并释放浏览器 owner 槽，随后 `performance_stop_trace` 仍可正常取回并写盘（结果带 `autoStoppedBySafetyLimit:true`）；若 `stop` 传了非法或越界的 `filePath`，工具会在结束录制前先报错，原录制仍在继续，可改用合法路径重新 stop。
+
+`performance_start_trace({pageId, reload:true, ignoreCache:true, autoStop:false})` 先启动 trace 再复用本页 `navigate(reload)`（保留 sandbox 与外观回放），`ignoreCache` 只在刷新期间临时禁用缓存并在 `finally` 恢复；结束后同样用 `performance_stop_trace` 取摘要与 insight（如 `LCPBreakdown`、`RenderBlocking`、`DocumentLatency`）。trace 可跨文档导航，但 render 录制遇主文档导航会标 `interrupted:true` 停止采样（保留中断前样本）。
+
+### C. CPU 与动画慢放定格（注意恢复现场）
+
+- CPU 降速复现卡顿：`emulate({pageId, cpuThrottlingRate:4})`（4 倍 CPU 节流，设置跨刷新回放），复现后用 `emulate({pageId, cpuThrottlingRate:1})` 或 `emulate({pageId})` 恢复不限制（`overrides.cpuThrottlingRate:null`）。
+- 动画慢放/定位截图：先 `list_animations({pageId, selector:".b3-menu"})`（不传目标列全文档），再 `control_animations({pageId, selector:".b3-menu", action:"setPlaybackRate", playbackRate:0.25})` 慢放，或 `control_animations({..., action:"seek", timeMs:120})` 直接暂停定位到 120ms 本地时间——此时调 `take_screenshot` 即可定格截图（`settle` 不会替你播放动画）。
+- **恢复现场**：查看后务必 `control_animations({..., action:"setPlaybackRate", playbackRate:1})` 再 `control_animations({..., action:"resume"})`，避免桌面一直停在慢放/暂停状态。只支持 Web Animations API 动画，不接管任意 JS `requestAnimationFrame` 循环。
+
+## 12. 原生 MP4 视频交付
+
+1. `screencast_start({pageId, filePath:"./menu.mp4", fps:15})`：立即开始原生录制（`audio:false` 无声音），期间正常交互（也可同时开 render 时间线录制）。
+2. `screencast_stop({pageId})`：从 start 的流读完整 MP4 写到 `filePath`（省略则写受管临时文件），返回 `filePath`/`bytes`/`clock`。录制可跨导航；最长内置 120s 安全上限（到时自动停好后下一次 `screencast_stop` 会返回这份已完成的录制并带 `autoStopped:true`）。
+3. 限制：不支持原生 MP4 的旧 Chrome/Electron 会报 `SCREENCAST_UNSUPPORTED`（不会生成假 mp4），请改用 `render_start_recording` 加 `include:[...,"screenshots"]` 采视觉帧序列。`--sandbox-only` 会话禁止 `browserWindow:true`（报 `SANDBOX_ONLY`）；`filePath` 只能写到 cwd、系统临时目录或 `--filesystem-root` 下（`--allow-unrestricted-paths` 放开，越界报 `PATH_NOT_ALLOWED`）。

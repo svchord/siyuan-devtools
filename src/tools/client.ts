@@ -12,7 +12,7 @@ export const clientTools: AnyToolDefinition[] = [
   defineTool(launchClientSchema)({
     name: 'launch_client',
     title: 'Launch or attach SiYuan desktop client',
-    description: '显式启动或连接思源桌面客户端（幂等，attach 优先），返回主窗口 page 与真实内核地址 kernelUrl；new_page 不再自动拉起桌面端。',
+    description: '幂等启动或 attach 思源桌面端并返回主窗口 page 与 kernelUrl；核实 workspace。',
     annotations: MUTATING,
     concurrency: 'exclusive',
     handler: async (args, manager) => await manager.launchClient(args),

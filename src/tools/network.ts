@@ -10,10 +10,7 @@ const pageFields = {
 
 export const listNetworkRequestsSchema = {
   pageId: pageIdField,
-  resourceTypes: z
-    .array(z.string().min(1))
-    .optional()
-    .describe('按资源类型过滤，如 document / stylesheet / script / xhr / fetch'),
+  resourceTypes: z.array(z.string().min(1)).optional().describe('按资源类型过滤，如 document / stylesheet / script / xhr / fetch'),
   methods: z.array(z.string().min(1)).optional().describe('按 HTTP 方法过滤，如 GET / POST'),
   onlyFailed: z.boolean().optional().describe('只返回失败请求（网络错误或 HTTP 4xx/5xx）'),
   urlContains: z.string().min(1).optional().describe('URL 包含该文本（不区分大小写）'),
@@ -34,7 +31,7 @@ export const networkTools: AnyToolDefinition[] = [
   listNetworkRequests({
     name: 'list_network_requests',
     title: 'List network requests',
-    description: '列出当前页面最近捕获的网络请求摘要，可按资源类型、HTTP 方法、失败状态与 URL 过滤并分页。',
+    description: '分页列出最近 300 条网络请求摘要，支持 resourceTypes/methods/onlyFailed/urlContains 过滤。',
     annotations: READ_ONLY,
     concurrency: 'page',
     handler: async ({ page, params, signal }) => page.listNetworkRequests(params, signal ? { signal } : {}),
@@ -42,9 +39,7 @@ export const networkTools: AnyToolDefinition[] = [
   getNetworkRequest({
     name: 'get_network_request',
     title: 'Get network request',
-    description:
-      '读取单条网络请求的完整详情：请求/响应头、POST 数据与响应体。\n\n'
-      + '响应体较大会保存到 os.tmpdir()/siyuan-devtools-artifacts 并返回预览与 filePath，避免大响应塞满上下文。',
+    description: '按 id 读取请求/响应头、POST 数据与响应体（大文本写受管文件并回预览与 filePath）。',
     annotations: READ_ONLY,
     concurrency: 'page',
     handler: async ({ page, params, signal }) => page.getNetworkRequest(params, signal ? { signal } : {}),

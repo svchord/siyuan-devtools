@@ -14,40 +14,15 @@ import {
 const noArgs = defineTool({});
 
 export const newPageSchema = {
-  target: z
-    .enum(['electron', 'browser'])
-    .optional()
-    .describe('electron=桌面客户端（普通会话默认），browser=Chrome（沙盒默认）'),
-  url: z
-    .string()
-    .min(1)
-    .optional()
-    .describe('仅 browser。多内核时传完整 URL，如 sandbox_start 的 frontendUrl'),
-  frontend: z
-    .enum(['app', 'desktop', 'mobile'])
-    .optional()
-    .describe('前端类型：electron 默认/只支持 app；browser 默认 desktop，可 app/desktop/mobile'),
-  viewport: z
-    .string()
-    .optional()
-    .describe('视口 宽x高，如 1600x1000 / 390x844；electron launch 模式调整窗口内容尺寸，attach 模式用 CDP 模拟'),
-  device: z
-    .string()
-    .min(1)
-    .optional()
-    .describe('仅 browser：playwright-core 设备名，如 "iPhone 13" / "Pixel 7"；mobile 默认 iPhone 13'),
+  target: z.enum(['electron', 'browser']).optional().describe('electron=桌面客户端（普通会话默认），browser=Chrome（沙盒默认）'),
+  url: z.string().min(1).optional().describe('仅 browser。多内核时传完整 URL，如 sandbox_start 的 frontendUrl'),
+  frontend: z.enum(['app', 'desktop', 'mobile']).optional().describe('前端类型：electron 默认/只支持 app；browser 默认 desktop，可 app/desktop/mobile'),
+  viewport: z.string().optional().describe('视口 宽x高，如 1600x1000 / 390x844；electron launch 模式调整窗口内容尺寸，attach 模式用 CDP 模拟'),
+  device: z.string().min(1).optional().describe('仅 browser：playwright-core 设备名，如 "iPhone 13" / "Pixel 7"；mobile 默认 iPhone 13'),
   theme: z.enum(['light', 'dark']).optional().describe('打开后切换思源明暗主题'),
   density: z.enum(['default', 'compact']).optional().describe('打开后设置思源密度；mobile 不支持 compact'),
-  isolatedContext: z
-    .string()
-    .min(1)
-    .optional()
-    .describe('仅 browser：隔离浏览器上下文名称；相同名称共享 cookie/storage'),
-  workspace: z
-    .string()
-    .min(1)
-    .optional()
-    .describe('仅 electron。工作空间不符报 WORKSPACE_MISMATCH，无法核实报 WORKSPACE_UNVERIFIED'),
+  isolatedContext: z.string().min(1).optional().describe('仅 browser：隔离浏览器上下文名称；相同名称共享 cookie/storage'),
+  workspace: z.string().min(1).optional().describe('仅 electron。工作空间不符报 WORKSPACE_MISMATCH，无法核实报 WORKSPACE_UNVERIFIED'),
   timeout: z.number().int().positive().optional().describe('导航/启动与就绪等待超时 ms，默认 20000'),
 };
 export type NewPageArgs = ResolvedArgs<typeof newPageSchema>;
@@ -86,8 +61,7 @@ export const pageTools: AnyToolDefinition[] = [
   noArgs({
     name: 'list_pages',
     title: 'List pages',
-    description:
-      '列出当前会话页面及 pageId、URL、目标、视口与外观。原生弹窗待处理时返回 pendingDialogId 和缓存标题。',
+    description: '列出当前会话页面及 pageId、URL、视口、外观 overrides 和 pendingDialogId；不启动浏览器或桌面端。',
     annotations: READ_ONLY,
     concurrency: 'exclusive',
     handler: async (_args, manager) => ({ pages: await manager.listPages() }),
@@ -96,8 +70,7 @@ export const pageTools: AnyToolDefinition[] = [
   newPage({
     name: 'new_page',
     title: 'New page',
-    description:
-      '打开调试页面（不自动拉起桌面端或内核）：electron 连接已运行桌面端并采纳主窗口；browser 用 Chrome 打开思源前端。桌面端先用 launch_client，沙盒先 sandbox_start 并传其 url。',
+    description: '打开页面（不拉起内核/桌面端）：electron 连已运行桌面端，browser 打开思源 URL；desktop/mobile 自动走 browser。',
     annotations: MUTATING,
     concurrency: 'exclusive',
     handler: async (args, manager) => ({ page: await manager.newPage(args) }),
@@ -106,7 +79,7 @@ export const pageTools: AnyToolDefinition[] = [
   selectPage({
     name: 'select_page',
     title: 'Select page',
-    description: '选中已有页面，可同时带到前台。存在待处理弹窗时跳过前台激活。',
+    description: '选中已有页面（pageId 必填），bringToFront:true 带到前台（有 pending 弹窗时跳过激活）。',
     annotations: READ_ONLY,
     concurrency: 'exclusive',
     handler: async (args, manager) => ({
@@ -117,8 +90,7 @@ export const pageTools: AnyToolDefinition[] = [
   closePage({
     name: 'close_page',
     title: 'Close page',
-    description:
-      '关闭指定页面；electron 只解除 MCP 跟踪、不关闭桌面窗口，browser 不能关闭最后一个页面。',
+    description: '关闭/解除跟踪页面（pageId 必填）：browser 关标签（不能关最后一页），electron 只解除跟踪。',
     annotations: MUTATING,
     concurrency: 'exclusive',
     handler: async (args, manager) => manager.closePage(args.pageId),
@@ -127,8 +99,7 @@ export const pageTools: AnyToolDefinition[] = [
   navigatePage({
     name: 'navigate_page',
     title: 'Navigate page',
-    description:
-      '导航页面（url/back/forward/reload），等待思源就绪并回放该页 theme/density override。type=url 需传 url；弹窗用 dialogPolicy/promptText 控制。',
+    description: '导航页面（type=url/back/forward/reload），等就绪并回放外观 override；遗留弹窗报 DIALOG_OPEN。',
     annotations: MUTATING,
     concurrency: 'page',
     blockedByDialog: true,
@@ -141,7 +112,7 @@ export const pageTools: AnyToolDefinition[] = [
   waitFor({
     name: 'wait_for',
     title: 'Wait for text',
-    description: '等待页面文本出现（大小写敏感子串匹配，支持跨内联标签与跨 frame）；visible=false（默认）匹配隐藏文本，visible=true 时要求可见；成功后不自动附快照。',
+    description: '等待 text 任一文本出现（大小写敏感子串，跨标签/frame）；默认含隐藏文本，visible:true 要求可见。',
     annotations: READ_ONLY,
     concurrency: 'page',
     blockedByDialog: true,

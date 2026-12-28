@@ -3,7 +3,7 @@ import type { Options } from 'yargs';
 import { z } from 'zod';
 import type { AnyToolDefinition } from '../tools/ToolDefinition.ts';
 
-export type CliOptionKind = 'text' | 'number' | 'boolean' | 'enum' | 'array' | 'object';
+export type CliOptionKind = 'text' | 'number' | 'boolean' | 'enum' | 'array' | 'object' | 'objectArray';
 
 export interface ToolCliOption {
   name: string;
@@ -20,6 +20,7 @@ interface JsonSchemaProperty {
   type?: string;
   description?: string;
   enum?: readonly unknown[];
+  items?: JsonSchemaProperty;
 }
 
 /** 使用 zod 公开的 toJSONSchema 生成输入 JSON Schema，不依赖 zod 内部结构。 */
@@ -41,6 +42,60 @@ function parseJsonObjectOption(name: string): (value: unknown) => unknown {
       // 下面统一抛出可读错误。
     }
     throw new Error(`--${name} 需要 JSON 对象，例如 '{"uid":"1_1"}'`);
+  };
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * 对象数组参数（如 render_start_recording --targets）：
+ * 支持多个 JSON 对象字符串，也支持单个 JSON 数组字符串；数组元素必须是普通对象。
+ */
+function parseJsonObjectArrayOption(name: string): (value: unknown) => Array<Record<string, unknown>> {
+  return (value: unknown): Array<Record<string, unknown>> => {
+    const example = `例如 --${name} '{"selector":".menu"}' '{"selector":".item"}' 或 --${name} '[{"selector":".menu"}]'`;
+    const rawItems: unknown[] = Array.isArray(value) ? value : [value];
+    const result: Array<Record<string, unknown>> = [];
+    const pushObjectArray = (arr: unknown[]): void => {
+      arr.forEach((entry, subIndex) => {
+        if (!isPlainObject(entry)) {
+          throw new Error(`--${name} 数组第 ${subIndex + 1} 个元素不是 JSON 对象；${example}`);
+        }
+        result.push(entry);
+      });
+    };
+    rawItems.forEach((item, index) => {
+      if (isPlainObject(item)) {
+        result.push(item);
+        return;
+      }
+      if (Array.isArray(item)) {
+        pushObjectArray(item);
+        return;
+      }
+      if (typeof item !== 'string') {
+        throw new Error(`--${name} 第 ${index + 1} 项需要 JSON 对象（收到 ${typeof item}）；${example}`);
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(item);
+      } catch (cause) {
+        throw new Error(
+          `--${name} 第 ${index + 1} 项不是合法 JSON：${cause instanceof Error ? cause.message : String(cause)}；${example}`
+        );
+      }
+      if (Array.isArray(parsed)) {
+        pushObjectArray(parsed);
+        return;
+      }
+      if (!isPlainObject(parsed)) {
+        throw new Error(`--${name} 第 ${index + 1} 项不是 JSON 对象；${example}`);
+      }
+      result.push(parsed);
+    });
+    return result;
   };
 }
 
@@ -68,6 +123,9 @@ function optionForField(name: string, schema: JsonSchemaProperty): ToolCliOption
   }
   if (type === 'array') {
     option.type = 'array';
+    if (schema.items?.type === 'object') {
+      return { name, kind: 'objectArray', option };
+    }
     return { name, kind: 'array', option };
   }
   if (type === 'object') {
@@ -102,7 +160,10 @@ export function extractToolArgs(
     if (!Object.prototype.hasOwnProperty.call(argv, arg.name)) continue;
     const value = argv[arg.name];
     if (value === undefined) continue;
-    result[arg.name] = restore(value);
+    // 先恢复被 shield 的字面量占位符，再做对象数组 JSON 解析，避免把占位符当 JSON 解析。
+    const restored = restore(value);
+    result[arg.name] =
+      arg.kind === 'objectArray' ? parseJsonObjectArrayOption(arg.name)(restored) : restored;
   }
   return result;
 }
@@ -198,7 +259,7 @@ export function shieldToolLiteralArgs(
       if (/^(true|false)$/.test(rawArgs[i + 1] ?? '')) result.push(rawArgs[++i]!);
       continue;
     }
-    if (kind === 'array') {
+    if (kind === 'array' || kind === 'objectArray') {
       while (i + 1 < rawArgs.length && !rawArgs[i + 1]!.startsWith('-')) {
         result.push(rawArgs[++i]!);
       }

@@ -15,7 +15,21 @@ export type { ScreenshotArgs } from './tools/screenshot.ts';
 export type { EmulateArgs } from './tools/emulation.ts';
 export type { ConsoleArgs, GetConsoleMessageArgs } from './tools/console.ts';
 export type { ListDialogsArgs, HandleDialogArgs } from './tools/dialogs.ts';
-export type { PerformanceMetricsArgs } from './tools/performance.ts';
+export type {
+  PerformanceMetricsArgs,
+  PerformanceStartTraceArgs,
+  PerformanceStopTraceArgs,
+  PerformanceAnalyzeInsightArgs,
+  PerformanceAnalyzeCustomTrackArgs,
+} from './tools/performance.ts';
+export type { ScreencastStartArgs, ScreencastStopArgs } from './tools/screencast.ts';
+export type {
+  GetVisibilityDiagnosticsArgs,
+  RenderStartRecordingArgs,
+  RenderStopRecordingArgs,
+  GetRenderFrameArgs,
+} from './tools/rendering.ts';
+export type { ListAnimationsArgs, ControlAnimationsArgs } from './tools/animations.ts';
 export type { NetworkRequestsArgs, GetNetworkRequestArgs } from './tools/network.ts';
 export type { SnapshotArgs } from './tools/snapshot.ts';
 
@@ -118,6 +132,8 @@ export interface EmulationOverrides {
   density: Density | null;
   colorScheme: 'light' | 'dark' | 'no-preference' | null;
   reducedMotion: 'reduce' | 'no-preference' | null;
+  /** CPU 节流倍率（>1 为生效覆盖；null 表示未覆盖或已重置为 1）。 */
+  cpuThrottlingRate: number | null;
 }
 
 export interface PageInfo {

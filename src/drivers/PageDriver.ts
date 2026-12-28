@@ -36,6 +36,10 @@ export interface PageDriver {
   applyViewport(viewport: Viewport): Promise<void>;
   screenshot(target: DriverScreenshotTarget | null, options: DriverScreenshotOptions): Promise<Buffer>;
   bringToFront(): Promise<void>;
+  /** 设置 CPU 节流倍率（>=1；1 为关闭节流），复用本页生命周期 CDP 会话。 */
+  setCpuThrottlingRate(rate: number): Promise<void>;
+  /** 仅在本 driver 曾设置过非 1 节流时尽力恢复为 1（未使用过不发 CDP）。 */
+  resetCpuThrottlingRate(): Promise<void>;
   /** 释放 driver 持有的 CDP 会话等资源。 */
   dispose(): Promise<void>;
 }
@@ -57,6 +61,7 @@ export class ChromePageDriver implements PageDriver {
   readonly #page: Page;
   readonly #deviceProfile: DeviceProfile | null;
   #deviceCdp: CDPSession | null = null;
+  #cpuThrottlingRate: number | null = null;
   readonly #initialViewport: Viewport;
 
   constructor(options: CreatePageDriverOptions) {
@@ -178,10 +183,37 @@ export class ChromePageDriver implements PageDriver {
     await this.#page.bringToFront();
   }
 
+  async setCpuThrottlingRate(rate: number): Promise<void> {
+    if (!Number.isFinite(rate) || rate < 1) {
+      throw new UserError(`cpuThrottlingRate 必须是 >=1 的有限数：${String(rate)}`, 'INVALID_ARGUMENT');
+    }
+    const cdp = await this.#ensureDeviceCdp();
+    await cdp.send('Emulation.setCPUThrottlingRate', { rate });
+    this.#cpuThrottlingRate = rate;
+  }
+
+  async resetCpuThrottlingRate(): Promise<void> {
+    if (this.#cpuThrottlingRate === null || this.#cpuThrottlingRate === 1) return;
+    const cdp = this.#deviceCdp;
+    if (!cdp) return;
+    try {
+      await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+      this.#cpuThrottlingRate = 1;
+    } catch {
+      // 尽力恢复；会话断开时忽略。
+    }
+  }
+
   async dispose(): Promise<void> {
     const deviceCdp = this.#deviceCdp;
     this.#deviceCdp = null;
-    if (deviceCdp) await deviceCdp.detach().catch(() => undefined);
+    if (deviceCdp) {
+      if (this.#cpuThrottlingRate !== null && this.#cpuThrottlingRate !== 1) {
+        await deviceCdp.send('Emulation.setCPUThrottlingRate', { rate: 1 }).catch(() => undefined);
+      }
+      await deviceCdp.detach().catch(() => undefined);
+    }
+    this.#cpuThrottlingRate = null;
   }
 }
 
@@ -195,6 +227,7 @@ export class ElectronPageDriver implements PageDriver {
   #attachCdp: CDPSession | null = null;
   #attachDpr: number | null = null;
   #focusCdp: CDPSession | null = null;
+  #cpuThrottlingRate: number | null = null;
 
   constructor(options: CreatePageDriverOptions) {
     this.#page = options.page;
@@ -310,7 +343,40 @@ export class ElectronPageDriver implements PageDriver {
     await this.#page.bringToFront();
   }
 
+  async #ensureCpuCdp(): Promise<CDPSession> {
+    if (this.#focusCdp) return this.#focusCdp;
+    if (this.#attachCdp) return this.#attachCdp;
+    this.#attachCdp = await this.#page.context().newCDPSession(this.#page);
+    return this.#attachCdp;
+  }
+
+  async setCpuThrottlingRate(rate: number): Promise<void> {
+    if (!Number.isFinite(rate) || rate < 1) {
+      throw new UserError(`cpuThrottlingRate 必须是 >=1 的有限数：${String(rate)}`, 'INVALID_ARGUMENT');
+    }
+    const cdp = await this.#ensureCpuCdp();
+    await cdp.send('Emulation.setCPUThrottlingRate', { rate });
+    this.#cpuThrottlingRate = rate;
+  }
+
+  async resetCpuThrottlingRate(): Promise<void> {
+    if (this.#cpuThrottlingRate === null || this.#cpuThrottlingRate === 1) return;
+    const cdp = this.#focusCdp ?? this.#attachCdp;
+    if (!cdp) return;
+    try {
+      await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+      this.#cpuThrottlingRate = 1;
+    } catch {
+      // 尽力恢复。
+    }
+  }
+
   async dispose(): Promise<void> {
+    const cpuCdp = this.#focusCdp ?? this.#attachCdp;
+    if (cpuCdp && this.#cpuThrottlingRate !== null && this.#cpuThrottlingRate !== 1) {
+      await cpuCdp.send('Emulation.setCPUThrottlingRate', { rate: 1 }).catch(() => undefined);
+    }
+    this.#cpuThrottlingRate = null;
     const attachCdp = this.#attachCdp;
     this.#attachCdp = null;
     if (attachCdp) await attachCdp.detach().catch(() => undefined);

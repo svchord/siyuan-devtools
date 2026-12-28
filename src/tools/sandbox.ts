@@ -23,8 +23,7 @@ export const sandboxTools: AnyToolDefinition[] = [
   defineTool(sandboxStartSchema)({
     name: 'sandbox_start',
     title: 'Start shadow workspace sandbox kernel',
-    description:
-      '派生临时工作空间并启动独立思源内核。默认复制背景包，开发和附件目录留空。复制上限 512 MiB。返回 sandboxId、frontendUrl、env 与 watchCommand。',
+    description: '派生独立临时工作空间并启动沙盒内核；minimal:true 只派生语言外观，linkAssets/linkDirs 可写共享源目录。',
     annotations: MUTATING,
     concurrency: 'exclusive',
     handler: async (args, manager, options) => await manager.sandboxStart(args, options?.signal),
@@ -32,7 +31,7 @@ export const sandboxTools: AnyToolDefinition[] = [
   defineTool(sandboxStopSchema)({
     name: 'sandbox_stop',
     title: 'Stop shadow workspace sandbox',
-    description: '请先自行停止 watch。按 sandboxId 关闭所属页面，确认内核退出后删除目录。cleanupPending 为 true 时用同一 ID 重试。',
+    description: '按 sandboxId 关页面、停内核并删目录（先停自己的 watch）；cleanupPending:true 用原 ID 重试。',
     annotations: MUTATING,
     concurrency: 'exclusive',
     handler: async (args, manager) => await manager.sandboxStop(args.sandboxId),

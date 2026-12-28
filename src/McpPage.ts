@@ -3,7 +3,7 @@
  * 页面元数据、console/network/dialog 收集、设备/视口模拟、快照与输入操作都收敛在页面对象内，
  * McpContext 只负责目标解析、生命周期与任务调度。
  */
-import { mkdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { BrowserContext, ElectronApplication, ElementHandle, Frame, Page } from 'playwright-core';
 import { defaultArtifactStore } from './ArtifactStore.ts';
@@ -25,11 +25,26 @@ import {
 } from './page-scripts/index.ts';
 import { AccessibilitySnapshotBuilder } from './page/AccessibilitySnapshotBuilder.ts';
 import { AppearanceController, observedDensityOf, observedThemeOf } from './page/AppearanceController.ts';
+import {
+  AnimationInspector,
+  type ControlAnimationsArgs as AnimationControlInput,
+  type ListAnimationsArgs as AnimationListInput,
+} from './page/AnimationInspector.ts';
 import { CssInspector } from './page/CssInspector.ts';
-import { ElementResolver, type ResolvedTarget } from './page/ElementResolver.ts';
+import { ElementResolver, hasTargetFields, type ResolvedTarget } from './page/ElementResolver.ts';
 import { PageActionRunner, type ActionFeedback, type WaitStrategy } from './page/PageActionRunner.ts';
 import { PerformanceInspector } from './page/PerformanceInspector.ts';
+import { MAX_TRACE_DURATION_MS, PerformanceTraceRecorder } from './page/PerformanceTraceRecorder.ts';
+import { RenderRecorder } from './page/RenderRecorder.ts';
+import { ScreencastRecorder } from './page/ScreencastRecorder.ts';
 import { SnapshotBuilder } from './page/SnapshotBuilder.ts';
+import {
+  analyzeTraceCustomTrack,
+  analyzeTraceInsight,
+  analyzeTraceSummary,
+} from './page/TraceAnalyzer.ts';
+import type { TraceSummaryProjection } from './page/traceProjection.ts';
+import { VisibilityInspector } from './page/VisibilityInspector.ts';
 import { SnapshotStore } from './SnapshotStore.ts';
 import { PathPolicy } from './utils/path-policy.ts';
 import { createPageDriver, type DriverScreenshotTarget, type PageDriver } from './drivers/PageDriver.ts';
@@ -54,44 +69,39 @@ import type {
   NetworkRequestsArgs,
   PageInfo,
   OperationOptions,
+  PerformanceAnalyzeCustomTrackArgs,
+  PerformanceAnalyzeInsightArgs,
+  PerformanceStartTraceArgs,
+  PerformanceStopTraceArgs,
   PressKeyArgs,
+  RenderStartRecordingArgs,
+  RenderStopRecordingArgs,
+  GetRenderFrameArgs,
+  GetVisibilityDiagnosticsArgs,
   ScreenshotArgs,
   ScreenshotResult,
+  ScreencastStartArgs,
   Target,
   TypeTextArgs,
   UploadFileArgs,
   WaitForArgs,
 } from './types.ts';
 import { UserError, describeError } from './utils/errors.ts';
+import { sleepWithSignal } from './utils/util.ts';
+import { gzipBuffer } from './utils/compression.ts';
+import type { CDPSession } from 'playwright-core';
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    signal?.throwIfAborted();
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    const onAbort = (): void => {
-      clearTimeout(timer);
-      reject(signal?.reason);
-    };
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
+function assertTracePath(filePath: string): void {
+  if (!filePath.trim() || !/\.json(?:\.gz)?$/i.test(filePath.trim())) {
+    throw new UserError(`trace filePath 必须以 .json 或 .json.gz 结尾：${filePath}`, 'INVALID_ARGUMENT');
+  }
 }
 
-function hasTargetFields(target: Target): boolean {
-  return Boolean(
-    target.uid?.trim() ||
-      target.selector?.trim() ||
-      target.blockId?.trim() ||
-      target.dataType?.trim() ||
-      target.dataSubtype?.trim()
-  );
-}
+
 
 export interface McpPageOptions {
   id: number;
@@ -119,6 +129,8 @@ export interface McpPageOptions {
   onPopup?: ((page: Page) => Promise<{ pageId: number; url: string } | null>) | undefined;
   /** 当前已跟踪页面快照，用于动作反馈对比新增页面。 */
   listKnownPages?: (() => Array<{ pageId: number; url: string }>) | undefined;
+  /** --sandbox-only 会话：禁止 browserWindow 等跨目标录制能力。 */
+  sandboxOnly?: boolean | undefined;
 }
 
 export class McpPage {
@@ -154,6 +166,23 @@ export class McpPage {
   private readonly accessibilitySnapshotBuilder: AccessibilitySnapshotBuilder;
   private readonly performanceInspector: PerformanceInspector;
   private readonly cssInspector: CssInspector;
+  private readonly traceRecorder: PerformanceTraceRecorder;
+  private readonly screencastRecorder: ScreencastRecorder;
+  private readonly renderRecorder: RenderRecorder;
+  private readonly visibilityInspector: VisibilityInspector;
+  private readonly animationInspector: AnimationInspector;
+  private readonly sandboxOnly: boolean;
+  private lastTraceState: {
+    recordingId: string;
+    filePath: string;
+    /** 分析读取的受管路径（用户自选路径导出时为独立 trace-cache 副本，防外部覆盖） */
+    analysisPath: string;
+    /** 额外创建的受管缓存副本路径（replace/dispose 时明确删除；autoSaved 自身即受管文件时为 null） */
+    cachePath: string | null;
+    summary: TraceSummaryProjection | null;
+    parseError: string | null;
+  } | null = null;
+  private pendingTraceFilePath: string | null = null;
   private readonly onClose: (() => void) | undefined;
   private disposePromise: Promise<void> | null = null;
   /** 主 frame 导航后旧 uid 一律失效。 */
@@ -167,11 +196,16 @@ export class McpPage {
   private documentAppearance: Promise<void> | null = null;
   /** 内核广播 reloadui 等外部刷新触发 load 时，等思源就绪后回放本页外观 override。 */
   private readonly onPageLoad = (): void => {
-    if (!this.overrides.theme && !this.overrides.density) return;
+    if (!this.overrides.theme && !this.overrides.density && this.overrides.cpuThrottlingRate === null) return;
     void this.applyAppearanceOverrides(true).catch(() => undefined);
   };
   private readonly onPageClosed = (): void => {
-    this.onClose?.();
+    try {
+      this.onClose?.();
+    } finally {
+      // 即使脱离 McpContext 构造也确保录制/定时器/句柄/CDP 被清理。
+      void this.dispose().catch(() => undefined);
+    }
   };
   /** 统一的动作执行器：事件反馈 + DOM/视觉稳定等待。 */
   private readonly actionRunner: PageActionRunner;
@@ -198,6 +232,30 @@ export class McpPage {
     this.accessibilitySnapshotBuilder = new AccessibilitySnapshotBuilder(options.page, this.snapshots);
     this.performanceInspector = new PerformanceInspector(options.page);
     this.cssInspector = new CssInspector(options.page, this.resolver);
+    this.sandboxOnly = options.sandboxOnly ?? false;
+    this.traceRecorder = new PerformanceTraceRecorder(options.page, this.id);
+    this.screencastRecorder = new ScreencastRecorder({
+      page: options.page,
+      pageId: this.id,
+      pathPolicy: this.pathPolicy,
+      sandboxOnly: this.sandboxOnly,
+    });
+    this.renderRecorder = new RenderRecorder({
+      page: options.page,
+      pageId: this.id,
+      resolver: this.resolver,
+      pathPolicy: this.pathPolicy,
+    });
+    this.visibilityInspector = new VisibilityInspector({
+      page: options.page,
+      pageId: this.id,
+      resolver: this.resolver,
+    });
+    this.animationInspector = new AnimationInspector({
+      page: options.page,
+      pageId: this.id,
+      resolver: this.resolver,
+    });
     this.onClose = options.onClose;
     this.driver = createPageDriver({
       page: options.page,
@@ -216,6 +274,7 @@ export class McpPage {
       onViewportObserved: (viewport) => {
         this.viewport = { ...viewport };
       },
+      setCpuThrottlingRate: (rate) => this.driver.setCpuThrottlingRate(rate),
     });
     this.consoleCollector = new ConsoleCollector(options.page);
     this.networkCollector = new NetworkCollector(options.page);
@@ -1098,6 +1157,333 @@ export class McpPage {
     return { ok: true, pageId: this.id, request };
   }
 
+  // ─── Performance trace / 原生录屏 / 渲染时间线 / 动画控制 ─────────────────────────────
+
+  async startPerformanceTrace(
+    args: Omit<PerformanceStartTraceArgs, 'pageId'>,
+    options: OperationOptions = {}
+  ): Promise<Record<string, unknown>> {
+    options.signal?.throwIfAborted();
+    const reload = args.reload === true;
+    const autoStop = args.autoStop === true;
+    if (args.ignoreCache && !reload) {
+      throw new UserError('ignoreCache 仅在 reload=true 时有效（只在刷新期间临时禁用缓存）', 'INVALID_ARGUMENT');
+    }
+    let plannedPath: string | null = null;
+    if (args.filePath !== undefined) {
+      assertTracePath(args.filePath);
+      plannedPath = this.pathPolicy.resolve(args.filePath);
+    }
+
+    const start = await this.traceRecorder.start(options);
+    this.pendingTraceFilePath = plannedPath;
+    try {
+      if (reload) {
+        let cacheCdp: CDPSession | null = null;
+        try {
+          if (args.ignoreCache) {
+            cacheCdp = await this.context.newCDPSession(this.page);
+            await cacheCdp.send('Network.enable');
+            await cacheCdp.send('Network.setCacheDisabled', { cacheDisabled: true });
+          }
+          await this.navigate({ type: 'reload' }, options);
+        } finally {
+          if (cacheCdp) {
+            await cacheCdp.send('Network.setCacheDisabled', { cacheDisabled: false }).catch(() => undefined);
+            await cacheCdp.detach().catch(() => undefined);
+          }
+        }
+      }
+      if (autoStop) {
+        await sleepWithSignal(5_000, options.signal);
+        const stopped = await this.stopPerformanceTrace({}, options);
+        return { ...stopped, autoStopped: true, autoStopWaitMs: 5000 };
+      }
+      return {
+        ok: true,
+        pageId: this.id,
+        recordingId: start.recordingId,
+        recording: true,
+        reload,
+        autoStop,
+        ignoreCache: reload && args.ignoreCache === true,
+        filePath: plannedPath,
+        startedAtEpochMs: start.startedAtEpochMs,
+        safetyLimitMs: start.safetyLimitMs,
+        notice: `trace 正在后台录制（浏览器级 Tracing 会话，可能同时记录同一 Chrome 中其它标签页的活动）；请执行交互后调用 performance_stop_trace 停止并解析。后台安全时长上限 ${start.safetyLimitMs}ms，到时自动 seal 并可在随后 stop 取回。`,
+      };
+    } catch (cause) {
+      this.pendingTraceFilePath = null;
+      await this.traceRecorder.abort();
+      throw cause;
+    }
+  }
+
+  async stopPerformanceTrace(
+    args: Omit<PerformanceStopTraceArgs, 'pageId'>,
+    options: OperationOptions = {}
+  ): Promise<Record<string, unknown>> {
+    options.signal?.throwIfAborted();
+    if (args.filePath !== undefined) assertTracePath(args.filePath);
+    const startPath = this.pendingTraceFilePath;
+    // 在结束录制前先校验路径，避免非法/越界 filePath 白白丢掉已录制的 trace；写盘前还会复查。
+    const chosenPath = args.filePath !== undefined ? args.filePath : startPath ?? undefined;
+    const finalResolved = chosenPath !== undefined ? this.pathPolicy.resolve(chosenPath) : null;
+    const isGzip = finalResolved !== null ? /\.json\.gz$/i.test(finalResolved) : true;
+
+    const capture = await this.traceRecorder.stop(options);
+    this.pendingTraceFilePath = null;
+
+    // 只压缩一次（异步 zlib.gzip，不阻塞主线程）；分析输入用不可被外部路径覆盖的受管数据。
+    const gzBuf = await gzipBuffer(capture.rawBuffer);
+    let filePath: string;
+    let exportedBytes: number;
+    let autoSaved = false;
+    let analysisPath: string;
+    let cachePath: string | null = null;
+    if (finalResolved !== null) {
+      filePath = this.pathPolicy.resolve(finalResolved);
+      await mkdir(dirname(filePath), { recursive: true });
+      const outBuf = isGzip ? gzBuf : capture.rawBuffer;
+      await writeFile(filePath, outBuf);
+      exportedBytes = outBuf.length;
+      // 用户自选路径之后可能被其它页面同名覆盖或改动：为离线分析留存独立受管 gzip 副本。
+      const cacheSaved = await defaultArtifactStore.saveBuffer(gzBuf, {
+        extension: '.json.gz',
+        prefix: 'trace-cache',
+      });
+      cachePath = cacheSaved.filePath;
+      analysisPath = cachePath;
+    } else {
+      const saved = await defaultArtifactStore.saveBuffer(gzBuf, {
+        extension: '.json.gz',
+        prefix: 'trace',
+      });
+      filePath = saved.filePath;
+      exportedBytes = saved.bytes;
+      autoSaved = true;
+      // autoSaved 本身就是带 UUID 的受管临时文件，不会被外部路径覆盖，直接复用避免多余副本。
+      analysisPath = filePath;
+    }
+
+    let summary: TraceSummaryProjection | null = null;
+    let parseError: string | null = null;
+    try {
+      const safeAnalysisPath = this.pathPolicy.resolve(analysisPath, 'read');
+      summary = await analyzeTraceSummary(safeAnalysisPath, options.signal ? { signal: options.signal } : {});
+    } catch (cause) {
+      parseError = describeError(cause);
+    }
+    const prevCache = this.lastTraceState?.cachePath ?? null;
+    this.lastTraceState = { recordingId: capture.recordingId, filePath, analysisPath, cachePath, summary, parseError };
+    if (prevCache && prevCache !== cachePath) {
+      await unlink(prevCache).catch(() => undefined);
+    }
+
+    return {
+      ok: true,
+      pageId: this.id,
+      recordingId: capture.recordingId,
+      recording: false,
+      filePath,
+      autoSaved,
+      bytes: exportedBytes,
+      rawBytes: capture.rawBuffer.length,
+      compressed: isGzip,
+      format: isGzip ? '.json.gz' : '.json',
+      wallDurationMs: capture.durationMs,
+      safetyLimitMs: MAX_TRACE_DURATION_MS,
+      autoStoppedBySafetyLimit: capture.sealedByTimeLimit === true,
+      dataLossOccurred: capture.dataLossOccurred,
+      traceFormat: capture.traceFormat,
+      summary,
+      ...(parseError
+        ? {
+            parseError,
+            parseErrorNote: `原始 trace 文件已完整保留在 ${filePath}（未因解析失败删除），可在 Chrome DevTools Performance 面板直接打开。`,
+          }
+        : {}),
+    };
+  }
+
+  #requireLastTrace(): {
+    recordingId: string;
+    filePath: string;
+    analysisPath: string;
+    summary: TraceSummaryProjection;
+  } {
+    const state = this.lastTraceState;
+    if (!state) {
+      throw new UserError('本页还没有已完成的 trace；请先 performance_start_trace 并 performance_stop_trace', 'TRACE_NOT_FOUND');
+    }
+    if (!state.summary) {
+      throw new UserError(
+        `本页最近一次 trace 离线解析失败：${state.parseError ?? '未知原因'}；原始文件保留在 ${state.filePath}`,
+        'TRACE_PARSE_FAILED'
+      );
+    }
+    // 分析读取的始终是受管路径，且每次读取前重新做 PathPolicy 校验。
+    const safeAnalysisPath = this.pathPolicy.resolve(state.analysisPath, 'read');
+    return { recordingId: state.recordingId, filePath: state.filePath, analysisPath: safeAnalysisPath, summary: state.summary };
+  }
+
+  async analyzePerformanceInsight(
+    args: Omit<PerformanceAnalyzeInsightArgs, 'pageId'>,
+    options: OperationOptions = {}
+  ): Promise<Record<string, unknown>> {
+    options.signal?.throwIfAborted();
+    const last = this.#requireLastTrace();
+    const set = last.summary.insightSets.find((item) => item.id === args.insightSetId);
+    if (!set && last.summary.insightSetsTruncated) {
+      // 超出内联预览数量的 insightSet 交给 worker 精确查找校验（未知仍报 INSIGHT_SET_NOT_FOUND / INSIGHT_NOT_FOUND）。
+      const detail = await analyzeTraceInsight(last.analysisPath, args.insightSetId, args.insightName, options);
+      options.signal?.throwIfAborted();
+      return { ok: true, pageId: this.id, traceRecordingId: last.recordingId, traceFilePath: last.filePath, ...detail };
+    }
+    if (!set) {
+      throw new UserError(
+        `上次 trace 摘要中没有 insightSetId="${args.insightSetId}"；可用 id：${last.summary.insightSets.map((s) => s.id).join(', ') || '(无 insightSet)'}`,
+        'INSIGHT_SET_NOT_FOUND'
+      );
+    }
+    if (!set.insights.some((item) => item.name === args.insightName)) {
+      const failed = set.errors.find((e) => e.name === args.insightName);
+      if (failed) {
+        throw new UserError(`insight "${args.insightName}" 在引擎计算时出错：${failed.message}`, 'INSIGHT_COMPUTE_ERROR');
+      }
+      throw new UserError(
+        `insightSet "${set.id}" 中没有 insightName="${args.insightName}"；可用 name：${set.insights.map((i) => i.name).join(', ') || '(无)'}`,
+        'INSIGHT_NOT_FOUND'
+      );
+    }
+    const detail = await analyzeTraceInsight(last.analysisPath, set.id, args.insightName, options);
+    options.signal?.throwIfAborted();
+    return {
+      ok: true,
+      pageId: this.id,
+      traceRecordingId: last.recordingId,
+      traceFilePath: last.filePath,
+      ...detail,
+      unitsNote:
+        'metricSavings 中 FCP/LCP/TBT/INP 单位 ms（CLS 为分数）；事件 ts/dur 为微秒，durationMs/startRelativeMs 为毫秒；model 字段已做有界投影。',
+    };
+  }
+
+  async analyzePerformanceCustomTrack(
+    args: Omit<PerformanceAnalyzeCustomTrackArgs, 'pageId'>,
+    options: OperationOptions = {}
+  ): Promise<Record<string, unknown>> {
+    options.signal?.throwIfAborted();
+    const last = this.#requireLastTrace();
+    if (!args.trackName || !args.trackName.trim()) {
+      throw new UserError('trackName 不能为空', 'INVALID_ARGUMENT');
+    }
+    if (args.min !== undefined && args.max !== undefined && args.min > args.max) {
+      throw new UserError(`min 不能大于 max：min=${args.min}µs, max=${args.max}µs`, 'INVALID_ARGUMENT');
+    }
+    const pageIdx = args.pageIdx ?? 0;
+    const pageSize = args.pageSize ?? 50;
+    if (!Number.isInteger(pageIdx) || pageIdx < 0) {
+      throw new UserError(`pageIdx 必须是非负整数（0 起）：${pageIdx}`, 'INVALID_ARGUMENT');
+    }
+    if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 500) {
+      throw new UserError(`pageSize 必须是 1–500 的整数：${pageSize}`, 'INVALID_ARGUMENT');
+    }
+    const result = await analyzeTraceCustomTrack(
+      last.analysisPath,
+      {
+        trackName: args.trackName,
+        trackGroup: args.trackGroup,
+        min: args.min,
+        max: args.max,
+        pageIdx,
+        pageSize,
+      },
+      options
+    );
+    options.signal?.throwIfAborted();
+    return {
+      ok: true,
+      pageId: this.id,
+      traceRecordingId: last.recordingId,
+      traceFilePath: last.filePath,
+      ...result,
+      unitsNote:
+        'min/max/ts/dur/inclusiveDurationUs 为微秒（min/max/ts 是 trace 绝对时间轴 µs）；startMs/durationMs/inclusiveDurationMs 为毫秒。byName 是对过滤后全部条目的 inclusive duration 汇总（重叠条目会重复计入），matchedWallTimeMs 为合并区间后不重叠的墙钟时长。',
+    };
+  }
+
+  async startScreencast(
+    args: Omit<ScreencastStartArgs, 'pageId'>,
+    options: OperationOptions = {}
+  ): Promise<Record<string, unknown>> {
+    options.signal?.throwIfAborted();
+    const result = await this.screencastRecorder.start(args, options);
+    options.signal?.throwIfAborted();
+    return { ...result };
+  }
+
+  async stopScreencast(options: OperationOptions = {}): Promise<Record<string, unknown>> {
+    options.signal?.throwIfAborted();
+    const result = await this.screencastRecorder.stop(options);
+    options.signal?.throwIfAborted();
+    return { ...result };
+  }
+
+  async getVisibilityDiagnostics(
+    args: Omit<GetVisibilityDiagnosticsArgs, 'pageId'>,
+    options: OperationOptions = {}
+  ): Promise<Record<string, unknown>> {
+    return await this.visibilityInspector.inspect(
+      {
+        target: {
+          uid: args.uid,
+          selector: args.selector,
+          blockId: args.blockId,
+          dataType: args.dataType,
+          dataSubtype: args.dataSubtype,
+        },
+        includeAncestors: args.includeAncestors,
+      },
+      options
+    );
+  }
+
+  async startRenderRecording(
+    args: Omit<RenderStartRecordingArgs, 'pageId'>,
+    options: OperationOptions = {}
+  ): Promise<Record<string, unknown>> {
+    return await this.renderRecorder.start(args, options);
+  }
+
+  async stopRenderRecording(
+    args: Omit<RenderStopRecordingArgs, 'pageId'>,
+    options: OperationOptions = {}
+  ): Promise<Record<string, unknown>> {
+    return await this.renderRecorder.stop(args, options);
+  }
+
+  async getRenderFrame(
+    args: Omit<GetRenderFrameArgs, 'pageId'>,
+    options: OperationOptions = {}
+  ): Promise<Record<string, unknown>> {
+    return await this.renderRecorder.getFrame(args, options);
+  }
+
+  async listAnimations(
+    args: AnimationListInput,
+    options: OperationOptions = {}
+  ): Promise<Record<string, unknown>> {
+    return await this.animationInspector.list(args, options);
+  }
+
+  async controlAnimations(
+    args: AnimationControlInput,
+    options: OperationOptions = {}
+  ): Promise<Record<string, unknown>> {
+    return await this.animationInspector.control(args, options);
+  }
+
   dispose(): Promise<void> {
     if (!this.disposePromise) {
       this.disposePromise = this.#dispose();
@@ -1107,6 +1493,28 @@ export class McpPage {
 
   async #dispose(): Promise<void> {
     let failure: unknown;
+    const cleanups: Array<() => Promise<void>> = [
+      () => this.renderRecorder.dispose(),
+      () => this.screencastRecorder.dispose(),
+      () => this.traceRecorder.dispose(),
+    ];
+    for (const cleanup of cleanups) {
+      try {
+        await cleanup();
+      } catch (error) {
+        failure ??= error;
+      }
+    }
+    const traceCachePath = this.lastTraceState?.cachePath ?? null;
+    this.lastTraceState = null;
+    if (traceCachePath) {
+      await unlink(traceCachePath).catch(() => undefined);
+    }
+    try {
+      await this.driver.resetCpuThrottlingRate();
+    } catch {
+      // 尽力恢复 CPU 节流。
+    }
     for (const collector of [this.consoleCollector, this.networkCollector, this.dialogCollector]) {
       try {
         collector.dispose();

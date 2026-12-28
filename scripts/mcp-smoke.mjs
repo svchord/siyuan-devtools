@@ -23,8 +23,9 @@ import { scenario as siyuanApp } from './smoke_scenarios/siyuan-app.mjs';
 import { scenario as sandbox } from './smoke_scenarios/sandbox.mjs';
 import { scenario as fixtureCore } from './smoke_scenarios/fixture-core.mjs';
 import { scenario as fixtureInteraction } from './smoke_scenarios/fixture-interaction.mjs';
+import { scenario as fixtureRender } from './smoke_scenarios/fixture-render.mjs';
 
-const SCENARIOS = [protocol, siyuanApp, sandbox, fixtureCore, fixtureInteraction];
+const SCENARIOS = [protocol, siyuanApp, sandbox, fixtureCore, fixtureInteraction, fixtureRender];
 const root = resolve(import.meta.dirname, '..');
 const serverBin = join(root, 'dist', 'bin', 'siyuan-devtools-mcp.js');
 

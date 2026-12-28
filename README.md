@@ -52,10 +52,13 @@ node dist/bin/siyuan-devtools-mcp.js
 | 页面 | `list_pages`、`new_page`、`select_page`、`close_page`、`navigate_page`、`wait_for` |
 | 客户端与沙盒 | `launch_client`、`sandbox_start`、`sandbox_stop` |
 | 快照与交互 | `take_snapshot`、`click`、`hover`、`fill`、`type_text`、`upload_file`、`press_key`、`drag` |
-| 读取与调试 | `get_css_styles`、`evaluate_script`、`take_screenshot`、`list_console_messages`、`get_console_message`、`list_network_requests`、`get_network_request`、`list_dialogs`、`handle_dialog`、`get_performance_metrics` |
-| 环境 | `emulate`、`resize_page` |
+| 读取与调试 | `get_css_styles`、`evaluate_script`、`take_screenshot`、`list_console_messages`、`get_console_message`、`list_network_requests`、`get_network_request`、`list_dialogs`、`handle_dialog` |
+| 外观、视口与 CPU 节流 | `emulate`、`resize_page` |
+| 性能指标、Trace 与自定义轨 | `get_performance_metrics`、`performance_start_trace`、`performance_stop_trace`、`performance_analyze_insight`、`performance_analyze_custom_track` |
+| 原生录屏与渲染时间线 | `screencast_start`、`screencast_stop`、`get_visibility_diagnostics`、`render_start_recording`、`render_stop_recording`、`get_render_frame` |
+| 动画枚举与控制 | `list_animations`、`control_animations` |
 
-共 29 个工具。元素目标支持三种写法（互斥）：`take_snapshot` 返回的 `uid`（推荐）、唯一命中的 CSS `selector`，或思源语义定位（`blockId` 对应 `data-node-id`，可组合 `dataType` / `dataSubtype`，如 `NodeHeading` + `h2`）。页面级工具的 `pageId` 可省略，缺省使用 `select_page` 选中的当前页面（`select_page` / `close_page` 仍需显式 `pageId`；这与上游默认强制 `pageId` 的路由是有意的便捷差异）。完整参数见 `skills/siyuan-devtools/references/tools.md`。
+共 41 个工具。元素目标支持三种写法（互斥）：`take_snapshot` 返回的 `uid`（推荐）、唯一命中的 CSS `selector`，或思源语义定位（`blockId` 对应 `data-node-id`，可组合 `dataType` / `dataSubtype`，如 `NodeHeading` + `h2`）。页面级工具的 `pageId` 可省略，缺省使用 `select_page` 选中的当前页面（`select_page` / `close_page` 仍需显式 `pageId`；这与上游默认强制 `pageId` 的路由是有意的便捷差异）。完整参数见 `skills/siyuan-devtools/references/tools.md`。
 
 工具行为要点：
 
@@ -63,13 +66,28 @@ node dist/bin/siyuan-devtools-mcp.js
 - **输入与文件上传**：`fill` 直接设值（适合普通 input/select），`type_text` 通过 `keyboard.type` 逐键触发真实输入链路（不传目标输入到当前焦点，适合先 `click` 进 Protyle 再输入；传目标则先点击聚焦）；`upload_file` 直接给 `<input type="file">` 设文件（`mode:"input"`）或点击目标触发 `filechooser` 后选文件（`mode:"filechooser"`），上传文件与截图路径共用允许根目录限制。
 - **原生 Dialog 处理（CDP 弹窗）**：`DialogCollector` 持久监听 `alert`/`confirm`/`prompt`/`beforeunload`，`list_dialogs` 分页查询（最多保留 100 条，id 单调递增）。动作（交互工具、`navigate_page`、`evaluate_script`）期间按 `dialogPolicy`（默认 dismiss）与 `promptText` 自动处理并记录。动作之外出现的弹窗**保持 `action:"pending", outcome:"pending"` 不静默取消**，由 `handle_dialog`（`action:"accept"|"dismiss"`，可选 `id` 省略时处理最近一个、`promptText`）显式处理。存在 pending 弹窗时，`list_pages` / `select_page` 返回缓存标题、当前地址和 `pendingDialogId`，`theme` 与 `density` 为 `null`。依赖渲染的工具（包括 `emulate`、`resize_page`）提前报 `DIALOG_OPEN`；`close_page` 解跟踪/关闭前自动 dismiss 遗留 pending 弹窗，避免原生模态框残留。已处理或未知 id 报 `DIALOG_NOT_FOUND`。（与上游全部弹窗默认手动处理不同：本项目动作期间默认 dismiss 以防无人值守自动化卡住，动作外模型与上游一致。）**适用范围注意（实机验证结论）**：这套机制只覆盖触发 CDP `dialog` 事件的弹窗（已在 `target:"browser"` 真实 Chrome 验证）。Electron 桌面壳的原生 `window.alert/confirm/prompt` 走主进程同步原生窗口（Win32 `#32770`），不触发 Playwright `dialog` 事件且弹窗期间会阻塞 Electron 主进程与 CDP 调试端口，无法由 MCP 接管或处理，弹窗会留在桌面等用户手动关闭；关闭后页面 JS 恢复。思源自身的 `.b3-dialog` 等 DOM 弹窗不受影响，正常用 `take_snapshot`/`click` 处理。
 - **页面自动发现**：browser context 的 `page` 事件、Electron launch 的 `window` 事件以及动作中的 popup 会自动注册为 MCP 页面（返回 `openedPages`）；新页面不抢占当前选中页，只有此前没有任何页面时才自动选中。Electron attach 模式共享用户客户端，`close_page` 只解除 MCP 跟踪并阻止同一窗口被自动发现重新注册。
-- **外观一致性与独立校验**：`emulate` 应用后同时交叉校验 DOM 属性与内存配置：`data-theme-mode` 对 `appearance.mode`（0/1）、`data-ui-density` 对 `appearance.compactMode`（`compactMode` 是思源真实的紧凑配置字段），不一致或主题样式表加载失败报 `PAGE_ACTION_FAILED` 并尽力回滚，`overrides` 只在成功后提交。`applyTheme` 在 `<link>` 加载成功后才写 `data-theme-mode`；`applyDensity` 同步内存配置、`data-ui-density` 和 `input#compactMode` 并派发 resize，但**只改内存态不发 HTTP patch，不把临时模拟写进工作区配置文件**。`list_pages` 的 `theme`/`density` 同样交叉校验（不一致返回 `null`）。移动端 `density=compact` 报 `INVALID_ARGUMENT`。已提交的 `theme`/`density` override 会在 `navigate` 以及外部整页刷新（如内核广播 `reloadui` 触发的 `location.reload`）后自动回放（同一主文档只回放一次；`uid` 仍按导航代次失效需重新快照）。
+- **外观一致性与独立校验**：`emulate` 应用后同时交叉校验 DOM 属性与内存配置：`data-theme-mode` 对 `appearance.mode`（0/1）、`data-ui-density` 对 `appearance.compactMode`（`compactMode` 是思源真实的紧凑配置字段），不一致或主题样式表加载失败报 `PAGE_ACTION_FAILED` 并尽力回滚，`overrides` 只在成功后提交。`applyTheme` 在 `<link>` 加载成功后才写 `data-theme-mode`；`applyDensity` 同步内存配置、`data-ui-density` 和 `input#compactMode` 并派发 resize，但**只改内存态不发 HTTP patch，不把临时模拟写进工作区配置文件**。`list_pages` 的 `theme`/`density` 同样交叉校验（不一致返回 `null`）。移动端 `density=compact` 报 `INVALID_ARGUMENT`。已提交的 `theme`/`density` override 会在 `navigate` 以及外部整页刷新（如内核广播 `reloadui` 触发的 `location.reload`）后自动回放（同一主文档只回放一次；`uid` 仍按导航代次失效需重新快照）。`emulate` 还整组替换 `cpuThrottlingRate`（>=1，如 `4` 表示 4 倍 CPU 降速），传 `1` 或省略即恢复为不节流（`overrides.cpuThrottlingRate` 记为 `null`）；CPU 节流经本页生命周期 CDP 设置（未用过不多发），跨导航自动回放、会话释放时尽力恢复 1，失败同样尽力回滚。
 - **结构化输出与省重复**：对象结果返回 `content`（紧凑 JSON 文本）+ `structuredContent`；`take_snapshot` 的 `content` 是快照文本，`structuredContent` 只放 `{pageId,mode,count,truncated}` 摘要、不重复整段快照字符串（`sdc take_snapshot --output-format json` 会自动从 `content` 补出 `text`）。错误统一为 `{code,message}` JSON 文本。
 - **快照与 uid 语义**：`take_snapshot` 默认 `mode:"dom"` 在文本行输出 `blockId="..." dataType="..." dataSubtype="..."`，可直接喂给语义定位；候选只含 `[data-node-id]` 和块级 `[data-type^="Node"]`（避免裸 `[data-type]` 内联格式 span 噪声）及常规交互元素，并遍历 open shadow DOM（shadow 内元素也能用 uid 定位）。uid 严格代次：同一页面每次新快照使**该页**旧 uid 报 `STALE_UID`（其他页面快照不影响；比上游按后端节点复用 uid 更严格，属有意约定），导航/移除也失效。`mode:"accessibility"` 通过 CDP 读 AX 树并按 `backendDOMNodeId` 直接解析句柄，不再做全量 DOM 索引路径往返；`SnapshotStore` 只保留 Node 侧句柄，查询匹配规则与伪元素时在当前 CDP 会话解析节点。指定 `selector` 后，`maxElements` 只限制目标子树。
 - **`wait_for`**：跨 frame 使用 Playwright 文本引擎做大小写敏感、空白归一化子串匹配；`visible:false`（默认）**包含隐藏文本**，`visible:true` 要求可见，跨内联标签文本可匹配。返回 `{ok,matched,text,visible}` 不自动附快照；真正超时 `WAIT_TIMEOUT`、页面关闭 `PAGE_CLOSED`、非导航类异常报 `PAGE_ACTION_FAILED`（不伪装成超时）。
 - **重资产**：`take_screenshot` 未传 `filePath` 且图片超过约 2 MB 时自动保存到 `os.tmpdir()/siyuan-devtools-artifacts` 并返回 `{ok:true,pageId,filePath,mimeType,bytes,autoSaved:true}`（工具 description 已同步写明）；过期文件在首次保存及之后按节流间隔（`min(maxAgeMs, 5min)`）由后续保存触发 24 小时清理，长驻 daemon 也会持续清理。
 - **CSS 来源与可见性**：`get_css_styles` 默认返回紧凑 computed/inline/box（元素 `visible` 与快照、伪元素一致检查 `opacity`）。`includeMatchedRules`/`includeInherited` 返回来源文件、行号与声明 `{property,value,important?,resolved?}`：规则按特异性/匹配顺序由高到低分页，默认过滤 UA 规则；`resolved` **只在该声明含 `var()` 且能解析时**给出代入当前自定义属性后的值，不再把元素最终 computed 值错贴给失败声明；因 CDP 原始规则顺序不含完整 `@layer !important` 优先级，**不输出近似的 `active` 标签**，最终生效计算值以顶层 `computed` 为准。继承链 `inheritedDepth` 从 1 起算最近祖先，传 `pseudo` 时额外给 `inheritedDepth:0, isHost:true` 的宿主规则。伪元素盒模型直接取 CDP 四边形，去掉手写 CSS 布局估算器。支持 shadow DOM 目标（uid 按句柄解析、selector 查不到时回退到句柄）。
 - **控制台、网络与性能**：采用列表 + 详情模式。`list_console_messages` 返回带稳定 `id` 的摘要，`get_console_message` 读取完整文本、位置、参数摘要与堆栈（主 frame 导航清空消息但不重置 id）；`list_network_requests` 返回最近 300 条请求摘要并支持按资源类型/方法/失败/URL 过滤，每页响应体缓存上限 8 MiB，只预取长度已知、未压缩且不超过 512 KiB 的小文本，其余按需读取，跨导航后浏览器可能已释放响应体。`get_network_request` 返回请求与响应头、POST 数据与响应体；文本响应体超过约 8 KB 或二进制响应会保存到 `os.tmpdir()/siyuan-devtools-artifacts` 并返回摘要、预览与 `filePath`。`get_performance_metrics` 读取当前文档的 Navigation/Paint/LCP、资源体积与最慢请求、JS 堆及 CDP 累计任务/脚本/布局指标，不触发 trace 或重载。
+
+<details>
+<summary>动效、裁剪与性能观察（时间线 / 视觉帧 / MP4 / Trace / 动画）</summary>
+
+- **交互顺序（无需手写脚本）**：先 `render_start_recording({ pageId, targets: [{ selector: ".b3-menu" }] })` 立即拿到 `recordingId`（录制不占跨调用队列锁），随后正常调用 `click`/`hover`/`evaluate_script`，再用 `get_render_frame({ recordingId, timeMs })` 查某时刻历史样本，或 `render_stop_recording({ recordingId })` 停止取摘要。即时状态用 `get_visibility_diagnostics`（不 settle、不滚动）。
+- **CLI 对象数组**：`render_start_recording` 的 `targets` 支持多次传 JSON 对象或一个 JSON 数组，例如 `sdc render_start_recording --targets '{"selector":".b3-menu"}' '{"selector":".b3-dialog"}'` 或 `sdc render_start_recording --targets '[{"selector":".b3-menu"}]'`。每个目标是严格对象（uid / selector / 思源语义字段三选一），1–8 个；选择器允许开始时不存在（稍后创建自动匹配），不允许当前多义（`SELECTION_AMBIGUOUS`）；uid 始终跟随原节点。
+- **时间单位与对齐**：render 的 `timeMs`/`tMs`/`startMs`/`peakMs` 是相对录制起点的毫秒（`epochMs ≈ timeOrigin + startPerfNow + timeMs`），`get_render_frame` 返回最近样本的实际 `actualTimeMs` 与偏差 `deltaMs` 以及当时的祖先/样式证据——**只读录制期历史数据，DOM 之后恢复或导航不会覆盖证据**。trace 的 `summary.bounds`、`min`/`max` 与条目 `ts` 是 Chrome 单调时钟绝对微秒（µs），同时附相对毫秒 `startMs`/`durationMs`。
+- **时长、保留与上界**：render 录制 `maxDuration` 默认 15000 ms（上限 60000 ms），页面不刷新 rAF 也会到时冻结（`max_duration`），随后 `render_stop_recording` 取回。每页同时只允许一个 active 录制，并保留最近 2 份已结束录制（被挤出的 ID 报 `RECORDING_EXPIRED`）。帧数/样本数/事件数/视觉帧数与字节数均有上限，超限标 `truncated`；完整逐帧曲线和全量 `summary.events` 在 stop 返回的 `samplesFilePath`（异步 gzip 的 `.json.gz`）里，MCP 只给紧凑预览（`events` 最多 50 条且优先保留裁剪区间、`screenshots.frames` 最多 3 张预览图，完整图像路径看 `screenshots.indexFilePath`）；maxDuration 或导航一到就会立刻停止视觉帧接收并发出 `stopScreencast`。裁剪摘要按目标与祖先 `nodeId` 连续分段、同一祖先改 class 不分裂、视口越界单列 `viewport_clipping`（`clippedEdges` 不超目标自身宽/高）；短暂遮挡需在 `render_start_recording` 的 `include` 显式加 `"occlusion"`，`render_stop_recording` 的 `events` 会直接给出 `type:"occlusion"` 区间（`peakMs`/`maxOccludedRatio`/`occluders`），无需翻 `.json.gz` 逐帧找，用 `get_render_frame` 传 `peakMs` 即可在 `targets[0].sample.occlusion` 核对当时遮挡证据。Chrome Tracing 是浏览器级共享资源（可能包含同 Chrome 其它标签页），本进程同浏览器只允许一个 owner，冲突报 `TRACE_CONFLICT`；另有 120s 安全时长上限（与 `autoStop` 5s 不同），到时自动后台停止并释放 owner，之后 `performance_stop_trace` 正常取回；`stop` 传非法路径会先报错且不丢录制，`performance_analyze_insight` 与 `performance_analyze_custom_track` 只针对本页最近一次 trace。
+- **视觉帧需 opt-in**：普通 render 录制只做页面内样本采集，**不开启屏幕采集**。只有 `include` 显式加 `"screenshots"` 才通过独立 `Page.startScreencast` 存 JPEG 视觉帧（`Page.screencastFrame` 及时 ack），`get_render_frame` 返回最近的 `screenshot.filePath` 与时间偏差（与几何样本不保证一一对应）；默认 `take_screenshot` 的 settle/等待语义完全不变。它与原生 MP4 录屏互相独立。
+- **原生 MP4 录屏**：`screencast_start({ filePath: "a.mp4", fps: 15 })` → 交互 → `screencast_stop()`，用 CDP `Page.startScreenRecording` 输出真实 MP4（`audio:false` 无声音，不依赖 ffmpeg）。`browserWindow` 只有显式传 `true` 才录整个浏览器窗口，且 `--sandbox-only` 下禁用（报 `SANDBOX_ONLY`）。不支持的旧 Chrome/Electron 报 `SCREENCAST_UNSUPPORTED`，请改用 render 的 `screenshots` 视觉帧序列，不会伪造 mp4。trace 的 `filePath` 支持 `.json` / `.json.gz`（`.json.gz` 真压缩），省略时自动写受管临时 `.json.gz`。
+- **Trace 分析与自定义轨**：自定义轨用 `performance.measure(name, { detail: { devtools: { dataType: "track-entry", track: "flow", trackGroup: "g1" } } })` 产生（Main/Frames 不算 custom track）。`performance_analyze_custom_track` 支持 `min`/`max`（绝对 µs）、`trackGroup` 消歧、`pageIdx`（0 起）/`pageSize`（默认 50、最大 500），并给出按名称 inclusive duration 汇总。`performance_analyze_insight` 要求 `insightSetId`/`insightName` 在上次 `summary.insightSets` 里真实存在。分析只针对受管副本读取（外部同名导出路径被别的页覆盖也不影响结果；页面释放或下次 trace 时清理缓存副本），长任务与渲染耗时限定在目标 `CrRendererMain` 主线程（附 `rendererThreadScope` 的 pid/tid，缺线程元数据时明确标未过滤）；解析在独立 worker 中用 Trace Engine 离线进行，即使解析失败（`parseError` / `TRACE_PARSE_FAILED`）原始 trace 文件也保留。
+- **动画控制**：`list_animations` 不传目标枚举全文档，传目标枚举元素（可加 `subtree`）。`control_animations` 必须传目标或显式 `all:true`，支持 `pause`/`resume`/`seek`（配 `timeMs`，定位后保持暂停便于截图）/`setPlaybackRate`（配 `playbackRate` 慢放或恢复 1）。**只覆盖 Web Animations API**，不管任意 JS `requestAnimationFrame` 自绘动画；调试后记得恢复 `resume` + `playbackRate: 1`，避免桌面停留在暂停/慢放状态。
+- **路径、隐私与非因果提示**：显式 `filePath` 只能写到 server cwd、系统临时目录或 `--filesystem-root`（写前二次校验），省略时写 ArtifactStore 受管临时目录（24h 过期清理）。交互标记只记 `pointerdown`/`click`/`hover`/`keydown` 等类型与时间（**不记按键值**），不录音，不上传 CrUX 或向外部服务发送页面数据。裁剪量、`occlusion`（`elementsFromPoint` 抽样启发式）、`clip-path`/mask/圆角疑点、长帧间隔与速度/跃变候选都是**线索与证据而非因果结论**：可疑裁剪不等于 bug，长间隔也可能来自后台节流或采样开销。
+
+</details>
 
 ## 沙盒与多 Agent 并发
 
@@ -212,11 +230,11 @@ pnpm install
 pnpm run check                            # type-check + vitest（源码/协议/契约快照测试）
 pnpm run test:update-snapshots            # 显式更新 tests/__snapshots__ 契约快照（变更需逐行审查 diff）
 pnpm run test:smoke                       # 先 build，再跑构建产物冒烟（MCP 握手 + CLI + fake 内核子进程沙盒生命周期/自动回收）
-pnpm run test:e2e                         # 无需思源客户端：本地夹具 + 真实 Chrome 回归 26 个页面工具
+pnpm run test:e2e                         # 无需思源客户端：本地夹具 + 真实 Chrome 回归 38 个适用的页面工具
 pnpm run test:memory                      # 先 build，再跑 daemon 内存基准（RSS 增长超过 10% 失败）
 node scripts/electron-smoke.mjs           # 桌面端冒烟（含 new_page 不自动拉起断言与 launch_client launch；需先关闭已有客户端）
 node scripts/electron-attach-smoke.mjs    # 桌面端 attach 冒烟（自带临时客户端）
-node scripts/mcp-smoke.mjs                # 完整回归（真实思源页面 + 真实沙盒内核场景 + 夹具页全部 29 个工具覆盖）
+node scripts/mcp-smoke.mjs                # 完整回归（真实思源页面 + 真实沙盒内核场景 + 夹具页全部 41 个工具覆盖（不含 3 个思源专属工具的 fixture 运行覆盖 38 个））
 node scripts/mcp-smoke.mjs --scenario sandbox  # 构建后用临时夹具验证两个真实思源内核和 Chrome
 node scripts/mcp-smoke.mjs --list         # 列出冒烟场景
 node scripts/mcp-smoke.mjs --fixture-only --scenario fixture-core   # 只跑单个场景
@@ -244,7 +262,8 @@ src/page-scripts/            就绪/稳定等待、外观、DOM 快照、样式�
 src/ArtifactStore.ts         大型结果受管临时文件存储（截图自动落盘与过期清理）
 src/types.ts                 工具参数类型从 zod schema 推导；页面信息与结果类型
 src/tools/                   工具定义：按领域拆分为 pages / client / sandbox / snapshot / input / css / script /
-                             screenshot / emulation / console / network / dialogs / performance，tools.ts 聚合注册
+                             screenshot / emulation / console / network / dialogs / performance /
+                             screencast / rendering / animations，tools.ts 聚合注册
 src/sandbox/                 包清单解析、工作空间派生、独立内核启动与回收
 src/kernel.ts                桌面与沙盒共用的工作空间核验、内核 HTTP 协议
 src/config/                  桌面端发现（electron）、目标与前端、设备、视口、URL、浏览器显示配置；

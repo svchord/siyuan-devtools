@@ -210,6 +210,7 @@ export class McpContext {
       deviceProfile: input.deviceProfile ?? null,
       allowInsecure: this.config.allowInsecure,
       pathPolicy: this.pathPolicy,
+      sandboxOnly: this.config.sandboxOnly,
       ...(this.config.sandboxOnly ? {
         checkNavigation: (url: string) => this.checkSandboxUrl(url, input.page),
       } : {}),

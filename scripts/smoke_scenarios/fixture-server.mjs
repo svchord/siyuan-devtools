@@ -138,6 +138,70 @@ function fixtureHtml(second = false) {
 </html>`;
 }
 
+function renderLabHtml() {
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Render Lab Fixture</title>
+<style>
+  body { margin: 0; font-family: sans-serif; background: #fff; }
+  #menu-clip { position: relative; width: 180px; height: 90px; overflow: hidden; margin: 40px; background: #f2f2f2; }
+  #moving-menu { position: absolute; left: 0; top: 10px; width: 120px; height: 40px; background: #357ab7; color: #fff; border: 0; }
+  #late-clip { position: relative; width: 150px; height: 60px; overflow: hidden; margin: 20px 40px; background: #eee; }
+  #anim-target { width: 50px; height: 50px; margin: 30px 40px; background: #c33; animation: labSpin 2s linear infinite; }
+  @keyframes labSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+  #trigger-menu, #spawn-delayed { margin: 10px 40px; padding: 6px 12px; display: block; }
+</style>
+</head>
+<body>
+<h1>渲染实验室夹具</h1>
+<div id="menu-clip"><button id="moving-menu" class="b3-menu" data-node-id="20241222-render-menu" data-type="NodeButton">菜单项</button></div>
+<button id="trigger-menu">触发菜单双峰运动</button>
+<div id="late-clip"></div>
+<button id="spawn-delayed">延迟创建并替换</button>
+<div id="anim-target"></div>
+<div id="abs-wrap" style="position:static;overflow:hidden;width:100px;height:60px;margin-left:40px;background:#eef">
+  <div id="abs-esc" style="position:absolute;left:120px;top:5px;width:52px;height:20px;background:#c5c">abs</div>
+</div>
+<div id="waapi-box" style="width:40px;height:40px;margin:20px 40px;background:#8c3"></div>
+<div id="css-tr" style="width:50px;height:20px;margin:10px 40px;background:#59c;transition:width 800ms linear"></div>
+<script>
+  document.getElementById('trigger-menu').addEventListener('click', () => {
+    const el = document.getElementById('moving-menu');
+    // 两个分离的裁剪峰（0.15~0.30 与 0.65~0.80 处 translateX=140px 被右缘裁掉约 80px），中间 0.50 完全回到无裁剪
+    el.animate([
+      { transform: 'translateX(0px)', offset: 0 },
+      { transform: 'translateX(140px)', offset: 0.15 },
+      { transform: 'translateX(140px)', offset: 0.30 },
+      { transform: 'translateX(0px)', offset: 0.50 },
+      { transform: 'translateX(140px)', offset: 0.65 },
+      { transform: 'translateX(140px)', offset: 0.80 },
+      { transform: 'translateX(0px)', offset: 1 }
+    ], { duration: 1200, easing: 'linear' });
+  });
+  document.getElementById('spawn-delayed').addEventListener('click', () => {
+    const host = document.getElementById('late-clip');
+    setTimeout(() => {
+      const a = document.createElement('div');
+      a.id = 'delayed-item';
+      a.textContent = 'late-v1';
+      a.style.cssText = 'width:80px;height:30px;background:#4a4;';
+      host.appendChild(a);
+      setTimeout(() => {
+        const b = document.createElement('div');
+        b.id = 'delayed-item';
+        b.textContent = 'late-v2';
+        b.style.cssText = 'width:80px;height:30px;background:#44a;';
+        a.replaceWith(b);
+      }, 350);
+    }, 250);
+  });
+</script>
+</body>
+</html>`;
+}
+
 export async function startFixtureServer() {
   let once = 0;
   const server = createServer((request, response) => {
@@ -153,6 +217,11 @@ export async function startFixtureServer() {
     if (path === '/fixture.html') {
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       response.end(fixtureHtml(false));
+      return;
+    }
+    if (path === '/render-lab.html') {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      response.end(renderLabHtml());
       return;
     }
     if (path === '/second.html') {

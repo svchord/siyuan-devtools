@@ -12,12 +12,7 @@ export type ListDialogsArgs = ResolvedArgs<typeof listDialogsSchema>;
 
 export const handleDialogSchema = {
   pageId: pageIdField,
-  id: z
-    .number()
-    .int()
-    .positive()
-    .optional()
-    .describe('list_dialogs 返回的待处理弹窗 id；省略时处理最近一个待处理弹窗'),
+  id: z.number().int().positive().optional().describe('list_dialogs 返回的待处理弹窗 id；省略时处理最近一个待处理弹窗'),
   action: z.enum(['accept', 'dismiss']).describe('处理动作：accept 接受 / dismiss 取消'),
   promptText: z.string().optional().describe('action=accept 且为 prompt 时的输入文本，默认空字符串'),
 };
@@ -30,9 +25,7 @@ export const dialogTools: AnyToolDefinition[] = [
   listDialogs({
     name: 'list_dialogs',
     title: 'List dialogs',
-    description:
-      '列出 CDP 原生 JS dialog 记录（仅对 CDP 弹窗有效；Electron 桌面壳原生 alert/confirm 不走 CDP 且会阻塞调试端口）。\n' +
-      '动作内按 dialogPolicy（默认 dismiss）处理；动作外弹窗保持 pending，用 handle_dialog 处理。',
+    description: '分页列出最近 100 条 CDP JS dialog（动作内按 dialogPolicy 处理，动作外保持 pending；Electron 原生弹窗不走 CDP）。',
     annotations: READ_ONLY,
     concurrency: 'page',
     blockedByDialog: false,
@@ -41,8 +34,7 @@ export const dialogTools: AnyToolDefinition[] = [
   handleDialog({
     name: 'handle_dialog',
     title: 'Handle dialog',
-    description:
-      '处理一个仍处 pending 的 CDP 弹窗（id 省略则最近一个），action=accept/dismiss，prompt 可给 promptText；结果写回 list_dialogs 记录，重复处理报 DIALOG_NOT_FOUND。',
+    description: '处理仍处 pending 的 CDP 弹窗（id 省略取最近一个，accept/dismiss，可给 promptText）；重复处理报 DIALOG_NOT_FOUND。',
     annotations: MUTATING,
     concurrency: 'page',
     blockedByDialog: false,

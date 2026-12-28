@@ -5,10 +5,7 @@ import { definePageTool, pageIdField, type AnyToolDefinition, type ResolvedArgs 
 
 export const listConsoleMessagesSchema = {
   pageId: pageIdField,
-  types: z
-    .array(z.enum(['log', 'debug', 'info', 'error', 'warning']))
-    .optional()
-    .describe('只返回这些类型；不传返回全部'),
+  types: z.array(z.enum(['log', 'debug', 'info', 'error', 'warning'])).optional().describe('只返回这些类型；不传返回全部'),
   pageSize: z.number().int().positive().optional().describe('每页条数，默认 20'),
   pageIdx: z.number().int().nonnegative().optional().describe('页码，从 0 开始，默认 0'),
 };
@@ -27,7 +24,7 @@ export const consoleTools: AnyToolDefinition[] = [
   listConsoleMessages({
     name: 'list_console_messages',
     title: 'List console messages',
-    description: '列出当前页面自上次导航以来的 console 与 pageerror 消息，可按类型过滤并分页。',
+    description: '分页列出本页 console 与 pageerror 摘要（types 过滤；主 frame 导航后清空但 id 递增）。',
     annotations: READ_ONLY,
     concurrency: 'page',
     handler: async ({ page, params, signal }) => page.listConsoleMessages(params, signal ? { signal } : {}),
@@ -35,9 +32,7 @@ export const consoleTools: AnyToolDefinition[] = [
   getConsoleMessage({
     name: 'get_console_message',
     title: 'Get console message',
-    description:
-      '读取单条控制台消息的完整详情：完整文本、源码位置、参数摘要与堆栈。\n\n'
-      + '先用 list_console_messages 获取稳定 id；消息在主 frame 导航后会清空，id 不会重置。',
+    description: '按 id 读取单条 console 消息全文、源码位置、参数摘要与堆栈。',
     annotations: READ_ONLY,
     concurrency: 'page',
     handler: async ({ page, params, signal }) => page.getConsoleMessage(params, signal ? { signal } : {}),

@@ -11,11 +11,7 @@ export const takeScreenshotSchema = {
   fullPage: z.boolean().optional().describe('是否整页截图；与 uid/selector/语义定位互斥'),
   format: z.enum(['png', 'jpeg']).optional().describe('默认 png'),
   quality: z.number().int().min(0).max(100).optional().describe('jpeg 质量 0–100'),
-  filePath: z
-    .string()
-    .min(1)
-    .optional()
-    .describe('保存路径；优先传绝对路径（相对路径基于 server cwd）。只能写入 cwd、系统临时目录或 --filesystem-root'),
+  filePath: z.string().min(1).optional().describe('保存路径；优先传绝对路径（相对路径基于 server cwd）。只能写入 cwd、系统临时目录或 --filesystem-root'),
   omitBackground: z.boolean().optional().describe('是否透明背景，默认 false'),
 };
 export type ScreenshotArgs = ResolvedArgs<typeof takeScreenshotSchema>;
@@ -26,10 +22,7 @@ export const screenshotTools: AnyToolDefinition[] = [
   takeScreenshot({
     name: 'take_screenshot',
     title: 'Take screenshot',
-    description:
-      '截图整页或指定元素；传 filePath 时写入文件并只返回路径/字节数；不传 filePath 时小图返回 image content，超过约 2 MB 的大图自动保存到临时目录并返回 {filePath, autoSaved:true}（不内联 base64）。\n\n'
-      + '优先传绝对路径（相对路径基于 server cwd）；支持 png / jpeg。'
-      + 'filePath 只能落在 cwd、系统临时目录或 --filesystem-root 下（--allow-unrestricted-paths 可放开）。',
+    description: '截图整页或目标（会等 settle/滚动定位）；传 filePath 回路径，省略时 >2MB 存受管临时文件回 autoSaved。',
     // 带 filePath 会写盘，不能标 readOnly。
     annotations: MUTATING,
     concurrency: 'page',

@@ -2,11 +2,13 @@
 import { z } from 'zod';
 import { MUTATING } from './categories.ts';
 import {
+  compactTargetFields,
   definePageTool,
   dialogFields,
   pageIdField,
   targetFields,
   targetObject,
+  withCompactSchema,
   type AnyToolDefinition,
   type ResolvedArgs,
 } from './ToolDefinition.ts';
@@ -55,10 +57,7 @@ export type TypeTextArgs = ResolvedArgs<typeof typeTextSchema>;
 export const uploadFileSchema = {
   pageId: pageIdField,
   ...targetFields,
-  files: z
-    .array(z.string().min(1))
-    .min(1)
-    .describe('要上传的本地文件路径（绝对路径，或相对 server cwd；须在允许根目录内）'),
+  files: z.array(z.string().min(1)).min(1).describe('要上传的本地文件路径（绝对路径，或相对 server cwd；须在允许根目录内）'),
   timeout: z.number().int().positive().optional().describe('上传或等待文件选择框的超时 ms'),
   includeSnapshot: z.boolean().optional().describe('动作后是否附带 take_snapshot 文本'),
   ...dialogFields,
@@ -74,8 +73,8 @@ export type PressKeyArgs = ResolvedArgs<typeof pressKeySchema>;
 
 export const dragSchema = {
   pageId: pageIdField,
-  from: targetObject.describe('起点元素'),
-  to: targetObject.describe('终点元素'),
+  from: withCompactSchema(targetObject.describe('起点元素'), z.object(compactTargetFields).describe('起点元素')),
+  to: withCompactSchema(targetObject.describe('终点元素'), z.object(compactTargetFields).describe('终点元素')),
   timeout: z.number().int().positive().optional().describe('动作超时 ms'),
   ...dialogFields,
 };
@@ -93,8 +92,7 @@ export const inputTools: AnyToolDefinition[] = [
   click({
     name: 'click',
     title: 'Click',
-    description:
-      '点击元素（uid/selector/思源语义定位，互斥且需唯一命中）；dblClick=true 双击。includeSnapshot=true 返回新快照；有 pending 弹窗报 DIALOG_OPEN。',
+    description: '点击目标（uid/selector/语义三选一且唯一命中）；dblClick 双击，includeSnapshot 附新快照，遗留弹窗报 DIALOG_OPEN。',
     annotations: MUTATING,
     concurrency: 'page',
     blockedByDialog: true,
@@ -104,7 +102,7 @@ export const inputTools: AnyToolDefinition[] = [
   hover({
     name: 'hover',
     title: 'Hover',
-    description: '悬停到元素上；uid 来自 take_snapshot，或传唯一命中的 selector / 思源语义定位。\n\nincludeSnapshot=true 返回动作后的新快照。',
+    description: '悬停到目标元素（uid/selector/语义三选一），includeSnapshot:true 附新快照。',
     annotations: MUTATING,
     concurrency: 'page',
     blockedByDialog: true,
@@ -114,8 +112,7 @@ export const inputTools: AnyToolDefinition[] = [
   fill({
     name: 'fill',
     title: 'Fill',
-    description:
-      '直接设值 input/textarea/contenteditable 或选择 select（value:"" 清空）；逐键真实输入用 type_text。目标支持 uid/selector/语义定位。',
+    description: '直接设目标 value（"" 清空）或 select 选项；真实键盘输入先 click 再 type_text。',
     annotations: MUTATING,
     concurrency: 'page',
     blockedByDialog: true,
@@ -125,8 +122,7 @@ export const inputTools: AnyToolDefinition[] = [
   typeText({
     name: 'type_text',
     title: 'Type text',
-    description:
-      '键盘逐键输入（真实键盘事件）：不传目标输入到当前焦点（适合先 click 进 Protyle），传目标先点击聚焦。弹窗按 dialogPolicy 处理。',
+    description: '逐键键盘输入（传目标先点击聚焦，不传输入到当前焦点，适合 Protyle）；delay 为按键间隔 ms。',
     annotations: MUTATING,
     concurrency: 'page',
     blockedByDialog: true,
@@ -136,9 +132,7 @@ export const inputTools: AnyToolDefinition[] = [
   uploadFile({
     name: 'upload_file',
     title: 'Upload file',
-    description:
-      '给 <input type="file"> 设置本地文件，或点击按钮/区域触发 filechooser 并选择文件。files 路径须在 server cwd、系统临时目录或 --filesystem-root 内。\n\n' +
-      '找不到文件报 FILE_NOT_FOUND，越界报 PATH_NOT_ALLOWED。',
+    description: '上传 files 到目标 file input 或触发 filechooser；路径限 cwd/tmp/--filesystem-root，越界 PATH_NOT_ALLOWED。',
     annotations: MUTATING,
     concurrency: 'page',
     blockedByDialog: true,
@@ -148,7 +142,7 @@ export const inputTools: AnyToolDefinition[] = [
   pressKey({
     name: 'press_key',
     title: 'Press key',
-    description: '向页面发送按键或组合键，如 Enter、Escape、Control+A、ArrowDown（输入长文本请用 type_text）。',
+    description: '发送按键或组合键（如 Enter、Control+A）；长文本输入用 type_text。',
     annotations: MUTATING,
     concurrency: 'page',
     blockedByDialog: true,
@@ -158,7 +152,7 @@ export const inputTools: AnyToolDefinition[] = [
   drag({
     name: 'drag',
     title: 'Drag',
-    description: '把 from 元素拖拽到 to 元素；两端均支持 uid（来自 take_snapshot）、唯一 selector 或思源语义定位（blockId/dataType/dataSubtype）。',
+    description: '把 from 拖到 to（from/to 支持 uid/selector/语义三选一）。',
     annotations: MUTATING,
     concurrency: 'page',
     blockedByDialog: true,

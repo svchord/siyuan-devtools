@@ -42,6 +42,8 @@ export interface AppearanceControllerOptions {
   settle: () => Promise<void>;
   /** 每次现读外观后把有效视口回报给 McpPage 缓存。 */
   onViewportObserved?: (viewport: Viewport) => void;
+  /** 设置 CPU 节流倍率（由 McpPage 桥接到 PageDriver 的常驻 CDP）。 */
+  setCpuThrottlingRate?: (rate: number) => Promise<void>;
 }
 
 const EMPTY_OVERRIDES: EmulationOverrides = {
@@ -50,6 +52,7 @@ const EMPTY_OVERRIDES: EmulationOverrides = {
   density: null,
   colorScheme: null,
   reducedMotion: null,
+  cpuThrottlingRate: null,
 };
 
 function hasAnyOverride(overrides: EmulationOverrides): boolean {
@@ -58,7 +61,8 @@ function hasAnyOverride(overrides: EmulationOverrides): boolean {
     overrides.theme !== null ||
     overrides.density !== null ||
     overrides.colorScheme !== null ||
-    overrides.reducedMotion !== null
+    overrides.reducedMotion !== null ||
+    overrides.cpuThrottlingRate !== null
   );
 }
 
@@ -102,6 +106,7 @@ export class AppearanceController {
   readonly #applyViewport: (viewport: Viewport) => Promise<Viewport>;
   readonly #settle: () => Promise<void>;
   readonly #onViewportObserved: ((viewport: Viewport) => void) | undefined;
+  readonly #setCpuThrottlingRate: ((rate: number) => Promise<void>) | undefined;
   #overrides: EmulationOverrides;
   #baseline: Baseline | null = null;
 
@@ -111,6 +116,7 @@ export class AppearanceController {
     this.#applyViewport = options.applyViewport;
     this.#settle = options.settle;
     this.#onViewportObserved = options.onViewportObserved;
+    this.#setCpuThrottlingRate = options.setCpuThrottlingRate;
     this.#overrides = { ...EMPTY_OVERRIDES };
     this.#initialViewport = options.initialViewport;
   }
@@ -180,11 +186,14 @@ export class AppearanceController {
     return this.#applyAppearance(this.#overrides);
   }
 
-  async #applyAppearance({ theme, density }: EmulationOverrides): Promise<void> {
-    if (!theme && !density) return;
+  async #applyAppearance({ theme, density, cpuThrottlingRate }: EmulationOverrides): Promise<void> {
+    if (!theme && !density && cpuThrottlingRate === null) return;
     await this.ensureBaseline();
     if (theme) await this.#applyTheme(theme);
     if (density) await this.#applyDensity(density);
+    if (cpuThrottlingRate !== null && cpuThrottlingRate > 1) {
+      await this.#applyCpuRate(cpuThrottlingRate);
+    }
     await this.#settle();
   }
 
@@ -196,14 +205,21 @@ export class AppearanceController {
     if (this.#frontend === 'mobile' && args.density === 'compact') {
       throw new UserError('移动端没有紧凑模式，无法设置 density=compact', 'INVALID_ARGUMENT');
     }
+    if (
+      args.cpuThrottlingRate !== undefined &&
+      (!Number.isFinite(args.cpuThrottlingRate) || args.cpuThrottlingRate < 1)
+    ) {
+      throw new UserError(`cpuThrottlingRate 必须是 >=1 的有限数：${String(args.cpuThrottlingRate)}`, 'INVALID_ARGUMENT');
+    }
     const previous = this.#overrides;
-    // 整组替换：没传的字段 = 清除该 override，回退到首次 override 前的页面现状。
+    // 整组替换：没传的字段 = 清除该 override，回退到首次 override 前的页面现状。1 与省略等价（不限制 CPU）。
     const next: EmulationOverrides = {
       viewport: args.viewport === undefined ? null : parseViewport(args.viewport),
       theme: args.theme ?? null,
       density: args.density ?? null,
       colorScheme: args.colorScheme ?? null,
       reducedMotion: args.reducedMotion ?? null,
+      cpuThrottlingRate: args.cpuThrottlingRate !== undefined && args.cpuThrottlingRate > 1 ? args.cpuThrottlingRate : null,
     };
     const needsBaseline = hasAnyOverride(next) || hasAnyOverride(previous);
     // 校验阶段要以 baseline 为期望值（空 override 也要对账），所以无论是否需要应用都先捕获。
@@ -294,6 +310,30 @@ export class AppearanceController {
     if (wantDensity !== haveDensity) {
       await this.#applyDensity(wantDensity);
       changes.push('density');
+    }
+
+    const wantCpu = target.cpuThrottlingRate;
+    const haveCpu = current.cpuThrottlingRate;
+    if (wantCpu !== null) {
+      if (haveCpu === null || wantCpu !== haveCpu) {
+        await this.#applyCpuRate(wantCpu);
+        changes.push('cpuThrottlingRate');
+      }
+    } else if (haveCpu !== null && haveCpu !== 1) {
+      await this.#applyCpuRate(1);
+      changes.push('cpuThrottlingRate');
+    }
+  }
+
+  async #applyCpuRate(rate: number): Promise<void> {
+    if (!this.#setCpuThrottlingRate) {
+      throw new UserError('当前页面未接入 CPU 节流驱动', 'PAGE_ACTION_FAILED');
+    }
+    try {
+      await this.#setCpuThrottlingRate(rate);
+    } catch (cause) {
+      if (cause instanceof UserError) throw cause;
+      throw new UserError(`CPU 节流设置失败（rate=${rate}）：${describeError(cause)}`, 'PAGE_ACTION_FAILED');
     }
   }
 

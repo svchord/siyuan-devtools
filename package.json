@@ -41,6 +41,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "@paulirish/trace_engine": "0.0.72",
     "playwright-core": "^1.65.2",
     "yargs": "^18.2.0",
     "zod": "^4.6.7"

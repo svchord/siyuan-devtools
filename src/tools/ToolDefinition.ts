@@ -138,3 +138,36 @@ export const pageIdField = z
 
 /** select_page / close_page 等生命周期工具仍需显式给出 pageId。 */
 export const requiredPageIdField = z.number().int().positive().describe('页面 ID，由 list_pages / new_page 返回');
+
+/**
+ * 仅供 MCP SDK tools/list 展示的紧凑字段副本：校验规则（type/min/max/enum/optional/strict 等）完全一致，
+ * 只去掉重复的字段级 description 元数据（CLI 与 ToolHandler 继续使用上方完整 schema）。
+ */
+export const compactTargetFields = {
+  uid: z.string().min(1).optional(),
+  selector: z.string().min(1).optional(),
+  blockId: z.string().min(1).optional(),
+  dataType: z.string().min(1).optional(),
+  dataSubtype: z.string().min(1).optional(),
+};
+
+const COMPACT_SCHEMA_MAP = new WeakMap<object, z.ZodType>();
+
+/** 为复合字段（如嵌套 target 对象或对象数组）登记一个同校验规则的紧凑副本，供 compactInputSchema 使用。 */
+export function withCompactSchema<T extends z.ZodType>(original: T, compact: T): T {
+  COMPACT_SCHEMA_MAP.set(original, compact);
+  return original;
+}
+
+withCompactSchema(targetObject, z.object(compactTargetFields));
+
+/** 将字段 shape 转为同等校验规则、去掉重复 description 元数据的紧凑 ZodRawShape（仅 MCP 注册处使用）。 */
+export function compactInputSchema(shape: ZodRawShape): ZodRawShape {
+  const out: Record<string, z.ZodType> = {};
+  for (const [key, rawSchema] of Object.entries(shape)) {
+    const schema = rawSchema as z.ZodType;
+    const registered = COMPACT_SCHEMA_MAP.get(schema);
+    out[key] = registered ?? schema.meta({ description: undefined });
+  }
+  return out as ZodRawShape;
+}

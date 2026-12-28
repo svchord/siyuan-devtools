@@ -43,7 +43,7 @@ jobs:
         run: pnpm run test:smoke
 
       # 真实 Chrome 工具回归：显式指定本地夹具 URL，不依赖思源客户端/内核；
-      # 在真实浏览器里回归 26 个页面工具（launch_client / sandbox_* 需要思源内核或配置目录，
+      # 在真实浏览器里按注册清单回归适用的页面工具（launch_client / sandbox_* 需要思源内核或配置目录，
       # 不进 fixture 覆盖；其中 sandbox_* 的真实子进程生命周期由 tests/smoke/sandbox-lifecycle.test.ts 覆盖）。
       - name: Real browser tool regression
         if: runner.os == 'Linux' && matrix.node == 24

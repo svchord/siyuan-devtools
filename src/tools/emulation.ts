@@ -10,6 +10,7 @@ export const emulateSchema = {
   density: z.enum(['default', 'compact']).optional().describe('思源 UI 密度'),
   colorScheme: z.enum(['light', 'dark', 'no-preference']).optional().describe('prefers-color-scheme'),
   reducedMotion: z.enum(['reduce', 'no-preference']).optional().describe('prefers-reduced-motion'),
+  cpuThrottlingRate: z.number().min(1).optional().describe('CPU 节流倍率（>=1，如 4 表示 4 倍降速；1 或省略重置为不限制）'),
 };
 export type EmulateArgs = ResolvedArgs<typeof emulateSchema>;
 
@@ -26,9 +27,7 @@ export const emulationTools: AnyToolDefinition[] = [
   emulate({
     name: 'emulate',
     title: 'Emulate',
-    description:
-      '调整视口与思源外观（theme/density/colorScheme/reducedMotion），整组替换：未传字段回退首次 override 前状态。\n\n'
-      + 'overrides 成功后提交并在导航与页面刷新后回放；electron launch 改窗口尺寸，attach/browser 用 CDP；切换前端用 new_page。',
+    description: '整组替换视口、主题/密度/媒体与 cpuThrottlingRate（>=1，1 或省略重置）；成功后导航/刷新自动回放。',
     annotations: MUTATING,
     // 视口模拟在 Electron 下会改真实窗口尺寸，与其它页面操作互斥。
     concurrency: 'exclusive',
@@ -39,9 +38,7 @@ export const emulationTools: AnyToolDefinition[] = [
   resizePage({
     name: 'resize_page',
     title: 'Resize page',
-    description:
-      '把页面视口调整为指定宽高（CSS 像素），不改变 DPR、触摸和 UA。\n\n'
-      + 'electron launch 模式改桌面窗口内容尺寸（返回实际尺寸），attach/browser 模式用 CDP 模拟。',
+    description: '只调页面视口宽高（px），不改 DPR/UA：electron launch 改窗口，其余用 CDP。',
     annotations: MUTATING,
     concurrency: 'exclusive',
     blockedByDialog: true,

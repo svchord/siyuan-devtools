@@ -6,10 +6,7 @@ import { definePageTool, pageIdField, type AnyToolDefinition, type ResolvedArgs 
 
 export const takeSnapshotSchema = {
   pageId: pageIdField,
-  mode: z
-    .enum(['dom', 'accessibility'])
-    .optional()
-    .describe('快照模式：dom 默认，保留思源 DOM/业务属性；accessibility 读取浏览器无障碍树语义'),
+  mode: z.enum(['dom', 'accessibility']).optional().describe('快照模式：dom 默认，保留思源 DOM/业务属性；accessibility 读取浏览器无障碍树语义'),
   selector: z.string().min(1).optional().describe('只快照该 CSS 选择器命中的子树（accessibility 模式下按 DOM 子树过滤）'),
   verbose: z.boolean().optional().describe('是否包含更多非交互文本/语义节点（p、pre、code、blockquote、figure 等），默认 false'),
   maxElements: z.number().int().positive().optional().describe('最大元素数，默认 300'),
@@ -22,9 +19,7 @@ export const snapshotTools: AnyToolDefinition[] = [
   takeSnapshot({
     name: 'take_snapshot',
     title: 'Take snapshot',
-    description:
-      '生成紧凑快照并分配 uid（[uid=1_12]）供交互定位。mode=dom（默认）输出 blockId/dataType/dataSubtype 并过滤内联噪声，accessibility 读无障碍树；selector 可只抓子树。\n'
-      + '同一页面每次新快照使该页旧 uid 报 STALE_UID（其他页不受影响），导航或元素移除亦失效。',
+    description: '生成带 [uid=x_y] 的快照（mode=dom 含思源属性，accessibility 读无障碍树）；同页新快照作废该页旧 uid。',
     annotations: READ_ONLY,
     concurrency: 'page',
     blockedByDialog: true,

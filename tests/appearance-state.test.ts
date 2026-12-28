@@ -80,7 +80,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const EMPTY_OVERRIDES = { viewport: null, theme: null, density: null, colorScheme: null, reducedMotion: null };
+const EMPTY_OVERRIDES = { viewport: null, theme: null, density: null, colorScheme: null, reducedMotion: null, cpuThrottlingRate: null };
 
 describe('外观状态 requested vs observed', () => {
   it('没有显式 override 时，导航不会把观察到的主题强加回页面', async () => {

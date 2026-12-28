@@ -3,6 +3,8 @@ import type { McpServer as SdkMcpServer } from '@modelcontextprotocol/sdk/server
 import { z } from 'zod';
 import type { McpContext } from '../McpContext.ts';
 import { ToolHandler } from '../ToolHandler.ts';
+import { compactInputSchema, type AnyToolDefinition } from './ToolDefinition.ts';
+import { animationsTools } from './animations.ts';
 import { clientTools } from './client.ts';
 import { consoleTools } from './console.ts';
 import { cssTools } from './css.ts';
@@ -12,11 +14,12 @@ import { inputTools } from './input.ts';
 import { networkTools } from './network.ts';
 import { pageTools } from './pages.ts';
 import { performanceTools } from './performance.ts';
+import { renderingTools } from './rendering.ts';
 import { sandboxTools } from './sandbox.ts';
+import { screencastTools } from './screencast.ts';
 import { screenshotTools } from './screenshot.ts';
 import { scriptTools } from './script.ts';
 import { snapshotTools } from './snapshot.ts';
-import type { AnyToolDefinition } from './ToolDefinition.ts';
 
 export const ALL_TOOLS: AnyToolDefinition[] = [
   ...pageTools,
@@ -32,6 +35,9 @@ export const ALL_TOOLS: AnyToolDefinition[] = [
   ...networkTools,
   ...dialogTools,
   ...performanceTools,
+  ...screencastTools,
+  ...renderingTools,
+  ...animationsTools,
 ];
 
 export function createToolHandlers(tools: AnyToolDefinition[] = ALL_TOOLS): Map<string, ToolHandler> {
@@ -50,8 +56,8 @@ export function registerTools(
       {
         title: tool.title,
         description: tool.description,
-        // 与 ToolHandler 一致使用 strict schema：SDK 校验阶段也拒绝未知字段。
-        inputSchema: z.object(tool.inputSchema).strict(),
+        // 与 ToolHandler 一致的 strict 校验规则；仅对 SDK 展示使用去掉重复字段描述的紧凑元数据副本。
+        inputSchema: z.object(compactInputSchema(tool.inputSchema)).strict(),
         annotations: tool.annotations,
       },
       async (args, extra) => {

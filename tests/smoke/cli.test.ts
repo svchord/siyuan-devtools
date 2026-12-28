@@ -259,6 +259,23 @@ describe('CLI built artifact', () => {
     }
   }, 30_000);
 
+  it('new_page 与 render_start_recording 的真实 --help 输出完整 flag 中文说明', () => {
+    const np = run(['new_page', '--help']);
+    expect(np.status).toBe(0);
+    expect(np.stdout).toContain('--target');
+    expect(np.stdout).toContain('electron=桌面客户端');
+    expect(np.stdout).toContain('--timeout');
+    expect(np.stdout).toContain('导航/启动与就绪等待超时 ms');
+    expect(np.stdout).toContain('--viewport');
+
+    const rr = run(['render_start_recording', '--help']);
+    expect(rr.status).toBe(0);
+    expect(rr.stdout).toContain('--targets');
+    expect(rr.stdout).toContain('1–8 个目标对象');
+    expect(rr.stdout).toContain('--maxDuration');
+    expect(rr.stdout).toContain('最长录制毫秒数');
+  });
+
   it('未知命令不再可用', () => {
     const result = run(['unknown-command']);
     expect(result.status).not.toBe(0);

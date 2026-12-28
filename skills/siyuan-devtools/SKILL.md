@@ -5,40 +5,42 @@ description: 通过 MCP 在真实思源前端（桌面客户端 Electron、Chrom
 
 # siyuan-devtools
 
-面向 agent 的思源前端 MCP 工具：用 `launch_client` 连接/启动桌面端（Electron），或用 `target:"browser"` 以 Chrome 打开思源前端/沙盒内核；按 `uid`、selector 或语义定位交互、读样式、执行脚本与截图。参考 Chrome DevTools MCP（有意差异见硬规则与 `references/tools.md`）。
+思源前端 MCP 工具：`launch_client` 连桌面端（Electron）或 `target:"browser"` 用 Chrome 打开前端/沙盒内核；按 `uid`/selector/语义交互、读样式、脚本、截图与动效/性能诊断（差异见 `references/tools.md`）。
 
 ## 基本流程
 
-1. 桌面端用 `launch_client` 返回的 `page.pageId` 操作主窗口，`kernelUrl` 为内核地址。沙盒先调 `sandbox_start`，再用 `new_page({target:"browser",url:frontendUrl})`。`new_page` 不启动内核，普通会话默认连接已有 Electron。Chrome 默认 desktop 1600×1000，mobile 390×844 并模拟 iPhone 13。`isolatedContext` 仅隔离浏览器 Cookie 和存储。多个内核并存时显式给 URL，沙盒全停后不能靠省略 URL 打开主环境。
-   页面级工具 `pageId` 可省略（默认 `select_page` 选中页）；`select_page`/`close_page` 必须显式给 `pageId`；多 agent 必须显式传 `pageId`。
-2. 先 `take_snapshot` 拿可交互元素、`uid`（`[uid=1_12]`）和思源属性令牌（`blockId`/`dataType`/`dataSubtype`）；元素多时用 `selector` 只抓子树。默认 `mode:"dom"` 输出这些属性；需原生无障碍角色/名称时传 `mode:"accessibility"`。
-3. 用 `uid`、唯一 `selector` 或语义定位调交互工具。`fill` 直接设值；测 Protyle 逐键输入先 `click` 编辑区再调无目标的 `type_text`；`upload_file` 支持 input 与 filechooser。动作后短等落定，`includeSnapshot:true` 附新快照。
-   - **Dialog（仅 CDP 弹窗）**：动作内按 `dialogPolicy`（默认 dismiss）处理；动作外保持 `pending`，可从 `list_pages` 读 `pendingDialogId`，用 `list_dialogs` 和 `handle_dialog` 处理，遗留 pending 报 `DIALOG_OPEN`。**Electron 原生 `alert/confirm/prompt` 走主进程同步窗口、卡调试端口且 MCP 无法接管；思源 `.b3-dialog` DOM 弹窗可正常 click。**
-4. 读样式优先 `get_css_styles`；`includeMatchedRules`/`includeInherited` 给来源/行号与声明（`resolved` 是该声明自己的 `var()` 解析值，不输出 `active`），最终生效值看顶层 `computed`。复杂数据用 `evaluate_script`。
-5. 截图用 `take_screenshot`：传 `filePath` 只回路径/字节数；不传时小图回 image content，>2 MB 自动存临时文件回 `autoSaved:true` 路径。
-6. `emulate` 整组替换 `viewport`/`theme`/`density`/`colorScheme`/`reducedMotion`（只改本页内存与样式表，不写工作区配置）：成功提交 overrides，在导航与外部整页刷新（如内核 `reloadui`）后自动回放（`uid` 仍需重取）。换前端用 `new_page(target:"browser", frontend:...)`。
-7. 报错用 `list_console_messages`+`get_console_message`；网络用 `list_network_requests`+`get_network_request`；性能用 `get_performance_metrics`（不录 trace）。`wait_for` 默认（`visible:false`）含隐藏文本，`visible:true` 才要求可见。
+1. 桌面端用 `launch_client` 的 `page.pageId`（`kernelUrl` 为内核地址）；沙盒先 `sandbox_start` 再 `new_page({target:"browser",url:frontendUrl})`。`new_page` 不启动内核，默认连已有 Electron。Chrome desktop 1600×1000、mobile 390×844（iPhone 13）。`isolatedContext` 只隔离 Cookie/storage；多内核显式给 URL。
+   页面工具 `pageId` 可省略（默认选中页）；`select_page`/`close_page` 必填 `pageId`；多 agent 必须显式传 `pageId`。
+2. 先 `take_snapshot` 拿 `uid`（`[uid=1_12]`）与 `blockId`/`dataType`/`dataSubtype`；多时传 `selector` 抓子树；无障碍角色/名称用 `mode:"accessibility"`。
+3. 交互支持 `uid`/唯一 `selector`/语义。`fill` 设值；Protyle 逐键输入先 `click` 再调无目标 `type_text`；`upload_file` 支持 input/filechooser。动作后短等落定，`includeSnapshot:true` 附新快照。
+   - **Dialog（仅 CDP）**：动作内按 `dialogPolicy`（默认 dismiss）处理，动作外保持 `pending`（`list_pages` 可见），用 `list_dialogs`/`handle_dialog` 处理，遗留报 `DIALOG_OPEN`。**Electron 原生弹窗卡调试端口 MCP 无法接管；思源 `.b3-dialog` DOM 弹窗可 click。**
+4. 样式用 `get_css_styles`：规则给来源/声明（`resolved` 是该声明自己的 `var()` 值，无 `active`），生效值看 `computed`；复杂数据用 `evaluate_script`。
+5. `take_screenshot`（等 settle）：传 `filePath` 回路径；不传时小图回 image content，>2 MB 回 `autoSaved:true` 临时文件路径。
+6. `emulate` 整组替换 `viewport`/`theme`/`density`/`colorScheme`/`reducedMotion`/`cpuThrottlingRate`（>=1，1 或省略重置，不写工作区）：成功后导航/刷新自动回放（`uid` 重取）。换前端用 `new_page(target:"browser", frontend:...)`。
+7. 报错 `list_console_messages`/`get_console_message`；网络 `list_network_requests`/`get_network_request`；轻量指标 `get_performance_metrics`（不录 trace）。`wait_for` 默认含隐藏文本，`visible:true` 要求可见。
+8. 动效/性能深查：
+   - 即时裁剪用 `get_visibility_diagnostics`（不 settle/滚动）；中途短暂裁剪/遮挡用 `render_start_recording(targets, include)` → `click`/`hover` → `render_stop_recording`/`get_render_frame`（只读历史非实时 DOM，`timeMs` 为相对起点 ms；`maxDuration` 默认 15s 到时冻结）。stop 回摘要与样本 `.json.gz` 路径；短暂遮挡需在 `include` 显式加 `occlusion` 才会在 stop 直接给 `type:"occlusion"` 区间（`peakMs` 用 `get_render_frame` 查 `targets[0].sample.occlusion`）。视觉帧 `screenshots` 需 opt-in（独立 JPEG，与样本不一一对应），普通采样不开屏幕采集。
+   - 原生 MP4 用 `screencast_start`/`screencast_stop`（无声音，`.mp4`；`browserWindow` 仅显式开启且 `--sandbox-only` 禁用；不支持报 `SCREENCAST_UNSUPPORTED` 改用 `screenshots` 视觉帧，二者独立）。
+   - Trace 用 `performance_start_trace`（默认不刷新不停；`reload:true` 刷新；省略路径写受管 `.json.gz`）/`performance_stop_trace` + `performance_analyze_insight`（须上次 `summary.insightSets` 真实 `id`/`insights[].name`）/`performance_analyze_custom_track`（自定义轨，非 Main/Frames）。trace `bounds`/`ts`/`min`/`max` 为绝对 µs，另给相对 ms；浏览器级会话同浏览器只许一个录制者（冲突 `TRACE_CONFLICT`）。
+   - 动画用 `list_animations`/`control_animations`（WAAPI 暂停/恢复、`seek` 配 `timeMs`、`setPlaybackRate` 配 `playbackRate`，需目标或 `all:true`，不管任意 JS rAF；用后恢复 1 倍速并 `resume`）。裁剪/遮挡/帧间隔/跃变是证据非因果定论。
 
 ## 硬规则
 
-- 桌面端只由 `launch_client` 启动（`--remote-debugging-port=0` 读 `DevToolsActivePort`）；attach 显式 `--electron-cdp-url`/`--electron-port` 优先，默认读 `DevToolsActivePort` 校验。运行中客户端无有效调试端口报 `ELECTRON_ATTACH_REQUIRED`（关闭后用 `launch_client` 或指定端点）；客户端未运行调 `new_page(electron)` 报 `CLIENT_NOT_RUNNING`。
-- `launch_client` 和 Electron `new_page` 都会核实指定的 `workspace`，工具参数优先于服务配置。不符报 `WORKSPACE_MISMATCH`，无法核实报 `WORKSPACE_UNVERIFIED`。未指定时启动默认读 `~/.config/siyuan/workspace.json` 中最后存在的工作空间。
-- `target:"electron"` 只支持 `frontend:"app"`（拒绝 `url`/`device`/`isolatedContext`）；`target:"browser"` 拒绝 `workspace`；`desktop`/`mobile` 未指定 target 自动走 browser。
-- electron launch 的 `resize_page`/`emulate(viewport)` 改窗口内容尺寸（以返回为准）；attach 用 CDP 模拟视口。
-- browser 默认有头并开 CDP focus emulation；`take_screenshot` 走 CDP 不重置模拟。目标内核/URL 不可达报 `SIYUAN_SERVER_UNAVAILABLE`（不自动拉桌面端）。
-- `uid` 形如 `1_12`：同页新快照/导航/元素移除使旧 `uid` 报 `STALE_UID`（其他页不受影响）；只用本会话返回的 `uid`。
-- `take_screenshot(filePath)` 与 `upload_file(files)` 路径限制在 server cwd、系统临时目录或 `--filesystem-root` 下（`--allow-unrestricted-paths` 放开）；越界报 `PATH_NOT_ALLOWED`。
-- `selector` 或语义定位必须唯一命中（否则 `SELECTION_AMBIGUOUS`）；优先用 `blockId` 组合 `dataType`/`dataSubtype` 收窄。
-- 思源明暗由 `data-theme-mode` 和主题样式表共同决定；用 `emulate(theme)` 或 `new_page(theme)`，不要手改属性。
-- 移动端不支持 `compact`；mobile 页设 `density:"compact"` 报 `INVALID_ARGUMENT`。
-- `evaluate_script` 是任意 JS（语法错 `INVALID_SCRIPT`）；只读优先 `get_css_styles`/`take_snapshot`。
-- 失败返回 `isError:true`+`{code,message}`，按 `code` 分支（如 `STALE_UID`、`CLIENT_NOT_RUNNING`、`SIYUAN_SERVER_UNAVAILABLE`、`WORKSPACE_MISMATCH`、`SANDBOX_START_FAILED`）；对象结果同时给 `structuredContent`。
-- Electron attach 与不同 daemon session 可能共享同一客户端与内核；多 agent 不要并发直连同一桌面端或同一内核写配置。
-- 单环境 `vite-plugin-siyuan` 联调：先 `launch_client`（或 `sandbox_start`）确保内核运行，再自己在 shell 后台跑 `vite build --watch`；`new_page` 不会拉起内核。
-- **多 agent 并发沙盒**：各自 worktree 调 `sandbox_start` → 自己在 shell 后台跑返回的 `watchCommand`（读输出等 `会话就绪`，首轮不打 `build #1 ready`）→ `new_page({target:"browser", url:frontendUrl})`，显式传自己的 `pageId`；先停 watch 再 `sandbox_stop`。worker 建议在启动服务时加 `--sandbox-only`，白名单去掉 `launch_client` 仍可能连接桌面。默认附件为空，`linkAssets:true` 和 `linkDirs` 会写回源目录。只需要外观时选 `minimal:true`。收到 `cleanupPending:true` 时用原 ID 重试。合并后由主 agent 串行验收桌面端。完整流程见 `references/workflows.md`。
-- 不主动退出用户桌面客户端（不点退出、不杀进程）：`close_page` 对 browser 关标签（不能关最后一个）、对 electron 只解除跟踪；回收在 MCP 退出、`sdc stop` 或 `sandbox_stop`。
+- 桌面端只由 `launch_client` 启动；attach 显式 `--electron-cdp-url`/`--electron-port` 优先，默认读 `DevToolsActivePort`。无有效调试端口报 `ELECTRON_ATTACH_REQUIRED`；未运行调 `new_page(electron)` 报 `CLIENT_NOT_RUNNING`。
+- `launch_client` 和 Electron `new_page` 核实 `workspace`（参数优先）：不符 `WORKSPACE_MISMATCH`，无法核实 `WORKSPACE_UNVERIFIED`；默认读 `~/.config/siyuan/workspace.json` 最后存在的工作空间。
+- `target:"electron"` 只支持 `frontend:"app"`（拒绝 `url`/`device`/`isolatedContext`）；`target:"browser"` 拒绝 `workspace`；`desktop`/`mobile` 自动走 browser。URL 不可达报 `SIYUAN_SERVER_UNAVAILABLE`。
+- electron launch 的 `resize_page`/`emulate(viewport)` 改窗口内容尺寸；attach 用 CDP 模拟视口。
+- `uid` 形如 `1_12`：同页新快照/导航/元素移除使旧 `uid` 报 `STALE_UID`（其他页不受影响）；只用本会话 `uid`。
+- 写盘/上传路径（`take_screenshot`/`screencast_start`/`performance_*_trace` 的 `filePath` 与 `upload_file(files)`）限 cwd、系统临时目录或 `--filesystem-root`（`--allow-unrestricted-paths` 放开），越界报 `PATH_NOT_ALLOWED`。
+- `selector`/语义须唯一命中（否则 `SELECTION_AMBIGUOUS`）；`render_start_recording` 的 CSS/语义目标允许 0 命中稍后创建，但当前多义会拒绝。
+- 明暗用 `emulate(theme)`/`new_page(theme)` 改，不手改 `data-theme-mode`；mobile 不支持 `compact`（`INVALID_ARGUMENT`）。
+- `evaluate_script` 是任意 JS（语法错 `INVALID_SCRIPT`）；只读优先样式/快照。交互标记不记键值，录屏无声音、不上传外部服务。
+- 失败为 `isError:true`+`{code,message}`（Zod 输入错为 SDK 参数错误文本），对象结果同时给 `structuredContent`。
+- Electron attach 与不同 daemon session 可能共享客户端/内核；多 agent 勿并发直连写配置。`vite-plugin-siyuan` 联调先 `launch_client`（或 `sandbox_start`）再自己在 shell 跑 `vite build --watch`，`new_page` 不拉内核。
+- **多 agent 沙盒**：各自 worktree 调 `sandbox_start` → 自己在 shell 跑 `watchCommand`（等 `会话就绪`，首轮不打 `build #1 ready`）→ `new_page` 并显式传自己 `pageId`；先停 watch 再 `sandbox_stop`。worker 建议 `--sandbox-only`（只去掉 `launch_client` 白名单仍可能连桌面）。`linkAssets:true`/`linkDirs` 写回源目录，只测外观用 `minimal:true`；`cleanupPending:true` 用原 ID 重试。合并后由主 agent 串行验收桌面。
+- 不主动退出用户桌面（不点退出/杀进程）：`close_page` 对 browser 关标签（不能关最后一页）、对 electron 只解除跟踪；回收在 MCP 退出、`sdc stop` 或 `sandbox_stop`。
 
 ## 资料
 
-- `references/tools.md`：全部工具参数、返回形状与错误码。
-- `references/workflows.md`：常见验收流程（主题/令牌、桌面移动端对比、脚本、联调、多 agent 沙盒并发）。
+- `references/tools.md`：全部工具参数、返回与错误码。
+- `references/workflows.md`：验收流程（样式/主题、中途裁剪、Trace/CPU/动画、MP4、沙盒并发）。
