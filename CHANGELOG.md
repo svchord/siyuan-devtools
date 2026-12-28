@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.10.0](https://github.com/svchord/siyuan-devtools/compare/v0.9.0...v0.10.0) (2026-12-28)
+
+
+### ⚠ BREAKING CHANGES
+
+* **node:** Node.js 22 is no longer supported. Upgrade to Node.js 24.0.0 or later before updating siyuan-devtools.
+
+### Features
+
+* **devtools:** add render timelines, animation controls and Chrome performance tracing ([1fb9332](https://github.com/svchord/siyuan-devtools/commit/1fb933250a643d50f5ae0278ef19c1a6bc023fe8))
+
+
+### Bug Fixes
+
+* **devtools:** harden page, browser and daemon lifecycles ([1140a9c](https://github.com/svchord/siyuan-devtools/commit/1140a9c5bfbbe372e52b5daa94247b1c0f635ba5))
+
+
+### Build System
+
+* **node:** require Node.js 24 and test on Node.js 24 and 26 ([6005ccd](https://github.com/svchord/siyuan-devtools/commit/6005ccd29a77274705c93ac6d371783c5eb2d5b9))
+
 ## [0.9.0](https://github.com/svchord/siyuan-devtools/compare/v0.8.0...v0.9.0) (2026-12-27)
 
 
