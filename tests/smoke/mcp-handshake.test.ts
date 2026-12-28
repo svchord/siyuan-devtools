@@ -4,6 +4,7 @@
  *
  * 可用 SIYUAN_DEVTOOLS_MCP_BIN 指定待测入口（例如 npm pack 安装后的 dist/bin 文件）。
  */
+import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -39,27 +40,15 @@ describe('MCP built artifact', () => {
     await client.close().catch(() => undefined);
   });
 
-  it('通过 stdio 暴露全部工具', async () => {
+  it('通过 stdio 暴露全部工具（与契约快照完整清单严格一致）', async () => {
     const listed = await client.listTools();
-    expect(new Set(listed.tools.map((tool) => tool.name)).size).toBe(listed.tools.length);
-    expect(listed.tools.map((tool) => tool.name)).toEqual(
-      expect.arrayContaining([
-        'new_page',
-        'launch_client',
-        'sandbox_start',
-        'sandbox_stop',
-        'take_snapshot',
-        'type_text',
-        'upload_file',
-        'list_console_messages',
-        'get_console_message',
-        'list_network_requests',
-        'get_network_request',
-        'list_dialogs',
-        'handle_dialog',
-        'get_performance_metrics',
-      ])
-    );
+    const contractTools = JSON.parse(
+      readFileSync(resolve(import.meta.dirname, '..', '__snapshots__', 'mcp-tools-list.json'), 'utf8')
+    ) as Array<{ name: string }>;
+    const actualNames = listed.tools.map((tool) => tool.name);
+    const contractNames = contractTools.map((tool) => tool.name);
+    expect(new Set(actualNames).size).toBe(actualNames.length);
+    expect([...actualNames].sort()).toEqual([...contractNames].sort());
   });
 
   it('list_pages 返回空列表且不会启动浏览器或桌面端', async () => {

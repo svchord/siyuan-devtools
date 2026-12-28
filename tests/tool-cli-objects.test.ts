@@ -98,12 +98,12 @@ describe('tool-cli 对象数组解析', () => {
     });
   });
 
-  it('CLI flag 说明完整（含 new_page 与全部 41 工具），而 MCP 紧凑副本不改变校验/strict/转换规则', () => {
+  it('CLI flag 说明完整（含 new_page 与全部已注册工具），而 MCP 紧凑副本不改变校验/strict/转换规则', () => {
     const npSpec = buildToolCliSpec(ALL_TOOLS.find((t) => t.name === 'new_page')!);
     expect(npSpec.args.find((a) => a.name === 'target')?.option.describe).toContain('electron');
     expect(npSpec.args.find((a) => a.name === 'timeout')?.option.describe).toContain('ms');
 
-    // 所有 41 个工具的所有顶层 flag 都必须有非空说明（防 CLI --help 回归）
+    // 全部已注册工具的所有顶层 flag 都必须有非空说明（防 CLI --help 回归）
     for (const tool of ALL_TOOLS) {
       const spec = buildToolCliSpec(tool);
       for (const arg of spec.args) {

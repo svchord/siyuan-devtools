@@ -28,6 +28,7 @@ describe('新工具注册与元数据', () => {
   it('注册表共 41 个工具，12 个新工具全部唯一注册且为 page 工具', () => {
     expect(ALL_TOOLS).toHaveLength(41);
     const byName = new Map(ALL_TOOLS.map((t) => [t.name, t]));
+    expect(byName.size).toBe(ALL_TOOLS.length);
     for (const name of NEW_TOOLS) {
       const t = byName.get(name);
       expect(t, name).toBeDefined();

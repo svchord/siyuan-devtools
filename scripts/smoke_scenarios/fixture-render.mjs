@@ -7,6 +7,7 @@ import { existsSync, readFileSync, statSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import zlib from 'node:zlib';
+import { validateUnsupportedScreencast } from './context.mjs';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -333,9 +334,11 @@ export const scenario = {
     let nativeMp4Checked = false;
     if (rawVidStart.isError) {
       const payload = JSON.parse(ctx.textOf(rawVidStart));
-      assert.equal(payload.code, 'SCREENCAST_UNSUPPORTED', `unexpected screencast_start failure: ${JSON.stringify(payload)}`);
-      assert.ok(chromeMajor > 0 && chromeMajor < 135, `本机 Chrome ${chromeMajor} 应支持原生 MP4，却报不支持`);
-      console.log('native MP4 unsupported on old Chrome, verified SCREENCAST_UNSUPPORTED');
+      // 严格校验旧版版本与错误码（单场景运行同样执行），并确认未写出任何 MP4 文件
+      const legacy = validateUnsupportedScreencast(chromeMajor, payload.code);
+      assert.equal(existsSync(mp4Path), false, '不支持原生 MP4 时不应写出 MP4 文件');
+      ctx.unsupportedScreencast = legacy;
+      console.log(`native MP4 unsupported on Chrome ${chromeMajor}, verified ${legacy.code} and no file written`);
     } else {
       ctx.calledTools.add('screencast_start');
       const vidStart = JSON.parse(ctx.textOf(rawVidStart));
@@ -354,7 +357,7 @@ export const scenario = {
       assert.equal(vidStop.audio, false);
       nativeMp4Checked = true;
     }
-    assert.ok(nativeMp4Checked || chromeMajor < 135);
+    assert.ok(nativeMp4Checked || ctx.unsupportedScreencast !== null);
     await expectError('screencast_stop', { pageId }, 'SCREENCAST_NOT_RECORDING');
     await expectError('screencast_start', { pageId, filePath: join(homedir(), 'syd-mp4-outside.mp4') }, 'PATH_NOT_ALLOWED');
     await expectError('screencast_start', { pageId, filePath: join(tempDir, 'bad-ext.txt') }, 'INVALID_ARGUMENT');

@@ -12,10 +12,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { defaultArtifactStore } from '../src/ArtifactStore.ts';
 import { McpPage } from '../src/McpPage.ts';
 import { PathPolicy } from '../src/utils/path-policy.ts';
-import { projectTraceSummary } from '../src/page/traceProjection.ts';
+import { projectTraceSummary, queryCustomTrack, type CustomTrackQuery } from '../src/page/traceProjection.ts';
 
 const fixtureGzPath = path.join(import.meta.dirname, 'fixtures', 'trace-sample.json.gz');
-const fixtureRawJson = (): string => zlib.gunzipSync(readFileSync(fixtureGzPath)).toString('utf8');
+// 整个文件只解压一次，避免每次构造 fake CDP 重复 gunzip
+const fixtureRawJson: string = zlib.gunzipSync(readFileSync(fixtureGzPath)).toString('utf8');
 
 interface FakeCdpOptions {
   streamText: string;
@@ -131,8 +132,8 @@ afterEach(() => {
 });
 
 describe('trace 离线解析与工具契约（真实 Trace Engine worker）', () => {
-  it('录制写出真 gzip .json.gz 与纯 .json，摘要/insight/customTrack 均可查且路径优先正确', async () => {
-    const raw = fixtureRawJson();
+  it('start 路径被 stop 外部 .json 覆盖优先级正确，真 .json 落盘、真实摘要、insight 与参数校验可用', async () => {
+    const raw = fixtureRawJson;
     const dir = tempDir();
     const startPath = path.join(dir, 'from-start.json.gz');
     const overridePath = path.join(dir, 'override.json');
@@ -148,6 +149,7 @@ describe('trace 离线解析与工具契约（真实 Trace Engine worker）', ()
         traceConfig: { excludedCategories: ['*'] },
       });
 
+      // stop 显式传 overridePath（.json），优先于 start 的 startPath（.json.gz）
       const stopped = await mcpPage.stopPerformanceTrace({ filePath: overridePath });
       expect(stopped.compressed).toBe(false);
       expect(stopped.filePath).toBe(overridePath);
@@ -196,49 +198,7 @@ describe('trace 离线解析与工具契约（真实 Trace Engine worker）', ()
         mcpPage.analyzePerformanceInsight({ insightSetId: 'NAV_MISSING_99', insightName: targetInsight })
       ).rejects.toMatchObject({ code: 'INSIGHT_SET_NOT_FOUND' });
 
-      // custom track：歧义提示、分组消歧、µs 过滤、分页、按名称汇总
-      const ambiguous = await mcpPage.analyzePerformanceCustomTrack({ trackName: 'shared-name' });
-      expect(ambiguous.total).toBe(3);
-      expect(ambiguous.ambiguous).toBe(true);
-      expect(String(ambiguous.ambiguityHint)).toContain('trackGroup');
-      expect((ambiguous.byName as Array<{ name: string }>).map((b) => b.name).sort()).toEqual(
-        ['other', 'stage-a', 'stage-b']
-      );
-
-      const alpha = await mcpPage.analyzePerformanceCustomTrack({ trackName: 'shared-name', trackGroup: 'group-alpha' });
-      expect(alpha.ambiguous).toBe(false);
-      expect(alpha.total).toBe(2);
-      expect(alpha.byName).toHaveLength(2);
-
-      const entries = alpha.entries as Array<{ ts: number; name: string; trackGroup: string }>;
-      expect(entries.every((e) => e.trackGroup === 'group-alpha')).toBe(true);
-      const firstTs = entries[0]!.ts;
-      const secondTs = entries[1]!.ts;
-      const filtered = await mcpPage.analyzePerformanceCustomTrack({
-        trackName: 'shared-name',
-        trackGroup: 'group-alpha',
-        min: secondTs,
-      });
-      expect(filtered.total).toBe(1);
-      expect((filtered.entries as Array<{ name: string }>)[0]!.name).toBe('stage-b');
-
-      const page2 = await mcpPage.analyzePerformanceCustomTrack({
-        trackName: 'shared-name',
-        trackGroup: 'group-alpha',
-        pageIdx: 1,
-        pageSize: 1,
-      });
-      expect(page2.total).toBe(2);
-      expect(page2.pageIdx).toBe(1);
-      expect((page2.entries as Array<{ ts: number }>)[0]!.ts).toBe(secondTs);
-      expect((page2.entries as Array<{ ts: number }>)[0]!.ts).not.toBe(firstTs);
-
-      // Main/Frames 不是 custom track
-      const mainAsCustom = await mcpPage.analyzePerformanceCustomTrack({ trackName: 'Main' });
-      expect(mainAsCustom.total).toBe(0);
-      expect(mainAsCustom.entries).toEqual([]);
-      expect((mainAsCustom.availableTracks as unknown[]).length).toBeGreaterThan(0);
-
+      // 参数校验在进入 worker 前拒绝
       await expect(mcpPage.analyzePerformanceCustomTrack({ trackName: 'shared-name', min: 100, max: 50 })).rejects.toMatchObject({
         code: 'INVALID_ARGUMENT',
       });
@@ -247,33 +207,6 @@ describe('trace 离线解析与工具契约（真实 Trace Engine worker）', ()
       });
     } finally {
       await mcpPage.dispose();
-    }
-
-    // 第二次录制：默认省略路径写受管 .json.gz，且不带 filePath 的 stop 沿用 start 路径
-    const { mcpPage: mcpPage2 } = makePage(() => createFakeCdp({ streamText: raw }));
-    try {
-      const d2 = tempDir();
-      const p2 = path.join(d2, 'start-only.json.gz');
-      await mcpPage2.startPerformanceTrace({ filePath: p2 });
-      const stopped2 = await mcpPage2.stopPerformanceTrace({});
-      expect(stopped2.filePath).toBe(p2);
-      expect(stopped2.compressed).toBe(true);
-      const buf = readFileSync(p2);
-      expect(buf[0]).toBe(0x1f);
-      expect(buf[1]).toBe(0x8b);
-      expect(zlib.gunzipSync(buf).toString('utf8')).toBe(raw);
-      expect(stopped2.summary).not.toBeNull();
-
-      await mcpPage2.startPerformanceTrace({});
-      const managed = await mcpPage2.stopPerformanceTrace({});
-      expect(managed.compressed).toBe(true);
-      expect(String(managed.filePath)).toMatch(/\.json\.gz$/);
-      expect(managed.autoSaved).toBe(true);
-      expect(existsSync(String(managed.filePath))).toBe(true);
-      // 只保留可追溯的原始 trace 文件；清理本测试生成的临时受管 trace，避免堆积
-      rmSync(String(managed.filePath), { force: true });
-    } finally {
-      await mcpPage2.dispose();
     }
   }, 120_000);
 
@@ -307,92 +240,136 @@ describe('trace 离线解析与工具契约（真实 Trace Engine worker）', ()
     }
   }, 60_000);
 
-  it('文件路径越界时拒绝且不留 active trace / 占用槽泄漏', async () => {
+  it('start/stop 越界与非法后缀在创建会话或结束录制前拒绝且不泄漏状态，同页随后合法录制取回完整 trace', async () => {
+    const raw = fixtureRawJson;
     const allowedDir = tempDir();
     const outsideDir = tempDir();
-    const outside = path.join(outsideDir, 'outside-trace-probe.json.gz');
-    const { mcpPage, sessions } = makePage(() => createFakeCdp({ streamText: fixtureRawJson() }), { allowedDir });
+    const startOutside = path.join(outsideDir, 'outside-start-probe.json.gz');
+    const stopOutside = path.join(outsideDir, 'outside-stop-probe.json.gz');
+    const wrongExt = path.join(allowedDir, 'wrong-ext.txt');
+    const good = path.join(allowedDir, 'good.json.gz');
+    const { mcpPage, sessions } = makePage(() => createFakeCdp({ streamText: raw }), { allowedDir });
     try {
-      await expect(mcpPage.startPerformanceTrace({ filePath: outside })).rejects.toMatchObject({
+      // start 越界：不创建 CDP 会话、不写出文件、不进入录制状态
+      await expect(mcpPage.startPerformanceTrace({ filePath: startOutside })).rejects.toMatchObject({
         code: 'PATH_NOT_ALLOWED',
       });
       expect(sessions).toHaveLength(0);
       await expect(mcpPage.stopPerformanceTrace({})).rejects.toMatchObject({ code: 'TRACE_NOT_RECORDING' });
       expect(sessions).toHaveLength(0);
-      expect(existsSync(outside)).toBe(false);
-      // 立即重新 start 正常（未泄漏录制状态）
+      expect(existsSync(startOutside)).toBe(false);
+
+      // 同一页随后合法开始
       await mcpPage.startPerformanceTrace({ reload: false });
-      const stopped = await mcpPage.stopPerformanceTrace({});
-      expect(stopped.summary).not.toBeNull();
-      expect((stopped.summary as { traceEventCount: number }).traceEventCount).toBeGreaterThan(100);
-      rmSync(String(stopped.filePath), { force: true });
-    } finally {
-      await mcpPage.dispose();
-    }
-  }, 120_000);
 
-  it('reload + ignoreCache 在失败与成功时都在 finally 恢复缓存设置并回放', async () => {
-    const raw = fixtureRawJson();
-    const { mcpPage, sessions } = makePage(() => createFakeCdp({ streamText: raw }));
-    // 复用 McpPage.navigate：mock 为立即 resolve，验证 ignoreCache 生命周期
-    const navigated: unknown[] = [];
-    mcpPage.navigate = async (args) => {
-      navigated.push(args);
-      return { navigationType: 'reload', feedback: {} } as never;
-    };
-    try {
-      await expect(mcpPage.startPerformanceTrace({ ignoreCache: true, reload: false })).rejects.toMatchObject({
-        code: 'INVALID_ARGUMENT',
-      });
-      const res = await mcpPage.startPerformanceTrace({ reload: true, ignoreCache: true });
-      expect(res.ok).toBe(true);
-      expect(navigated).toEqual([{ type: 'reload' }]);
-      const netCdp = sessions.find((s) => s.calls.some((c) => c.method === 'Network.setCacheDisabled'))!;
-      const cacheCalls = netCdp.calls.filter((c) => c.method === 'Network.setCacheDisabled').map((c) => c.params);
-      expect(cacheCalls).toEqual([{ cacheDisabled: true }, { cacheDisabled: false }]);
-      const stopped = await mcpPage.stopPerformanceTrace({});
-      rmSync(String(stopped.filePath), { force: true });
-    } finally {
-      await mcpPage.dispose();
-    }
-  }, 120_000);
-
-  it('stop 非法/越界 filePath 在结束录制前拒绝，active trace 不丢失可随后用合法路径正常取回', async () => {
-    const raw = fixtureRawJson();
-    const allowedDir = tempDir();
-    const outsideDir = tempDir();
-    const outside = path.join(outsideDir, 'syd-stop-outside-trace.json.gz');
-    const wrongExt = path.join(allowedDir, 'wrong-ext.txt');
-    const { mcpPage } = makePage(() => createFakeCdp({ streamText: raw }), { allowedDir });
-    try {
-      await mcpPage.startPerformanceTrace({});
-      await expect(mcpPage.stopPerformanceTrace({ filePath: outside })).rejects.toMatchObject({
+      // stop 越界与扩展名非法：均不结束 active trace、不写出文件
+      await expect(mcpPage.stopPerformanceTrace({ filePath: stopOutside })).rejects.toMatchObject({
         code: 'PATH_NOT_ALLOWED',
       });
       await expect(mcpPage.stopPerformanceTrace({ filePath: wrongExt })).rejects.toMatchObject({
         code: 'INVALID_ARGUMENT',
       });
-      expect(existsSync(outside)).toBe(false);
+      expect(existsSync(stopOutside)).toBe(false);
       expect(existsSync(wrongExt)).toBe(false);
-      // 上面两次失败都没有结束录制，合法 stop 仍拿到完整 trace 与解析摘要
-      const good = path.join(allowedDir, 'good.json.gz');
+      expect(existsSync(good)).toBe(false);
+
+      // 一次合法 gzip stop 拿到非空真实摘要与完整原始 trace
       const stopped = await mcpPage.stopPerformanceTrace({ filePath: good });
+      expect(stopped.filePath).toBe(good);
+      expect(stopped.compressed).toBe(true);
       expect(stopped.summary).not.toBeNull();
-      expect(zlib.gunzipSync(readFileSync(good)).toString('utf8')).toBe(raw);
+      expect((stopped.summary as { traceEventCount: number }).traceEventCount).toBeGreaterThan(100);
+      const buf = readFileSync(good);
+      expect(buf[0]).toBe(0x1f);
+      expect(buf[1]).toBe(0x8b);
+      expect(zlib.gunzipSync(buf).toString('utf8')).toBe(raw);
     } finally {
       await mcpPage.dispose();
     }
   }, 120_000);
 
+  it('reload + ignoreCache 在导航失败与成功时都在 finally 恢复缓存并释放会话，失败原样抛出后可立即重试', async () => {
+    const { mcpPage, sessions } = makePage(() => createFakeCdp({ streamText: fixtureRawJson }));
+    // 仅本用例内的 navigate mock：第一次导航确认缓存已禁用后抛出可识别错误，第二次成功
+    const navError = new Error('simulated reload navigation failure');
+    const navigated: unknown[] = [];
+    mcpPage.navigate = async (args) => {
+      navigated.push(args);
+      if (navigated.length === 1) {
+        const netSoFar = sessions.filter((s) => s.calls.some((c) => c.method === 'Network.setCacheDisabled'));
+        expect(netSoFar).toHaveLength(1);
+        expect(netSoFar[0]!.calls.filter((c) => c.method === 'Network.setCacheDisabled').map((c) => c.params)).toEqual([
+          { cacheDisabled: true },
+        ]);
+        throw navError;
+      }
+      return { navigationType: 'reload', feedback: {} } as never;
+    };
+    const netSessions = () => sessions.filter((s) => s.calls.some((c) => c.method === 'Network.setCacheDisabled'));
+    const traceSessions = () => sessions.filter((s) => s.calls.some((c) => c.method === 'Tracing.start'));
+    const cacheParams = (s: (typeof sessions)[number]) =>
+      s.calls.filter((c) => c.method === 'Network.setCacheDisabled').map((c) => c.params);
+
+    try {
+      // reload=false 时 ignoreCache 参数无效：在进入录制/创建任何 CDP 会话前拒绝
+      await expect(mcpPage.startPerformanceTrace({ ignoreCache: true, reload: false })).rejects.toMatchObject({
+        code: 'INVALID_ARGUMENT',
+      });
+      expect(sessions).toHaveLength(0);
+      expect(navigated).toEqual([]);
+
+      // 第一次 reload 中途失败：原错误原样传播，缓存恢复 false、网络/trace 会话各 detach 一次，无残留 active
+      await expect(mcpPage.startPerformanceTrace({ reload: true, ignoreCache: true })).rejects.toBe(navError);
+      expect(traceSessions()).toHaveLength(1);
+      expect(traceSessions()[0]!.getEndCount()).toBe(1);
+      expect(traceSessions()[0]!.getDetachedCount()).toBe(1);
+      expect(netSessions()).toHaveLength(1);
+      expect(cacheParams(netSessions()[0]!)).toEqual([{ cacheDisabled: true }, { cacheDisabled: false }]);
+      expect(netSessions()[0]!.getDetachedCount()).toBe(1);
+      await expect(mcpPage.stopPerformanceTrace({})).rejects.toMatchObject({ code: 'TRACE_NOT_RECORDING' });
+
+      // 同页马上再次正常 start + 成功刷新
+      const res = await mcpPage.startPerformanceTrace({ reload: true, ignoreCache: true });
+      expect(res.ok).toBe(true);
+      expect(res.reload).toBe(true);
+      expect(navigated).toEqual([{ type: 'reload' }, { type: 'reload' }]);
+      expect(netSessions()).toHaveLength(2);
+      expect(cacheParams(netSessions()[1]!)).toEqual([{ cacheDisabled: true }, { cacheDisabled: false }]);
+      expect(netSessions()[1]!.getDetachedCount()).toBe(1);
+
+      // 直接用 dispose 终止第二轮活动录制（无需再启动 worker 做 summary 解析）
+      await mcpPage.dispose();
+      expect(traceSessions()).toHaveLength(2);
+      for (const ts of traceSessions()) {
+        expect(ts.getEndCount()).toBe(1);
+        expect(ts.getDetachedCount()).toBe(1);
+      }
+    } finally {
+      await mcpPage.dispose();
+    }
+  });
+
   it('分析基于受管独立副本（外部 filePath 被覆盖也不影响），replace/dispose 明确清理托管缓存副本', async () => {
-    const raw = fixtureRawJson();
+    const raw = fixtureRawJson;
     const { mcpPage } = makePage(() => createFakeCdp({ streamText: raw }));
     const getCachePath = () => (mcpPage as unknown as { lastTraceState: { cachePath: string | null; analysisPath: string } }).lastTraceState.cachePath;
+    const autoSavedPaths: string[] = [];
     try {
       const dir = tempDir();
       const sharedPath = path.join(dir, 'shared-external.json.gz');
+
+      // 第一轮：自选 .json.gz 路径，start 路径被沿用，写真实 gzip 且 summary 非空
       await mcpPage.startPerformanceTrace({ filePath: sharedPath });
-      await mcpPage.stopPerformanceTrace({});
+      const stopped1 = await mcpPage.stopPerformanceTrace({});
+      expect(stopped1.filePath).toBe(sharedPath);
+      expect(stopped1.compressed).toBe(true);
+      const firstBuf = readFileSync(sharedPath);
+      expect(firstBuf[0]).toBe(0x1f);
+      expect(firstBuf[1]).toBe(0x8b);
+      expect(zlib.gunzipSync(firstBuf).toString('utf8')).toBe(raw);
+      expect(stopped1.summary).not.toBeNull();
+      expect((stopped1.summary as { traceEventCount: number }).traceEventCount).toBeGreaterThan(100);
+
       const cache1 = getCachePath();
       expect(cache1).toBeTruthy();
       expect(existsSync(cache1!)).toBe(true);
@@ -401,14 +378,22 @@ describe('trace 离线解析与工具契约（真实 Trace Engine worker）', ()
       writeFileSync(sharedPath, zlib.gzipSync(Buffer.from('{"traceEvents":[]}')));
       const stillThere = await mcpPage.analyzePerformanceCustomTrack({ trackName: 'shared-name' });
       expect(stillThere.total).toBe(3);
+      expect(stillThere.ambiguous).toBe(true);
+      expect(String(stillThere.ambiguityHint)).toContain('trackGroup');
+      expect((stillThere.byName as Array<{ name: string }>).map((b) => b.name).sort()).toEqual(['other', 'stage-a', 'stage-b']);
 
-      // autoSaved（省略 filePath）直接复用受管导出文件，不额外创建 cachePath 副本；旧 cache1 被清理
+      // 第二轮：autoSaved（省略 filePath）直接复用受管导出文件，不额外创建 cachePath 副本；旧 cache1 被清理
       await mcpPage.startPerformanceTrace({});
-      await mcpPage.stopPerformanceTrace({});
+      const managed = await mcpPage.stopPerformanceTrace({});
+      autoSavedPaths.push(String(managed.filePath));
+      expect(managed.compressed).toBe(true);
+      expect(String(managed.filePath)).toMatch(/\.json\.gz$/);
+      expect(managed.autoSaved).toBe(true);
+      expect(existsSync(String(managed.filePath))).toBe(true);
       expect(getCachePath()).toBeNull();
       expect(existsSync(cache1!)).toBe(false);
 
-      // 再次自选路径 -> 产生 cache 副本；dispose 时明确删除副本而保留用户导出文件
+      // 第三轮：再次自选路径 -> 产生 cache 副本；dispose 时明确删除副本而保留用户导出文件
       await mcpPage.startPerformanceTrace({ filePath: sharedPath });
       await mcpPage.stopPerformanceTrace({});
       const cache3 = getCachePath();
@@ -416,11 +401,122 @@ describe('trace 离线解析与工具契约（真实 Trace Engine worker）', ()
       await mcpPage.dispose();
       expect(existsSync(cache3!)).toBe(false);
       expect(existsSync(sharedPath)).toBe(true);
+      expect(zlib.gunzipSync(readFileSync(sharedPath)).toString('utf8')).toBe(raw);
       await expect(mcpPage.analyzePerformanceCustomTrack({ trackName: 'shared-name' })).rejects.toMatchObject({ code: 'TRACE_NOT_FOUND' });
     } finally {
       await mcpPage.dispose();
+      // autoSaved 文件不在 cachePath 上，dispose 不会删，测试自行清理避免向系统临时目录遗留
+      for (const p of autoSavedPaths) rmSync(p, { force: true });
     }
   }, 120_000);
+});
+
+describe('queryCustomTrack 自定义轨查询投影（纯函数，分组消歧/过滤/分页/汇总）', () => {
+  const traceMin = 1_000_000;
+  // group-alpha 两个乱序且部分重叠的条目（stage-b [1010ms,1018ms)，stage-a [1004ms,1014ms)），group-beta 一个 other
+  const extensionTrackData = [
+    {
+      isTrackGroup: true,
+      name: 'group-alpha',
+      entriesByTrack: {
+        'shared-name': [
+          { name: 'stage-b', ts: 1_010_000, dur: 8_000 },
+          { name: 'stage-a', ts: 1_004_000, dur: 10_000 },
+        ],
+      },
+    },
+    {
+      isTrackGroup: true,
+      name: 'group-beta',
+      entriesByTrack: {
+        'shared-name': [{ name: 'other', ts: 1_020_000, dur: 5_000 }],
+      },
+    },
+  ];
+
+  function queryTrack(overrides: Partial<CustomTrackQuery> & { trackName: string }) {
+    return queryCustomTrack(extensionTrackData, { pageIdx: 0, pageSize: 50, traceMin, ...overrides });
+  }
+
+  it('分组消歧、歧义时列出 availableTracks，group-beta 独立可查，内建 Main 非自定义轨', () => {
+    const ambiguous = queryTrack({ trackName: 'shared-name' });
+    expect(ambiguous.total).toBe(3);
+    expect(ambiguous.ambiguous).toBe(true);
+    expect(String(ambiguous.ambiguityHint)).toContain('trackGroup');
+    expect(ambiguous.matchedGroups).toEqual(['group-alpha', 'group-beta']);
+    expect(ambiguous.byName.map((b) => b.name).sort()).toEqual(['other', 'stage-a', 'stage-b']);
+    expect(ambiguous.availableTracks).toHaveLength(2);
+    expect(ambiguous.availableTracks.map((t) => t.trackGroup).sort()).toEqual(['group-alpha', 'group-beta']);
+
+    const alpha = queryTrack({ trackName: 'shared-name', trackGroup: 'group-alpha' });
+    expect(alpha.ambiguous).toBe(false);
+    expect(alpha.total).toBe(2);
+    expect(alpha.byName).toHaveLength(2);
+    expect(alpha.entries.every((e) => e.trackGroup === 'group-alpha')).toBe(true);
+
+    const beta = queryTrack({ trackName: 'shared-name', trackGroup: 'group-beta' });
+    expect(beta.ambiguous).toBe(false);
+    expect(beta.total).toBe(1);
+    expect(beta.entries.map((e) => e.name)).toEqual(['other']);
+
+    const main = queryTrack({ trackName: 'Main' });
+    expect(main.total).toBe(0);
+    expect(main.entries).toEqual([]);
+    expect(main.availableTracks.length).toBeGreaterThan(0);
+  });
+
+  it('min/max 按 µs 含端点过滤、按 ts 排序、startMs 相对换算、分页不截断 total/byName', () => {
+    // 两端精确等于某条 ts 时均命中（含边界）
+    const atStart = queryTrack({ trackName: 'shared-name', trackGroup: 'group-alpha', min: 1_004_000, max: 1_004_000 });
+    expect(atStart.total).toBe(1);
+    expect(atStart.entries.map((e) => e.name)).toEqual(['stage-a']);
+    expect(atStart.filter).toEqual({ minUs: 1_004_000, maxUs: 1_004_000 });
+
+    const atEnd = queryTrack({ trackName: 'shared-name', trackGroup: 'group-alpha', min: 1_010_000, max: 1_010_000 });
+    expect(atEnd.total).toBe(1);
+    expect(atEnd.entries.map((e) => e.name)).toEqual(['stage-b']);
+
+    const bothEnds = queryTrack({ trackName: 'shared-name', trackGroup: 'group-alpha', min: 1_004_000, max: 1_010_000 });
+    expect(bothEnds.total).toBe(2);
+    const fromSecond = queryTrack({ trackName: 'shared-name', trackGroup: 'group-alpha', min: 1_010_000 });
+    expect(fromSecond.total).toBe(1);
+    expect(fromSecond.entries[0]!.name).toBe('stage-b');
+
+    const alpha = queryTrack({ trackName: 'shared-name', trackGroup: 'group-alpha' });
+    const firstTs = alpha.entries[0]!.ts;
+    const secondTs = alpha.entries[1]!.ts;
+    expect(alpha.entries.map((e) => e.name)).toEqual(['stage-a', 'stage-b']);
+    expect(firstTs).toBe(1_004_000);
+    expect(secondTs).toBe(1_010_000);
+    expect(alpha.entries[0]!.startMs).toBe(4);
+    expect(alpha.entries[0]!.durationMs).toBe(10);
+    expect(alpha.entries[1]!.startMs).toBe(10);
+
+    const page2 = queryTrack({ trackName: 'shared-name', trackGroup: 'group-alpha', pageIdx: 1, pageSize: 1 });
+    expect(page2.total).toBe(2);
+    expect(page2.pageIdx).toBe(1);
+    expect(page2.pageSize).toBe(1);
+    expect(page2.entries).toHaveLength(1);
+    expect(page2.entries[0]!.ts).toBe(secondTs);
+    expect(page2.entries[0]!.ts).not.toBe(firstTs);
+    expect(page2.entries[0]!.name).toBe('stage-b');
+    expect(page2.byName).toEqual(alpha.byName);
+  });
+
+  it('byName 汇总全部匹配条目的 inclusive 时长，matchedWallTimeMs 对重叠区间去重', () => {
+    const alpha = queryTrack({ trackName: 'shared-name', trackGroup: 'group-alpha' });
+    const stageA = alpha.byName.find((b) => b.name === 'stage-a')!;
+    const stageB = alpha.byName.find((b) => b.name === 'stage-b')!;
+    expect(stageA).toMatchObject({ count: 1, inclusiveDurationUs: 10_000, inclusiveDurationMs: 10 });
+    expect(stageB).toMatchObject({ count: 1, inclusiveDurationUs: 8_000, inclusiveDurationMs: 8 });
+
+    // stage-a [1004ms,1014ms) 与 stage-b [1010ms,1018ms) 重叠 4ms：
+    // byName inclusive 总和为 18ms（重叠重复计入），墙钟并集为 14ms
+    const sumByNameMs = alpha.byName.reduce((sum, b) => sum + b.inclusiveDurationMs, 0);
+    expect(sumByNameMs).toBe(18);
+    expect(alpha.matchedWallTimeMs).toBe(14);
+    expect(alpha.matchedWallTimeMs).toBeLessThan(sumByNameMs);
+  });
 });
 
 describe('projectTraceSummary 主线程 scope 与 insightSets 内联上限（纯函数）', () => {

@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { createSmokeContext } from './smoke_scenarios/context.mjs';
+import { createSmokeContext, summarizeToolCoverage } from './smoke_scenarios/context.mjs';
 import { startFixtureServer } from './smoke_scenarios/fixture-server.mjs';
 import { scenario as protocol } from './smoke_scenarios/protocol.mjs';
 import { scenario as siyuanApp } from './smoke_scenarios/siyuan-app.mjs';
@@ -105,6 +105,7 @@ async function main() {
   const tempDir = mkdtempSync(join(tmpdir(), 'syd-mcp-smoke-'));
   const calledTools = new Set();
   let registeredToolNames = null;
+  let unsupportedScreencast = null;
   let failures = 0;
 
   console.log(`运行 ${selected.length} 个场景: ${selected.map((scenario) => scenario.name).join(', ')}`);
@@ -133,11 +134,10 @@ async function main() {
         await scenario.run(ctx);
         for (const name of ctx.calledTools) calledTools.add(name);
         if (ctx.toolNames.length > 0) registeredToolNames = ctx.toolNames;
+        if (ctx.unsupportedScreencast) unsupportedScreencast = ctx.unsupportedScreencast;
         console.log(`✔ ${scenario.name} (${Date.now() - startedAt}ms)`);
       } catch (error) {
         failures += 1;
-        for (const name of ctx.calledTools) calledTools.add(name);
-        if (ctx.toolNames.length > 0) registeredToolNames = ctx.toolNames;
         console.error(`✖ ${scenario.name} (${Date.now() - startedAt}ms)`);
         console.error(error);
       } finally {
@@ -155,17 +155,18 @@ async function main() {
       failures += 1;
       console.error('完整运行缺少 protocol 场景，无法校验工具覆盖');
     } else {
-      // launch_client / sandbox_* 依赖真实思源客户端/内核二进制与主题插件目录，--fixture-only 下不运行对应场景、不纳入覆盖要求。
-      const siyuanOnlyTools = new Set(['launch_client', 'sandbox_start', 'sandbox_stop']);
-      const expectedToolNames = options.fixtureOnly
-        ? registeredToolNames.filter((name) => !siyuanOnlyTools.has(name))
-        : registeredToolNames;
-      const missingTools = expectedToolNames.filter((name) => !calledTools.has(name));
-      if (missingTools.length > 0) {
+      const { applicable, missing, unsupported } = summarizeToolCoverage(registeredToolNames, calledTools, {
+        fixtureOnly: options.fixtureOnly,
+        unsupportedScreencast,
+      });
+      if (missing.length > 0) {
         failures += 1;
-        console.error(`smoke did not call all tools: ${missingTools.join(', ')}`);
+        console.error(`smoke did not call all tools: ${missing.join(', ')}`);
       } else {
-        console.log(`\ntool coverage: ${expectedToolNames.length - missingTools.length}/${expectedToolNames.length}`);
+        console.log(`\ntool coverage: ${applicable.length - missing.length}/${applicable.length}`);
+      }
+      for (const item of unsupported) {
+        console.log(`tool unsupported in this browser (not counted as successful call): ${item.name} — ${item.reason}`);
       }
     }
   }

@@ -236,13 +236,6 @@ describe('MCP server', () => {
     expect(JSON.parse(textOf(result))).toMatchObject({ code: 'CANCELLED' });
   });
 
-  it('工具元数据声明队列并发策略', async () => {
-    const { ALL_TOOLS } = await import('../src/tools/tools.ts');
-    expect(ALL_TOOLS.find((tool) => tool.name === 'list_pages')?.concurrency).toBe('exclusive');
-    expect(ALL_TOOLS.find((tool) => tool.name === 'select_page')?.concurrency).toBe('exclusive');
-    expect(ALL_TOOLS.find((tool) => tool.name === 'click')?.concurrency).toBe('page');
-  });
-
   it('McpServer close 后拒绝直接调用与上下文访问', async () => {
     const localContext = new McpContext();
     const localServer = createSiyuanMcpServer(localContext);

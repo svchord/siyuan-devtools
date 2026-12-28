@@ -10,8 +10,6 @@ import {
   shieldToolLiteralArgs,
 } from '../src/config/tool-cli.ts';
 import { mcpOptions } from '../src/config/mcp-options.ts';
-import { toolSchemaHash, toolSchemaHashes } from '../src/tools/toolSchemaHash.ts';
-import { z } from 'zod';
 import {
   acquireDaemonLock,
   assertValidSessionId,
@@ -278,20 +276,5 @@ describe('daemon 启动锁', () => {
     expect(isDaemonStopAuthorized('owner-a', 'owner-a')).toBe(true);
     expect(isDaemonStopAuthorized('owner-b', 'owner-a')).toBe(false);
     expect(isDaemonStopAuthorized('owner-a', null)).toBe(false);
-  });
-});
-
-describe('toolSchemaHash', () => {
-  it('按单工具稳定、16 位十六进制，且互不影响', () => {
-    const click = ALL_TOOLS.find((tool) => tool.name === 'click')!;
-    const fill = ALL_TOOLS.find((tool) => tool.name === 'fill')!;
-    const first = toolSchemaHash(click);
-    expect(first).toMatch(/^[0-9a-f]{16}$/);
-    expect(toolSchemaHash(click)).toBe(first);
-    const tweakedFill = { ...fill, inputSchema: { ...fill.inputSchema, extra: z.boolean() } };
-    expect(toolSchemaHash(tweakedFill)).not.toBe(toolSchemaHash(fill));
-    const map = toolSchemaHashes([click, fill, tweakedFill]);
-    expect(map.click).toBe(first);
-    expect(map.fill).toBe(toolSchemaHash(tweakedFill));
   });
 });

@@ -170,23 +170,9 @@ describe('createRenderEngine 静态几何与裁剪', () => {
     expect(m!.clippingAncestors![0]!.clipBox).toMatchObject({ left: 52, top: 52, width: 196 });
   });
 
-  it('transform scale 缩放的裁剪盒按 clientWidth * scale 计算', () => {
+  it('真实 scale(2) 下 offsetWidth/clientWidth 为布局宽度（100），视觉宽 200 时按 scale=2 换算裁剪盒', () => {
     setupDomGlobals();
-    const container = makeEl({
-      id: 'scaled',
-      rect: { left: 0, top: 0, width: 200, height: 200 },
-      styles: { overflow: 'hidden', overflowX: 'hidden', overflowY: 'hidden', transform: 'matrix(2, 0, 0, 2, 0, 0)' },
-    });
-    const child = makeEl({ id: 'c', rect: { left: 120, top: 120, width: 40, height: 40 }, parent: container });
-    const engine = createRenderEngine();
-    const [m] = engine.measureElements([child], { include: ['geometry', 'clipping', 'visibility'] });
-    // clientWidth = 200（无 border），scale=2 -> padding box 右缘 = 0 + 200*1? offsetWidth=200 -> sx=200/200=1！
-    expect(m!.clippedEdges!.right).toBe(0);
-  });
-
-  it('真实 scale(2) 下 offsetWidth 为布局宽度（100），视觉宽 200 时按 scale=2 换算裁剪盒', () => {
-    setupDomGlobals();
-    // offsetWidth 是布局宽 100，getBoundingClientRect().width 是变换后宽 200 -> scale=2
+    // offsetWidth/clientWidth 是布局尺寸 100，getBoundingClientRect().width 是变换后宽 200 -> scale=2
     const container = makeEl({
       id: 'scaled',
       rect: { left: 0, top: 0, width: 200, height: 200 },
@@ -196,12 +182,18 @@ describe('createRenderEngine 静态几何与裁剪', () => {
     Object.defineProperty(container, 'clientWidth', { value: 100 });
     Object.defineProperty(container, 'offsetHeight', { value: 100 });
     Object.defineProperty(container, 'clientHeight', { value: 100 });
-    const child = makeEl({ id: 'c', rect: { left: 160, top: 160, width: 60, height: 60 }, parent: container });
-    const [m] = createRenderEngine().measureElements([child], { include: ['geometry', 'clipping'] });
-    // 视觉裁剪盒 right = 0 + 100*2 = 200，child.right = 220 -> 裁右 20px
-    expect(m!.clippedEdges!.right).toBe(20);
-    expect(m!.clippedEdges!.bottom).toBe(20);
-    expect(m!.clippingAncestors![0]!.clipBox.right).toBe(200);
+    // 视觉裁剪盒为 0..200（100*2）：120..160 完全可见；160..220 右/下各裁 20px
+    const insideChild = makeEl({ id: 'inside', rect: { left: 120, top: 120, width: 40, height: 40 }, parent: container });
+    const clippedChild = makeEl({ id: 'clipped', rect: { left: 160, top: 160, width: 60, height: 60 }, parent: container });
+    const [inside, clipped] = createRenderEngine().measureElements([insideChild, clippedChild], {
+      include: ['geometry', 'clipping', 'visibility'],
+    });
+    expect(inside!.clippedEdges).toMatchObject({ left: 0, right: 0, top: 0, bottom: 0 });
+    expect(clipped!.clippedEdges!.right).toBe(20);
+    expect(clipped!.clippedEdges!.bottom).toBe(20);
+    expect(clipped!.clippedEdges!.left).toBe(0);
+    expect(clipped!.clippedEdges!.top).toBe(0);
+    expect(clipped!.clippingAncestors![0]!.clipBox.right).toBe(200);
   });
 
   it('contain:paint 在 overflow:visible 下也产生裁剪并标 property=contain', () => {

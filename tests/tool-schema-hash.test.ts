@@ -76,13 +76,27 @@ describe('toolSchemaHash', () => {
     expect(before).not.toBe(after);
   });
 
-  it('修改无关工具不影响目标工具的 hash；title/description/handler 也不影响', () => {
+  it('修改无关工具不影响目标工具的 hash；title/description/handler 也不影响；同名 map 项后者覆盖前者', () => {
     const clickA = toolWithSchema({ selector: z.string() }, 'click');
     const clickB = { ...clickA, title: 'New title', description: 'new desc', handler: async () => 1 };
-    const otherChanged = toolWithSchema({ value: z.number() }, 'fill');
-    const hashes1 = toolSchemaHashes([clickA, otherChanged]);
-    const hashes2 = toolSchemaHashes([clickB, otherChanged]);
+    const fillStr = toolWithSchema({ value: z.string() }, 'fill');
+    const fillNum = toolWithSchema({ value: z.number() }, 'fill');
+    expect(toolSchemaHash(fillStr)).not.toBe(toolSchemaHash(fillNum));
+
+    const hashes1 = toolSchemaHashes([clickA, fillStr]);
+    const hashes2 = toolSchemaHashes([clickB, fillStr]);
     expect(hashes2.click).toBe(hashes1.click);
+    expect(hashes2.fill).toBe(hashes1.fill);
+
+    const hashes3 = toolSchemaHashes([clickB, fillNum]);
+    expect(hashes3.click).toBe(hashes1.click);
+    expect(hashes3.fill).not.toBe(hashes1.fill);
+    expect(hashes3.fill).toBe(toolSchemaHash(fillNum));
+
+    // 同名工具在 map 中后值覆盖前值
+    const overridden = toolSchemaHashes([clickA, fillStr, fillNum]);
+    expect(overridden.fill).toBe(toolSchemaHash(fillNum));
+    expect(overridden.click).toBe(hashes1.click);
   });
 
   it('真实工具集合按工具产出稳定指纹且工具数与契约一致', () => {
