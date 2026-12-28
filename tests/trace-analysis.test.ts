@@ -6,10 +6,10 @@ import { EventEmitter } from 'node:events';
 import { mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import os from 'node:os';
 import zlib from 'node:zlib';
 import type { BrowserContext, CDPSession, Page } from 'playwright-core';
 import { afterEach, describe, expect, it } from 'vitest';
+import { defaultArtifactStore } from '../src/ArtifactStore.ts';
 import { McpPage } from '../src/McpPage.ts';
 import { PathPolicy } from '../src/utils/path-policy.ts';
 import { projectTraceSummary } from '../src/page/traceProjection.ts';
@@ -80,7 +80,10 @@ function createFakeCdp(options: FakeCdpOptions) {
   };
 }
 
-function makePage(cdpFactory: () => ReturnType<typeof createFakeCdp>, sharedBrowser?: object) {
+function makePage(
+  cdpFactory: () => ReturnType<typeof createFakeCdp>,
+  options: { sharedBrowser?: object; allowedDir?: string } = {}
+) {
   const emitter = new EventEmitter();
   const sessions: Array<ReturnType<typeof createFakeCdp>> = [];
   const page = Object.assign(emitter, {
@@ -94,11 +97,11 @@ function makePage(cdpFactory: () => ReturnType<typeof createFakeCdp>, sharedBrow
       sessions.push(s);
       return s.session;
     },
-    browser: () => sharedBrowser ?? null,
+    browser: () => options.sharedBrowser ?? null,
   };
   (page as unknown as Record<string, unknown>).context = () => context as unknown as BrowserContext;
   const contextAsBrowserContext = context as unknown as BrowserContext;
-  const policy = new PathPolicy({ cwd: tmpdir(), tmpdir: tmpdir() });
+  const policy = new PathPolicy({ cwd: options.allowedDir ?? tmpdir(), tmpdir: defaultArtifactStore.directory });
   const mcpPage = new McpPage({
     id: 7,
     page: page as unknown as Page,
@@ -305,17 +308,23 @@ describe('trace 离线解析与工具契约（真实 Trace Engine worker）', ()
   }, 60_000);
 
   it('文件路径越界时拒绝且不留 active trace / 占用槽泄漏', async () => {
-    const outside = path.join(import.meta.dirname, '..', 'outside-trace-probe.json.gz');
-    const { mcpPage } = makePage(() => createFakeCdp({ streamText: fixtureRawJson() }));
+    const allowedDir = tempDir();
+    const outsideDir = tempDir();
+    const outside = path.join(outsideDir, 'outside-trace-probe.json.gz');
+    const { mcpPage, sessions } = makePage(() => createFakeCdp({ streamText: fixtureRawJson() }), { allowedDir });
     try {
       await expect(mcpPage.startPerformanceTrace({ filePath: outside })).rejects.toMatchObject({
         code: 'PATH_NOT_ALLOWED',
       });
+      expect(sessions).toHaveLength(0);
       await expect(mcpPage.stopPerformanceTrace({})).rejects.toMatchObject({ code: 'TRACE_NOT_RECORDING' });
+      expect(sessions).toHaveLength(0);
       expect(existsSync(outside)).toBe(false);
       // 立即重新 start 正常（未泄漏录制状态）
       await mcpPage.startPerformanceTrace({ reload: false });
       const stopped = await mcpPage.stopPerformanceTrace({});
+      expect(stopped.summary).not.toBeNull();
+      expect((stopped.summary as { traceEventCount: number }).traceEventCount).toBeGreaterThan(100);
       rmSync(String(stopped.filePath), { force: true });
     } finally {
       await mcpPage.dispose();
@@ -350,18 +359,23 @@ describe('trace 离线解析与工具契约（真实 Trace Engine worker）', ()
 
   it('stop 非法/越界 filePath 在结束录制前拒绝，active trace 不丢失可随后用合法路径正常取回', async () => {
     const raw = fixtureRawJson();
-    const { mcpPage } = makePage(() => createFakeCdp({ streamText: raw }));
+    const allowedDir = tempDir();
+    const outsideDir = tempDir();
+    const outside = path.join(outsideDir, 'syd-stop-outside-trace.json.gz');
+    const wrongExt = path.join(allowedDir, 'wrong-ext.txt');
+    const { mcpPage } = makePage(() => createFakeCdp({ streamText: raw }), { allowedDir });
     try {
       await mcpPage.startPerformanceTrace({});
-      await expect(mcpPage.stopPerformanceTrace({ filePath: path.join(os.homedir(), 'syd-stop-outside-trace.json.gz') })).rejects.toMatchObject({
+      await expect(mcpPage.stopPerformanceTrace({ filePath: outside })).rejects.toMatchObject({
         code: 'PATH_NOT_ALLOWED',
       });
-      await expect(mcpPage.stopPerformanceTrace({ filePath: path.join(tempDir(), 'wrong-ext.txt') })).rejects.toMatchObject({
+      await expect(mcpPage.stopPerformanceTrace({ filePath: wrongExt })).rejects.toMatchObject({
         code: 'INVALID_ARGUMENT',
       });
+      expect(existsSync(outside)).toBe(false);
+      expect(existsSync(wrongExt)).toBe(false);
       // 上面两次失败都没有结束录制，合法 stop 仍拿到完整 trace 与解析摘要
-      const dir = tempDir();
-      const good = path.join(dir, 'good.json.gz');
+      const good = path.join(allowedDir, 'good.json.gz');
       const stopped = await mcpPage.stopPerformanceTrace({ filePath: good });
       expect(stopped.summary).not.toBeNull();
       expect(zlib.gunzipSync(readFileSync(good)).toString('utf8')).toBe(raw);

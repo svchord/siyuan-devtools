@@ -293,14 +293,20 @@ describe('ScreencastRecorder 原生 MP4 录屏', () => {
   });
 
   it('非 .mp4 后缀与越界路径报参数/路径错误；dispose 中止活动录屏不卡死', async () => {
-    const policy = new PathPolicy({ cwd: os.tmpdir(), tmpdir: os.tmpdir() });
+    const allowedDir = tempDir();
+    const outsideDir = tempDir();
+    const wrongExt = path.join(allowedDir, 'wrong.txt');
+    const outside = path.join(outsideDir, 'syd-mp4-outside-probe.mp4');
+    const policy = new PathPolicy({ cwd: allowedDir, tmpdir: allowedDir });
     const cdp = fakeScreencastCdp();
     const { page } = pageWithCdp(() => cdp);
     const rec = new ScreencastRecorder({ page, pageId: 9, pathPolicy: policy });
-    await expect(rec.start({ filePath: '/tmp/wrong.txt' })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
-    await expect(rec.start({ filePath: path.join(os.homedir(), 'syd-mp4-outside-probe.mp4') })).rejects.toMatchObject({
+    await expect(rec.start({ filePath: wrongExt })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(rec.start({ filePath: outside })).rejects.toMatchObject({
       code: 'PATH_NOT_ALLOWED',
     });
+    expect(existsSync(wrongExt)).toBe(false);
+    expect(existsSync(outside)).toBe(false);
     await rec.start({});
     await rec.dispose();
     expect(cdp.detached).toBe(1);
