@@ -1,10 +1,10 @@
 /** get_css_styles 的伪元素语义：computed/box/visible 归伪元素，inline 归宿主，未渲染时绝不回退宿主盒模型。 */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserContext, Page } from 'playwright-core';
-import { McpPage } from '../src/McpPage.ts';
 import { readElementStyles } from '../src/page-scripts/index.ts';
 import type { StyleBox } from '../src/utils/geometry.ts';
 
+import { makeMcpPage } from './helpers/mcpPage.ts';
 afterEach(() => {
   vi.unstubAllGlobals();
 });
@@ -51,11 +51,10 @@ function setup(options: {
     mainFrame: () => ({}),
     context: () => ({ newCDPSession }),
   };
-  const mcpPage = new McpPage({
+  const mcpPage = makeMcpPage(page as unknown as Page, {
     id: 1,
-    page: page as unknown as Page,
     context: {} as BrowserContext,
-    contextKey: '__default__',
+    contextKey: null,
     target: 'browser',
     electronMode: null,
     frontend: 'desktop',

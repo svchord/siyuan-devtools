@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Windows 必须进矩阵：config/electron.ts 的可执行文件查找、端口/进程检测
+        # Windows 必须进矩阵：electron/executable.ts 的可执行文件查找、process.ts/端口探测
         # 以及 bin 的路径和退出码行为在两端不同。
         os: [ubuntu-latest, windows-latest]
         node: [24, 26]

@@ -1,14 +1,18 @@
 /** 工具元数据与 schema 契约：41 工具、12 个新工具名称/concurrency/blockedByDialog/严格嵌套目标与条件参数。 */
 import { EventEmitter } from 'node:events';
 import type { BrowserContext, Page } from 'playwright-core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { z } from 'zod';
-import { McpPage } from '../src/McpPage.ts';
+import type { McpContext } from '../src/McpContext.ts';
+import { ToolHandler } from '../src/ToolHandler.ts';
 import { ALL_TOOLS } from '../src/tools/tools.ts';
-import { emulateSchema } from '../src/tools/emulation.ts';
-import { controlAnimationsSchema } from '../src/tools/animations.ts';
-import { renderStartRecordingSchema } from '../src/tools/rendering.ts';
+import { definePageTool, defineTool } from '../src/tools/ToolDefinition.ts';
+import { compactInputSchema, pageIdField, requiredPageIdField } from '../src/tools/schemas/shared.ts';
+import { emulateSchema } from '../src/tools/schemas/inspection.ts';
+import { dragSchema } from '../src/tools/schemas/input.ts';
+import { controlAnimationsSchema, renderStartRecordingSchema } from '../src/tools/schemas/rendering.ts';
 
+import { makeMcpPage } from './helpers/mcpPage.ts';
 const NEW_TOOLS = [
   'performance_start_trace',
   'performance_stop_trace',
@@ -109,20 +113,19 @@ describe('新工具注册与元数据', () => {
       url: () => 'about:blank',
       context: () => ({ browser: () => null }),
     });
-    const mcpPage = new McpPage({
-      id: 5,
-      page: page as unknown as Page,
-      context: {} as BrowserContext,
-      contextKey: '__default__',
-      target: 'browser',
-      electronMode: null,
-      frontend: 'desktop',
-      viewport: { width: 1280, height: 720 },
-      device: null,
-      deviceProfile: null,
-      allowInsecure: false,
-    });
-    // spy dispose
+    const mcpPage = makeMcpPage(page as unknown as Page, {
+    id: 5,
+    context: {} as BrowserContext,
+    contextKey: null,
+    target: 'browser',
+    electronMode: null,
+    frontend: 'desktop',
+    viewport: { width: 1280, height: 720 },
+    device: null,
+    deviceProfile: null,
+    allowInsecure: false,
+  });
+    // 记录 close 事件是否触发了 dispose
     let disposed = false;
     const origDispose = mcpPage.dispose.bind(mcpPage);
     mcpPage.dispose = () => {
@@ -130,8 +133,157 @@ describe('新工具注册与元数据', () => {
       return origDispose();
     };
     emitter.emit('close');
-    await new Promise((r) => setTimeout(r, 20));
+    await vi.waitFor(() => expect(offCalled).toBe(true));
     expect(disposed).toBe(true);
-    expect(offCalled).toBe(true);
+  });
+});
+
+describe('ToolDefinition 工厂推导与单次变换', () => {
+  const stubContext = (page: unknown) => ({
+    taskQueue: { scheduleTask: async () => ({ release() {} }) },
+    pageTaskQueue: () => ({ scheduleTask: async () => ({ release() {} }) }),
+    getSelectedPageId: () => 7,
+    getPage: () => page,
+  }) as unknown as McpContext;
+
+  it('definePageTool / defineTool 回调参数类型推导不退化', () => {
+    const pageDef = definePageTool({ pageId: pageIdField, selector: z.string(), count: z.number().transform((n) => n + 1) })({
+      name: 'typed_page',
+      title: 'Typed',
+      description: 'typed page',
+      annotations: {},
+      concurrency: 'page',
+      handler: async ({ params }) => {
+        expectTypeOf(params.pageId).toEqualTypeOf<number>();
+        expectTypeOf(params.selector).toEqualTypeOf<string>();
+        expectTypeOf(params.count).toEqualTypeOf<number>();
+        return params;
+      },
+    });
+    expectTypeOf(pageDef.kind).toEqualTypeOf<'page'>();
+
+    const contextDef = defineTool({ key: z.string(), strictId: requiredPageIdField, flag: z.boolean().default(true) })({
+      name: 'typed_context',
+      title: 'Typed',
+      description: 'typed context',
+      annotations: {},
+      concurrency: 'none',
+      handler: async (args, manager) => {
+        expectTypeOf(args.key).toEqualTypeOf<string>();
+        expectTypeOf(args.strictId).toEqualTypeOf<number>();
+        expectTypeOf(args.flag).toEqualTypeOf<boolean>();
+        expectTypeOf(manager).toEqualTypeOf<McpContext>();
+        return args;
+      },
+    });
+    expectTypeOf(contextDef.kind).toEqualTypeOf<'context'>();
+
+    const emptyContext = defineTool({})({
+      name: 'empty_context',
+      title: 'Empty',
+      description: 'empty',
+      annotations: {},
+      concurrency: 'none',
+      handler: async (args) => {
+        expectTypeOf(args).not.toBeAny();
+        return args;
+      },
+    });
+    expect(emptyContext.kind).toBe('context');
+  });
+
+  it('transform 在非 validated 路径只执行一次，validated 路径不重复执行且空 context 参数不注入 pageId', async () => {
+    const pageTransform = vi.fn((s: string) => s.trim().toUpperCase());
+    const pageTool = definePageTool({ pageId: pageIdField, value: z.string().transform(pageTransform) })({
+      name: 'transform_page',
+      title: 'T',
+      description: 'transform page',
+      annotations: {},
+      concurrency: 'none',
+      handler: async ({ params }) => ({ received: params.value, pageId: params.pageId }),
+    });
+    const fakePage = { hasOpenDialog: () => false };
+    const handler = new ToolHandler(pageTool);
+    const first = await handler.handle({ value: ' abc ' }, stubContext(fakePage));
+    expect(JSON.parse((first.content[0] as { text: string }).text)).toEqual({ received: 'ABC', pageId: 7 });
+    expect(pageTransform).toHaveBeenCalledTimes(1);
+
+    const validated = await handler.handle({ value: 'ALREADY' }, stubContext(fakePage), { validated: true });
+    expect(JSON.parse((validated.content[0] as { text: string }).text)).toEqual({ received: 'ALREADY', pageId: 7 });
+    expect(pageTransform).toHaveBeenCalledTimes(1);
+
+    const ctxTransform = vi.fn((s: string) => `${s}!`);
+    const ctxTool = defineTool({ key: z.string().transform(ctxTransform) })({
+      name: 'transform_context',
+      title: 'C',
+      description: 'transform context',
+      annotations: {},
+      concurrency: 'none',
+      handler: async (args) => ({ args, keys: Object.keys(args) }),
+    });
+    const ctxHandler = new ToolHandler(ctxTool);
+    const ctxFirst = await ctxHandler.handle({ key: 'k' }, stubContext(fakePage));
+    expect(JSON.parse((ctxFirst.content[0] as { text: string }).text)).toEqual({ args: { key: 'k!' }, keys: ['key'] });
+    expect(ctxTransform).toHaveBeenCalledTimes(1);
+    const ctxValidated = await ctxHandler.handle({ key: 'k!' }, stubContext(fakePage), { validated: true });
+    expect(JSON.parse((ctxValidated.content[0] as { text: string }).text)).toEqual({ args: { key: 'k!' }, keys: ['key'] });
+    expect(ctxTransform).toHaveBeenCalledTimes(1);
+
+    const emptyTool = defineTool({})({
+      name: 'empty_ctx',
+      title: 'E',
+      description: 'empty ctx',
+      annotations: {},
+      concurrency: 'none',
+      handler: async (args) => ({ keys: Object.keys(args) }),
+    });
+    const emptyResult = await new ToolHandler(emptyTool).handle({}, stubContext(fakePage));
+    expect(JSON.parse((emptyResult.content[0] as { text: string }).text)).toEqual({ keys: [] });
+  });
+});
+
+describe('compact 与 full schema 校验规则一致性及嵌套 strict', () => {
+  it('遍历 41 个工具：compact 与 full 的 strict JSON schema（去说明后）完全相同', () => {
+    expect(ALL_TOOLS).toHaveLength(41);
+    for (const tool of ALL_TOOLS) {
+      const fullJson = z.toJSONSchema(z.object(tool.inputSchema).strict(), {
+        io: 'input',
+        override({ jsonSchema }) {
+          delete jsonSchema.description;
+        },
+      });
+      const compactJson = z.toJSONSchema(z.object(compactInputSchema(tool.inputSchema)).strict(), {
+        io: 'input',
+        override({ jsonSchema }) {
+          delete jsonSchema.description;
+        },
+      });
+      expect(compactJson, tool.name).toEqual(fullJson);
+    }
+  });
+
+  it('drag.from/to 在 full 与 compact 下均 strict，render.targets 亦 strict', () => {
+    const full = z.object(dragSchema).strict();
+    const compact = z.object(compactInputSchema(dragSchema)).strict();
+    const cases: Array<{ args: unknown; ok: boolean }> = [
+      { args: { from: { selector: '.a' }, to: { uid: '1_2' } }, ok: true },
+      { args: { from: { blockId: 'b-1', dataType: 'NodeParagraph' }, to: { dataSubtype: 'h2' } }, ok: true },
+      { args: { from: { selector: '.a', extra: 1 }, to: { selector: '.b' } }, ok: false },
+      { args: { from: { selector: '.a' }, to: { selector: '.b', bogus: 'x' } }, ok: false },
+      { args: { from: { selector: '' }, to: { selector: '.b' } }, ok: false },
+      { args: { from: { selector: '.a' }, to: { uid: '' } }, ok: false },
+    ];
+    for (const c of cases) {
+      expect(full.safeParse(c.args).success, JSON.stringify(c.args)).toBe(c.ok);
+      expect(compact.safeParse(c.args).success, `compact ${JSON.stringify(c.args)}`).toBe(c.ok);
+    }
+
+    const renderFull = z.object(renderStartRecordingSchema).strict();
+    const renderCompact = z.object(compactInputSchema(renderStartRecordingSchema)).strict();
+    for (const s of [renderFull, renderCompact]) {
+      expect(s.safeParse({ targets: [{ selector: '.a', extra: 1 }] }).success).toBe(false);
+      expect(s.safeParse({ targets: [{ selector: '.a' }] }).success).toBe(true);
+      expect(s.safeParse({ targets: [] }).success).toBe(false);
+    }
   });
 });

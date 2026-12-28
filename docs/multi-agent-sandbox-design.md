@@ -17,7 +17,9 @@
 | `src/sandbox/workspace.ts` | 判定哪些目录复制、留空或显式共享，筛选笔记本，清理派生配置 |
 | `src/sandbox/SandboxManager.ts` | 分配端口，启动和登记子进程，校验就绪，处理取消、回滚与停止 |
 | `src/kernel.ts` | 处理内核 HTTP 请求、业务码、超时信号和工作空间路径比较 |
-| `src/McpContext.ts` | 管理默认路由、页面归属和桌面主窗口采纳 |
+| `src/McpContext.ts` | 协调沙盒启停、页面 ID/任务队列、沙盒页面关闭与桌面主窗口采纳 |
+| `src/sandbox/SandboxRouter.ts` | 负责默认 target/URL 路由、页面 sandboxId 归属（含 opener 继承）与受限 URL 校验 |
+| `src/page/PageDiscovery.ts` | 负责页面/窗口自动发现监听与去重、popup 受控注册与发现后的后台初始化编排 |
 | `src/BrowserManager.ts` | 管理 Chrome、Electron 连接、启动和附加，核实桌面工作空间 |
 | 调用方 | 在自己的 worktree 中运行、观察并停止 watch |
 
@@ -34,7 +36,7 @@
 
 - `SiYuan-Kernel serve` 使用独立的 `--workspace`、`--home-dir`、`--port`、`--wd`、`--fixed-port=false` 与空授权码。端口分配后仍可能被抢占。只有子进程仍存活且 `getWorkspaceInfo` 返回预期路径时才发布沙盒。
 - 启动中的记录不参与路由。取消、日志创建失败、spawn 失败、就绪失败均进入同一回滚路径。未核实归属时跳过 HTTP 退出，只处理本次创建的进程。
-- 按创建时的沙盒 ID 登记页面，弹出页优先继承 opener 的归属。导航后保持原归属。多个候选内核要求指定地址，最后一个沙盒退出后不会自动转向配置端口。只在当前主窗口集合内选择桌面页面。
+- 路由与归属由 `SandboxRouter` 统一负责：按创建时的沙盒 ID 登记页面，弹出页发现时优先继承 opener 的沙盒 ID。导航后保持原归属。多个候选内核（或同时存在已核实桌面 origin 与单个沙盒）要求指定地址，最后一个沙盒退出后不会自动转向配置端口。只在当前主窗口集合内选择桌面页面；新窗口/弹出页的自动发现去重、后台初始化与关闭后不再采纳由 `PageDiscovery` 处理，桌面 `close_page` 解除跟踪后不再自动注册回来。
 - 主文档导航使旧快照失效。显式导航和 `load` 共享一次外观回放。外部 `reloadUI` 触发的新文档就绪后，仅重放调用方提交的主题和密度设置。
 - `vite-plugin-siyuan` 从 `SIYUAN_PORT`、`SIYUAN_THEME_DIR`、`SIYUAN_PLUGIN_DIR` 获取部署目标。由调用方在 worktree 中启动并观察 watch，首轮等待“会话就绪”。**收尾先停 watch**，防止旧进程重建目录或将请求发给复用端口的新内核。
 

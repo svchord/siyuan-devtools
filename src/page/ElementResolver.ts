@@ -1,7 +1,7 @@
 /** 目标解析：uid 走 Node 侧快照句柄，selector 走 Playwright Locator。 */
 import type { ElementHandle, Locator, Page } from 'playwright-core';
-import type { SnapshotEntry, SnapshotStore } from '../SnapshotStore.ts';
-import type { Target } from '../types.ts';
+import type { SnapshotEntry, SnapshotStore } from './snapshot/SnapshotStore.ts';
+import type { Target } from '../tools/schemas/shared.ts';
 import { UserError, describeError } from '../utils/errors.ts';
 
 export type ResolvedTarget =

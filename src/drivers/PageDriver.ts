@@ -18,6 +18,18 @@ import type { Viewport } from '../config/viewport.ts';
 import type { ElectronMode } from '../types.ts';
 import { UserError } from '../utils/errors.ts';
 import { activateDesktopWindowByTitle, type WindowActivator } from '../utils/windowActivation.ts';
+import { CpuThrottlingController } from './CpuThrottling.ts';
+
+interface BrowserWindowSizeHandle {
+  isMaximized(): boolean;
+  unmaximize(): void;
+  setContentSize(width: number, height: number): void;
+}
+
+interface BrowserWindowFocusHandle {
+  show(): void;
+  focus(): void;
+}
 
 export type DriverScreenshotTarget = { kind: 'snapshot'; handle: ElementHandle } | { kind: 'selector'; locator: Locator };
 
@@ -61,13 +73,14 @@ export class ChromePageDriver implements PageDriver {
   readonly #page: Page;
   readonly #deviceProfile: DeviceProfile | null;
   #deviceCdp: CDPSession | null = null;
-  #cpuThrottlingRate: number | null = null;
+  readonly #cpu: CpuThrottlingController;
   readonly #initialViewport: Viewport;
 
   constructor(options: CreatePageDriverOptions) {
     this.#page = options.page;
     this.#deviceProfile = options.deviceProfile;
     this.#initialViewport = options.viewport;
+    this.#cpu = new CpuThrottlingController(() => this.#ensureDeviceCdp());
   }
 
   async initialize(): Promise<void> {
@@ -184,36 +197,18 @@ export class ChromePageDriver implements PageDriver {
   }
 
   async setCpuThrottlingRate(rate: number): Promise<void> {
-    if (!Number.isFinite(rate) || rate < 1) {
-      throw new UserError(`cpuThrottlingRate 必须是 >=1 的有限数：${String(rate)}`, 'INVALID_ARGUMENT');
-    }
-    const cdp = await this.#ensureDeviceCdp();
-    await cdp.send('Emulation.setCPUThrottlingRate', { rate });
-    this.#cpuThrottlingRate = rate;
+    return this.#cpu.setRate(rate);
   }
 
   async resetCpuThrottlingRate(): Promise<void> {
-    if (this.#cpuThrottlingRate === null || this.#cpuThrottlingRate === 1) return;
-    const cdp = this.#deviceCdp;
-    if (!cdp) return;
-    try {
-      await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
-      this.#cpuThrottlingRate = 1;
-    } catch {
-      // 尽力恢复；会话断开时忽略。
-    }
+    return this.#cpu.resetBestEffort();
   }
 
   async dispose(): Promise<void> {
+    await this.#cpu.disposeBestEffort();
     const deviceCdp = this.#deviceCdp;
     this.#deviceCdp = null;
-    if (deviceCdp) {
-      if (this.#cpuThrottlingRate !== null && this.#cpuThrottlingRate !== 1) {
-        await deviceCdp.send('Emulation.setCPUThrottlingRate', { rate: 1 }).catch(() => undefined);
-      }
-      await deviceCdp.detach().catch(() => undefined);
-    }
-    this.#cpuThrottlingRate = null;
+    if (deviceCdp) await deviceCdp.detach().catch(() => undefined);
   }
 }
 
@@ -227,13 +222,14 @@ export class ElectronPageDriver implements PageDriver {
   #attachCdp: CDPSession | null = null;
   #attachDpr: number | null = null;
   #focusCdp: CDPSession | null = null;
-  #cpuThrottlingRate: number | null = null;
+  readonly #cpu: CpuThrottlingController;
 
   constructor(options: CreatePageDriverOptions) {
     this.#page = options.page;
     this.#mode = options.electronMode ?? 'launch';
     this.#app = options.electronApp ?? null;
     this.#activateWindow = options.activateWindow ?? activateDesktopWindowByTitle;
+    this.#cpu = new CpuThrottlingController(() => this.#ensureCpuCdp());
   }
 
   async initialize(): Promise<void> {
@@ -255,7 +251,7 @@ export class ElectronPageDriver implements PageDriver {
       try {
         windowHandle = await this.#app.browserWindow(this.#page);
         await windowHandle.evaluate(
-          (target: any, size: { width: number; height: number }) => {
+          (target: BrowserWindowSizeHandle, size: { width: number; height: number }) => {
             if (target.isMaximized()) target.unmaximize();
             target.setContentSize(size.width, size.height);
           },
@@ -320,7 +316,7 @@ export class ElectronPageDriver implements PageDriver {
       let windowHandle: JSHandle | null = null;
       try {
         windowHandle = await this.#app.browserWindow(this.#page);
-        await windowHandle.evaluate((target: any) => {
+        await windowHandle.evaluate((target: BrowserWindowFocusHandle) => {
           target.show();
           target.focus();
         });
@@ -351,32 +347,16 @@ export class ElectronPageDriver implements PageDriver {
   }
 
   async setCpuThrottlingRate(rate: number): Promise<void> {
-    if (!Number.isFinite(rate) || rate < 1) {
-      throw new UserError(`cpuThrottlingRate 必须是 >=1 的有限数：${String(rate)}`, 'INVALID_ARGUMENT');
-    }
-    const cdp = await this.#ensureCpuCdp();
-    await cdp.send('Emulation.setCPUThrottlingRate', { rate });
-    this.#cpuThrottlingRate = rate;
+    return this.#cpu.setRate(rate);
   }
 
   async resetCpuThrottlingRate(): Promise<void> {
-    if (this.#cpuThrottlingRate === null || this.#cpuThrottlingRate === 1) return;
-    const cdp = this.#focusCdp ?? this.#attachCdp;
-    if (!cdp) return;
-    try {
-      await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
-      this.#cpuThrottlingRate = 1;
-    } catch {
-      // 尽力恢复。
-    }
+    return this.#cpu.resetBestEffort();
   }
 
   async dispose(): Promise<void> {
-    const cpuCdp = this.#focusCdp ?? this.#attachCdp;
-    if (cpuCdp && this.#cpuThrottlingRate !== null && this.#cpuThrottlingRate !== 1) {
-      await cpuCdp.send('Emulation.setCPUThrottlingRate', { rate: 1 }).catch(() => undefined);
-    }
-    this.#cpuThrottlingRate = null;
+    // 先在实际应用的 CPU session 上恢复 1，再 detach 各 CDP session。
+    await this.#cpu.disposeBestEffort();
     const attachCdp = this.#attachCdp;
     this.#attachCdp = null;
     if (attachCdp) await attachCdp.detach().catch(() => undefined);

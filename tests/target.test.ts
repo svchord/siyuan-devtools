@@ -79,7 +79,9 @@ describe('resolveTargetChoice', () => {
   });
 
   it('未知 target / frontend 报结构化错误', () => {
-    expect(() => resolveTargetChoice({ target: 'safari' as never, env: {} })).toThrow('未知 target');
-    expect(() => resolveTargetChoice({ frontend: 'tablet' as never, env: {} })).toThrow('未知前端');
+    // @ts-expect-error 故意传入 schema 外的 target 枚举验证运行时拒绝
+    expect(() => resolveTargetChoice({ target: 'safari', env: {} })).toThrow('未知 target');
+    // @ts-expect-error 故意传入 schema 外的前端枚举验证运行时拒绝
+    expect(() => resolveTargetChoice({ frontend: 'tablet', env: {} })).toThrow('未知前端');
   });
 });

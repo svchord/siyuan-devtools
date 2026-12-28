@@ -1,20 +1,11 @@
 /** ConsoleCollector 与 get_console_message：稳定 ID、导航清空、堆栈/参数详情。 */
-import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
-import type { BrowserContext, ConsoleMessage as PlaywrightConsoleMessage, JSHandle, Page } from 'playwright-core';
-import { ConsoleCollector } from '../src/collectors/PageCollector.ts';
-import { McpPage } from '../src/McpPage.ts';
+import type { BrowserContext, ConsoleMessage as PlaywrightConsoleMessage, JSHandle } from 'playwright-core';
+import { ConsoleCollector } from '../src/collectors/ConsoleCollector.ts';
+import { fakeEventPage } from './helpers/playwright.ts';
 
-function fakePage() {
-  const emitter = new EventEmitter();
-  const frame = {};
-  const page = Object.assign(emitter, {
-    mainFrame: () => frame,
-    locator: () => ({ count: async () => 0 }),
-    context: () => ({ newCDPSession: vi.fn() }),
-  });
-  return { page: page as unknown as Page, emitter, frame };
-}
+import { makeMcpPage } from './helpers/mcpPage.ts';
+const fakePage = fakeEventPage;
 
 function makeConsoleMessage(options: {
   type?: string;
@@ -102,29 +93,45 @@ describe('ConsoleCollector', () => {
     const item = collector.getData()[0]!;
     expect(item.stack).toBeNull();
     expect(item.args).toEqual([]);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(handle.evaluate).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(handle.evaluate).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(handle.dispose).toHaveBeenCalledTimes(1));
     expect(handle.dispose).toHaveBeenCalledTimes(1);
     expect(item.stack).toBe('Error: arg\n    at app.js:1:2');
     expect(item.args).toEqual(['Error: arg']);
     collector.dispose();
   });
 
+  it('getData 返回浅数组快照：修改返回数组不破坏内部历史，元素异步 enrich 仍可见', async () => {
+    const { page, emitter } = fakeEventPage();
+    const collector = new ConsoleCollector(page);
+    const handle = {
+      evaluate: vi.fn(async () => ({ stack: 'Error: arg', preview: 'err-preview' })),
+      dispose: vi.fn(async () => undefined),
+    } as unknown as JSHandle;
+    emitter.emit('console', makeConsoleMessage({ type: 'error', text: 'x', args: [handle] }));
+    const snapshot = collector.getData();
+    snapshot.length = 0;
+    snapshot.push({ id: 999 } as (typeof snapshot)[number]);
+    expect(collector.getData()).toHaveLength(1);
+    expect(collector.getData()[0]!.id).toBe(1);
+    await vi.waitFor(() => expect(collector.getData()[0]!.args).toContain('err-preview'));
+    collector.dispose();
+  });
+
   it('McpPage 提供列表与详情，未知 id 返回 CONSOLE_MESSAGE_NOT_FOUND', async () => {
     const { page, emitter } = fakePage();
-    const mcpPage = new McpPage({
-      id: 1,
-      page,
-      context: {} as BrowserContext,
-      contextKey: '__default__',
-      target: 'browser',
-      electronMode: null,
-      frontend: 'desktop',
-      viewport: { width: 1280, height: 720 },
-      device: null,
-      deviceProfile: null,
-      allowInsecure: false,
-    });
+    const mcpPage = makeMcpPage(page, {
+    id: 1,
+    context: {} as BrowserContext,
+    contextKey: null,
+    target: 'browser',
+    electronMode: null,
+    frontend: 'desktop',
+    viewport: { width: 1280, height: 720 },
+    device: null,
+    deviceProfile: null,
+    allowInsecure: false,
+  });
     emitter.emit('console', makeConsoleMessage({ type: 'error', text: 'boom', lineNumber: 9, columnNumber: 5 }));
     const listed = await mcpPage.listConsoleMessages({ types: ['error'] });
     expect(listed.total).toBe(1);

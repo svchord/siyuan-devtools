@@ -1,48 +1,11 @@
 /**
- * 公共类型：工具参数类型一律从 zod schema 推导（单一真相），这里只做转出，
- * 并保留非参数的跨域结构（PageInfo / ConsoleMessage / ScreenshotResult 等）。
+ * 非工具参数的公共跨域模型（PageInfo / OperationOptions / EmulationOverrides / 消息记录 / 截图结果等）。
+ * 工具输入参数类型一律在各 src/tools/schemas/*.ts 由 zod schema 推导，本文件不再转出工具参数。
  */
 import type { TargetKind } from './config/target.ts';
 import type { Frontend } from './config/url.ts';
 import type { Viewport } from './config/viewport.ts';
 import type { Density, ThemeMode } from './page-scripts/index.ts';
-
-export type { NewPageArgs, NavigateArgs, WaitForArgs } from './tools/pages.ts';
-export type { ClickArgs, HoverArgs, FillArgs, PressKeyArgs, DragArgs, TypeTextArgs, UploadFileArgs } from './tools/input.ts';
-export type { CssStylesArgs } from './tools/css.ts';
-export type { EvaluateScriptArgs } from './tools/script.ts';
-export type { ScreenshotArgs } from './tools/screenshot.ts';
-export type { EmulateArgs } from './tools/emulation.ts';
-export type { ConsoleArgs, GetConsoleMessageArgs } from './tools/console.ts';
-export type { ListDialogsArgs, HandleDialogArgs } from './tools/dialogs.ts';
-export type {
-  PerformanceMetricsArgs,
-  PerformanceStartTraceArgs,
-  PerformanceStopTraceArgs,
-  PerformanceAnalyzeInsightArgs,
-  PerformanceAnalyzeCustomTrackArgs,
-} from './tools/performance.ts';
-export type { ScreencastStartArgs, ScreencastStopArgs } from './tools/screencast.ts';
-export type {
-  GetVisibilityDiagnosticsArgs,
-  RenderStartRecordingArgs,
-  RenderStopRecordingArgs,
-  GetRenderFrameArgs,
-} from './tools/rendering.ts';
-export type { ListAnimationsArgs, ControlAnimationsArgs } from './tools/animations.ts';
-export type { NetworkRequestsArgs, GetNetworkRequestArgs } from './tools/network.ts';
-export type { SnapshotArgs } from './tools/snapshot.ts';
-
-export interface Target {
-  uid?: string | undefined;
-  selector?: string | undefined;
-  /** 思源块 ID，对应 DOM 上的 data-node-id 属性。 */
-  blockId?: string | undefined;
-  /** 思源节点类型，对应 data-type（如 NodeParagraph / NodeHeading / NodeListItem）。 */
-  dataType?: string | undefined;
-  /** 思源节点子类型，对应 data-subtype（如 h2）。 */
-  dataSubtype?: string | undefined;
-}
 
 export type DialogAction = 'accepted' | 'dismissed';
 

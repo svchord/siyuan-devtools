@@ -4,7 +4,7 @@
  */
 import type { CDPSession } from 'playwright-core';
 import { EnvironmentError } from '../utils/errors.ts';
-import { withTimeout } from '../utils/util.ts';
+import { withTimeout } from '../utils/async.ts';
 
 export interface ReadCdpStreamOptions {
   /** 允许读入的最大字节数；超过即中止并抛 STREAM_LIMIT_EXCEEDED（不写半截文件冒充完整结果）。 */

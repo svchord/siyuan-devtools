@@ -11,13 +11,9 @@ import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import {
-  getDaemonProcessRecord,
-  getRuntimeHome,
-  getSocketPath,
-  isProcessAlive,
-  writeDaemonPidFile,
-} from '../../src/daemon/utils.ts';
+import { getRuntimeHome, getSocketPath } from '../../src/daemon/runtime.ts';
+import { getDaemonProcessRecord, writeDaemonPidFile } from '../../src/daemon/pid.ts';
+import { isProcessAlive } from '../../src/daemon/processIdentity.ts';
 
 const root = resolve(import.meta.dirname, '..', '..');
 const bin = process.env.SIYUAN_DEVTOOLS_CLI_BIN ?? join(root, 'dist', 'bin', 'siyuan-devtools-cli.js');

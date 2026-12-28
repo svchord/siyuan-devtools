@@ -3,8 +3,8 @@ import { EventEmitter } from 'node:events';
 import type { BrowserContext, CDPSession, Page } from 'playwright-core';
 import { describe, expect, it, vi } from 'vitest';
 import { ChromePageDriver, ElectronPageDriver } from '../src/drivers/PageDriver.ts';
-import { McpPage } from '../src/McpPage.ts';
 
+import { makeMcpPage } from './helpers/mcpPage.ts';
 const viewport = { width: 1280, height: 800 };
 
 function fakeDriverPage() {
@@ -67,6 +67,8 @@ describe('PageDriver CPU 节流', () => {
 function setupMcpPage() {
   const state = { themeMode: 'light', cpuRate: 1 };
   const failCpuRateOnce = { value: null as number | null };
+  // 直接从 fake CDP send 记录实际下发的 rate（含失败的那一次尝试），不探查私有 driver。
+  const cpuRates: number[] = [];
   const frame = { url: () => 'http://127.0.0.1:6806/stage/build/desktop/' };
   const emitter = new EventEmitter();
   const page = Object.assign(emitter, {
@@ -76,6 +78,7 @@ function setupMcpPage() {
         send: async (method: string, params?: { rate?: number }) => {
           if (method === 'Emulation.setCPUThrottlingRate') {
             const rate = params?.rate ?? 1;
+            cpuRates.push(rate);
             if (failCpuRateOnce.value !== null && rate === failCpuRateOnce.value) {
               failCpuRateOnce.value = null;
               throw new Error('CDP CPU throttle rejected');
@@ -119,11 +122,10 @@ function setupMcpPage() {
     },
   });
 
-  const mcpPage = new McpPage({
+  const mcpPage = makeMcpPage(page as unknown as Page, {
     id: 2,
-    page: page as unknown as Page,
     context: {} as BrowserContext,
-    contextKey: '__default__',
+    contextKey: null,
     target: 'browser',
     electronMode: null,
     frontend: 'desktop',
@@ -132,14 +134,6 @@ function setupMcpPage() {
     deviceProfile: null,
     allowInsecure: false,
   });
-  // 记录 driver 发出的 CPU 速率以便断言
-  const cpuRates: number[] = [];
-  const driver = (mcpPage as unknown as { driver: { setCpuThrottlingRate: (rate: number) => Promise<void> } }).driver;
-  const original = driver.setCpuThrottlingRate.bind(driver);
-  driver.setCpuThrottlingRate = async (rate: number) => {
-    cpuRates.push(rate);
-    await original(rate);
-  };
   return { mcpPage, cpuRates, state, failCpuRateOnce };
 }
 

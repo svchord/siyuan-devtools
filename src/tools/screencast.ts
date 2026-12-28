@@ -1,25 +1,12 @@
-/** Chrome 原生 MP4 录屏（CDP Page.startScreenRecording）。 */
-import { z } from 'zod';
+/** Chrome 原生 MP4 录屏（CDP Page.startScreenRecording；schema 在 ./schemas/rendering.ts）。 */
 import { MUTATING } from './categories.ts';
-import { definePageTool, pageIdField, type AnyToolDefinition, type ResolvedArgs } from './ToolDefinition.ts';
-
-export const screencastStartSchema = {
-  pageId: pageIdField,
-  filePath: z.string().min(1).optional().describe('保存 .mp4 路径（省略写受管临时 .mp4）；受 PathPolicy 限制'),
-  browserWindow: z.boolean().optional().describe('仅显式 true 录制整个浏览器窗口（captureArea=browserWindow）；sandbox-only 禁用'),
-  fps: z.number().int().min(1).max(60).optional().describe('最大帧率，默认 15，范围 1–60'),
-};
-export type ScreencastStartArgs = ResolvedArgs<typeof screencastStartSchema>;
-
-export const screencastStopSchema = {
-  pageId: pageIdField,
-};
-export type ScreencastStopArgs = ResolvedArgs<typeof screencastStopSchema>;
+import { definePageTool, type AnyToolDefinition } from './ToolDefinition.ts';
+import { screencastStartSchema, screencastStopSchema } from './schemas/rendering.ts';
 
 const screencastStart = definePageTool(screencastStartSchema);
 const screencastStop = definePageTool(screencastStopSchema);
 
-export const screencastTools: AnyToolDefinition[] = [
+export const screencastTools = [
   screencastStart({
     name: 'screencast_start',
     title: 'Start screen recording',
@@ -39,4 +26,4 @@ export const screencastTools: AnyToolDefinition[] = [
     concurrency: 'page',
     handler: async ({ page, signal }) => page.stopScreencast(signal ? { signal } : {}),
   }),
-];
+] satisfies AnyToolDefinition[];

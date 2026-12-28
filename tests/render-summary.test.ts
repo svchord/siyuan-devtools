@@ -1,7 +1,7 @@
 /** render 纯摘要边界：离散裁剪峰不混并、按边与源聚合、节点/可见性/动画事件、帧间隔与考虑 dt 的运动统计。 */
 import { describe, expect, it } from 'vitest';
 import type { RenderFrameRecord, TargetSampleResult } from '../src/page-scripts/rendering.ts';
-import { compactRenderSummary, computeRenderSummary, type StoredRenderData } from '../src/page/renderSummary.ts';
+import { compactRenderSummary, computeRenderSummary, type StoredRenderData } from '../src/page/rendering/renderSummary.ts';
 
 function box(left: number, top: number, width: number, height: number) {
   return { x: left, y: top, width, height, top, left, right: left + width, bottom: top + height };

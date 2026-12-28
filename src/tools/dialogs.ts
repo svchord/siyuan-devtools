@@ -1,27 +1,12 @@
-/** 浏览器原生 JS dialog 查询与处理。 */
-import { z } from 'zod';
+/** 浏览器原生 JS dialog 查询与处理（schema 在 ./schemas/diagnostics.ts）。 */
 import { MUTATING, READ_ONLY } from './categories.ts';
-import { definePageTool, pageIdField, type AnyToolDefinition, type ResolvedArgs } from './ToolDefinition.ts';
-
-export const listDialogsSchema = {
-  pageId: pageIdField,
-  pageIdx: z.number().int().nonnegative().optional().describe('分页索引，从 0 开始，默认 0'),
-  pageSize: z.number().int().positive().optional().describe('每页条数，默认 20'),
-};
-export type ListDialogsArgs = ResolvedArgs<typeof listDialogsSchema>;
-
-export const handleDialogSchema = {
-  pageId: pageIdField,
-  id: z.number().int().positive().optional().describe('list_dialogs 返回的待处理弹窗 id；省略时处理最近一个待处理弹窗'),
-  action: z.enum(['accept', 'dismiss']).describe('处理动作：accept 接受 / dismiss 取消'),
-  promptText: z.string().optional().describe('action=accept 且为 prompt 时的输入文本，默认空字符串'),
-};
-export type HandleDialogArgs = ResolvedArgs<typeof handleDialogSchema>;
+import { definePageTool, type AnyToolDefinition } from './ToolDefinition.ts';
+import { handleDialogSchema, listDialogsSchema } from './schemas/diagnostics.ts';
 
 const listDialogs = definePageTool(listDialogsSchema);
 const handleDialog = definePageTool(handleDialogSchema);
 
-export const dialogTools: AnyToolDefinition[] = [
+export const dialogTools = [
   listDialogs({
     name: 'list_dialogs',
     title: 'List dialogs',
@@ -40,4 +25,4 @@ export const dialogTools: AnyToolDefinition[] = [
     blockedByDialog: false,
     handler: async ({ page, params, signal }) => page.handleDialog(params, signal ? { signal } : {}),
   }),
-];
+] satisfies AnyToolDefinition[];

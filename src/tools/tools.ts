@@ -3,7 +3,8 @@ import type { McpServer as SdkMcpServer } from '@modelcontextprotocol/sdk/server
 import { z } from 'zod';
 import type { McpContext } from '../McpContext.ts';
 import { ToolHandler } from '../ToolHandler.ts';
-import { compactInputSchema, type AnyToolDefinition } from './ToolDefinition.ts';
+import { compactInputSchema } from './schemas/shared.ts';
+import type { AnyToolDefinition } from './ToolDefinition.ts';
 import { animationsTools } from './animations.ts';
 import { clientTools } from './client.ts';
 import { consoleTools } from './console.ts';

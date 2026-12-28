@@ -4,6 +4,7 @@ import type { BrowserContext, Page } from 'playwright-core';
 import { McpPage } from '../src/McpPage.ts';
 import { takeSnapshot } from '../src/page-scripts/index.ts';
 
+import { makeMcpPage } from './helpers/mcpPage.ts';
 afterEach(() => {
   vi.unstubAllGlobals();
 });
@@ -138,11 +139,10 @@ function newFakeMcpPage(pageOverrides: Record<string, unknown>): McpPage {
     evaluate: async () => true,
     ...pageOverrides,
   };
-  return new McpPage({
+  return makeMcpPage(page as unknown as Page, {
     id: 1,
-    page: page as unknown as Page,
     context: {} as BrowserContext,
-    contextKey: '__default__',
+    contextKey: null,
     target: 'browser',
     electronMode: null,
     frontend: 'desktop',

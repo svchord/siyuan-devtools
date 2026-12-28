@@ -1,14 +1,9 @@
-/** 真实桌面客户端生命周期工具：显式启动/连接思源桌面端（与 new_page 的纯页面打开解耦）。 */
-import { z } from 'zod';
+/** 真实桌面客户端生命周期工具：显式启动/连接思源桌面端（schema 在 ./schemas/pages.ts）。 */
 import { MUTATING } from './categories.ts';
 import { defineTool, type AnyToolDefinition } from './ToolDefinition.ts';
+import { launchClientSchema } from './schemas/pages.ts';
 
-export const launchClientSchema = {
-  workspace: z.string().min(1).optional().describe('期望工作空间。不符报 WORKSPACE_MISMATCH，无法核实报 WORKSPACE_UNVERIFIED'),
-  timeout: z.number().int().positive().optional().describe('超时 ms（默认 20000）'),
-};
-
-export const clientTools: AnyToolDefinition[] = [
+export const clientTools = [
   defineTool(launchClientSchema)({
     name: 'launch_client',
     title: 'Launch or attach SiYuan desktop client',
@@ -17,4 +12,4 @@ export const clientTools: AnyToolDefinition[] = [
     concurrency: 'exclusive',
     handler: async (args, manager) => await manager.launchClient(args),
   }),
-];
+] satisfies AnyToolDefinition[];

@@ -1,21 +1,12 @@
-/** 页面 DOM 快照。 */
-import { z } from 'zod';
+/** 页面 DOM 快照（schema 在 ./schemas/inspection.ts）。 */
 import { textWithStructuredResult } from '../McpResponse.ts';
 import { READ_ONLY } from './categories.ts';
-import { definePageTool, pageIdField, type AnyToolDefinition, type ResolvedArgs } from './ToolDefinition.ts';
-
-export const takeSnapshotSchema = {
-  pageId: pageIdField,
-  mode: z.enum(['dom', 'accessibility']).optional().describe('快照模式：dom 默认，保留思源 DOM/业务属性；accessibility 读取浏览器无障碍树语义'),
-  selector: z.string().min(1).optional().describe('只快照该 CSS 选择器命中的子树（accessibility 模式下按 DOM 子树过滤）'),
-  verbose: z.boolean().optional().describe('是否包含更多非交互文本/语义节点（p、pre、code、blockquote、figure 等），默认 false'),
-  maxElements: z.number().int().positive().optional().describe('最大元素数，默认 300'),
-};
-export type SnapshotArgs = ResolvedArgs<typeof takeSnapshotSchema>;
+import { definePageTool, type AnyToolDefinition } from './ToolDefinition.ts';
+import { takeSnapshotSchema } from './schemas/inspection.ts';
 
 const takeSnapshot = definePageTool(takeSnapshotSchema);
 
-export const snapshotTools: AnyToolDefinition[] = [
+export const snapshotTools = [
   takeSnapshot({
     name: 'take_snapshot',
     title: 'Take snapshot',
@@ -35,4 +26,4 @@ export const snapshotTools: AnyToolDefinition[] = [
       });
     },
   }),
-];
+] satisfies AnyToolDefinition[];

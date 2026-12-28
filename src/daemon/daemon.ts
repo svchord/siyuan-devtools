@@ -17,17 +17,18 @@ import type { DaemonMessage, DaemonResponse, DaemonStatusResult } from './types.
 import {
   DAEMON_SESSION_ID_ENV_VAR,
   IS_WINDOWS,
-  acquireDaemonLock,
   assertSecureRuntimeDir,
   assertValidSessionId,
   getRuntimeHome,
   getSocketPath,
+} from './runtime.ts';
+import { acquireDaemonLock, type DaemonLockHandle } from './lock.ts';
+import {
   isDaemonRunning,
   isDaemonStopAuthorized,
   removeDaemonPidFile,
   writeDaemonPidFile,
-  type DaemonLockHandle,
-} from './utils.ts';
+} from './pid.ts';
 
 const sessionId = process.env[DAEMON_SESSION_ID_ENV_VAR] ?? '';
 assertValidSessionId(sessionId);

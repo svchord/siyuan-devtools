@@ -1,4 +1,4 @@
-/** CLI 选项定义：与 chrome-devtools-mcp 一样，用 yargs 统一生成参数解析与 --help。 */
+/** CLI 选项定义：用 yargs 统一生成参数解析与 --help。 */
 import type { Options } from 'yargs';
 
 export interface CliArguments {

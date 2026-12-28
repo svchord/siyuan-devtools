@@ -5,23 +5,14 @@ import type { BrowserContext, ElectronApplication, Page } from 'playwright-core'
 import type { BrowserManager, ElectronConnection } from '../src/BrowserManager.ts';
 import { ServerConfig } from '../src/config/ServerConfig.ts';
 import { McpContext } from '../src/McpContext.ts';
+import { McpPage } from '../src/McpPage.ts';
 import { ToolHandler } from '../src/ToolHandler.ts';
 import { emulationTools } from '../src/tools/emulation.ts';
 
 const APP_URL = 'http://127.0.0.1:6806/stage/build/app/';
 const DESKTOP_URL = 'http://127.0.0.1:6806/stage/build/desktop/';
 
-function deferred<T>(): {
-  promise: Promise<T>;
-  resolve: (value: T) => void;
-} {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
-
+import { deferred } from './helpers/deferred.ts';
 function fakePage(options: {
   url?: string;
   failGoto?: boolean;
@@ -56,7 +47,7 @@ function fakePage(options: {
     emitter.emit('close');
   });
   const originalOff = emitter.off.bind(emitter);
-  const off = vi.fn((event: string | symbol, listener: (...args: any[]) => void) => {
+  const off = vi.fn((event: string | symbol, listener: (...args: unknown[]) => void) => {
     originalOff(event, listener);
     return emitter;
   });
@@ -94,7 +85,7 @@ function fakeBrowserManager(pages: Page[] = []) {
   const manager = {
     getContext: vi.fn(async (name: string | null) => ({
       context,
-      key: name ?? '__default__',
+      key: name,
     })),
     ensureElectron: vi.fn(async () => connection),
     waitForAppPages: vi.fn(async () => pages),
@@ -147,7 +138,7 @@ describe('McpContext lifecycle', () => {
       context: {
         newPage: async () => page.page,
       } as unknown as BrowserContext,
-      key: name ?? '__default__',
+      key: name,
     }));
     const context = createContext(fake.manager);
     await context.newPage({ target: 'browser', frontend: 'desktop', url: DESKTOP_URL });
@@ -161,11 +152,17 @@ describe('McpContext lifecycle', () => {
     await context.close();
   });
 
-  it('Chrome 创建标签失败时也释放尚未登记页面的隔离上下文', async () => {
+  it('Chrome 创建标签失败时原样抛原异常且只释放一次隔离上下文', async () => {
     const fake = fakeBrowserManager();
-    vi.mocked(fake.context.newPage).mockRejectedValueOnce(new Error('new page failed'));
+    const boom = new Error('new page failed');
+    vi.mocked(fake.context.newPage).mockRejectedValueOnce(boom);
     const context = createContext(fake.manager);
-    await expect(context.newPage({ target: 'browser', isolatedContext: 'iso' })).rejects.toThrow('new page failed');
+    const caught = await context.newPage({ target: 'browser', isolatedContext: 'iso' }).then(
+      () => null,
+      (e: unknown) => e
+    );
+    expect(caught).toBe(boom);
+    expect(fake.stub.releaseContext).toHaveBeenCalledTimes(1);
     expect(fake.stub.releaseContext).toHaveBeenCalledWith('iso');
     await context.close();
   });
@@ -177,7 +174,7 @@ describe('McpContext lifecycle', () => {
       context: {
         newPage: async () => page.page,
       } as unknown as BrowserContext,
-      key: name ?? '__default__',
+      key: name,
     }));
     const context = createContext(fake.manager);
     page.off.mockImplementation(() => {
@@ -208,7 +205,7 @@ describe('McpContext lifecycle', () => {
       context: {
         newPage: async () => page.page,
       } as unknown as BrowserContext,
-      key: name ?? '__default__',
+      key: name,
     }));
     const context = createContext(fake.manager);
 
@@ -292,7 +289,7 @@ describe('McpContext lifecycle', () => {
       context: {
         newPage: async () => page.page,
       } as unknown as BrowserContext,
-      key: name ?? '__default__',
+      key: name,
     }));
     const context = createContext(fake.manager);
     await context.newPage({ target: 'browser', frontend: 'desktop', url: DESKTOP_URL });
@@ -319,8 +316,13 @@ describe('McpContext lifecycle', () => {
       group.emit('close');
       expect(group.listenerCount('page')).toBe(0);
       expect(group.listenerCount('close')).toBe(0);
-      expect(context['discoveryDisposers'].size).toBe(0);
       await page.page.close();
+      // 行为断言：原 context 即使随后再派发 page 事件也不会触发发现或残留页面。
+      const stray = fakePage({ url: DESKTOP_URL });
+      group.emit('page', stray.page);
+      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(await context.listPages()).toEqual([]);
     }
     await context.close();
   });
@@ -339,7 +341,7 @@ describe('McpContext lifecycle', () => {
     const fake = fakeBrowserManager([first.page]);
     fake.stub.getContext.mockImplementation(async (name: string | null) => ({
       context: browserContext as unknown as BrowserContext,
-      key: name ?? '__default__',
+      key: name,
     }));
     const context = createContext(fake.manager);
     await context.newPage({ target: 'browser', frontend: 'desktop', url: DESKTOP_URL });
@@ -375,9 +377,314 @@ describe('McpContext lifecycle', () => {
     expect((await context.listPages()).map((page) => page.pageId)).toEqual([2]);
 
     appEmitter.emit('window', first.page);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    for (let i = 0; i < 3; i++) await new Promise((resolve) => setImmediate(resolve));
     expect((await context.listPages()).map((page) => page.pageId)).toEqual([2]);
     await context.close();
+  });
+
+  it('browser isolatedContext 原名保留（含 __default__ / __electron__），info 与闲置释放不误伤默认或 electron', async () => {
+    const pages = [
+      fakePage({ url: DESKTOP_URL }),
+      fakePage({ url: DESKTOP_URL }),
+      fakePage({ url: DESKTOP_URL }),
+    ];
+    const fake = fakeBrowserManager();
+    const contextsByName = new Map<string | null, BrowserContext>();
+    fake.stub.getContext.mockImplementation(async (name: string | null) => {
+      let ctx = contextsByName.get(name);
+      if (!ctx) {
+        const idx = contextsByName.size;
+        ctx = {
+          newPage: vi.fn(async () => pages[idx]!.page),
+          close: vi.fn(async () => undefined),
+          newCDPSession: async () => ({ send: async () => undefined, detach: async () => undefined }),
+        } as unknown as BrowserContext;
+        contextsByName.set(name, ctx);
+      }
+      return { context: ctx, key: name };
+    });
+    const context = createContext(fake.manager);
+    try {
+      const namedDefault = await context.newPage({ target: 'browser', frontend: 'desktop', url: DESKTOP_URL, isolatedContext: '__default__' });
+      const namedElectron = await context.newPage({ target: 'browser', frontend: 'desktop', url: DESKTOP_URL, isolatedContext: '__electron__' });
+      const def = await context.newPage({ target: 'browser', frontend: 'desktop', url: DESKTOP_URL });
+      expect(namedDefault.isolatedContext).toBe('__default__');
+      expect(namedElectron.isolatedContext).toBe('__electron__');
+      expect(def.isolatedContext).toBeNull();
+
+      const electronPage = fakePage({ url: APP_URL });
+      fake.stub.waitForAppPages.mockResolvedValueOnce([electronPage.page]);
+      const electronInfo = await context.newPage({ target: 'electron' });
+      expect(electronInfo.isolatedContext).toBeNull();
+      expect(context.getPage(electronInfo.pageId).contextKey).toBeNull();
+      await context.closePage(electronInfo.pageId);
+      expect(fake.stub.releaseContext).not.toHaveBeenCalled();
+
+      await context.closePage(namedDefault.pageId);
+      expect(fake.stub.releaseContext).toHaveBeenCalledWith('__default__');
+      expect(fake.stub.releaseContext).not.toHaveBeenCalledWith(null);
+
+      await context.closePage(namedElectron.pageId);
+      expect(fake.stub.releaseContext).toHaveBeenCalledWith('__electron__');
+
+      await pages[2]!.close();
+      await vi.waitFor(async () => {
+        expect(await context.listPages()).toEqual([]);
+      });
+      expect(fake.stub.releaseContext).not.toHaveBeenCalledWith(null);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it('同一底层页面的重复 page 事件合并去重只注册一次，且不抢占已选中页', async () => {
+    const first = fakePage({ url: DESKTOP_URL });
+    const second = fakePage({ url: APP_URL });
+    const browserContext = Object.assign(new EventEmitter(), {
+      newPage: vi.fn(async () => first.page),
+      close: vi.fn(async () => undefined),
+      newCDPSession: vi.fn(async () => ({ send: async () => undefined, detach: async () => undefined })),
+    });
+    const fake = fakeBrowserManager([first.page]);
+    fake.stub.getContext.mockImplementation(async (name: string | null) => ({
+      context: browserContext as unknown as BrowserContext,
+      key: name,
+    }));
+    const context = createContext(fake.manager);
+    try {
+      await context.newPage({ target: 'browser', frontend: 'desktop', url: DESKTOP_URL });
+      for (let i = 0; i < 4; i++) browserContext.emit('page', second.page);
+      await vi.waitFor(async () => {
+        expect(await context.listPages()).toHaveLength(2);
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => setImmediate(resolve));
+      const pages = await context.listPages();
+      expect(pages).toHaveLength(2);
+      expect(new Set(pages.map((p) => p.pageId)).size).toBe(2);
+      expect(pages[0]).toMatchObject({ pageId: 1, selected: true });
+      expect(pages[1]).toMatchObject({ pageId: 2, selected: false });
+    } finally {
+      await context.close();
+    }
+  });
+
+  it('close 取消尚未派发的发现定时器，关闭后的悬挂事件不再注册或触发错误', async () => {
+    const first = fakePage({ url: DESKTOP_URL });
+    const late = fakePage({ url: APP_URL });
+    const browserContext = Object.assign(new EventEmitter(), {
+      newPage: vi.fn(async () => first.page),
+      close: vi.fn(async () => undefined),
+      newCDPSession: vi.fn(async () => ({ send: async () => undefined, detach: async () => undefined })),
+    });
+    const fake = fakeBrowserManager([first.page]);
+    fake.stub.getContext.mockImplementation(async (name: string | null) => ({
+      context: browserContext as unknown as BrowserContext,
+      key: name,
+    }));
+    const context = createContext(fake.manager);
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      await context.newPage({ target: 'browser', frontend: 'desktop', url: DESKTOP_URL });
+      const lateContextSpy = vi.fn(() => browserContext as unknown as BrowserContext);
+      (late.page as unknown as { context: unknown }).context = lateContextSpy;
+      // 派发后立即 close：0ms 发现定时器尚未触发就应被清理。
+      browserContext.emit('page', late.page);
+      await context.close();
+      browserContext.emit('page', late.page);
+      for (let i = 0; i < 3; i++) await new Promise((resolve) => setImmediate(resolve));
+      expect(lateContextSpy).not.toHaveBeenCalled();
+      expect(browserContext.listenerCount('page')).toBe(0);
+      expect(browserContext.listenerCount('close')).toBe(0);
+      expect(context.getSelectedPageId()).toBeNull();
+      await expect(context.listPages()).rejects.toMatchObject({ code: 'CONTEXT_CLOSED' });
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('自动发现在 readActualViewport 期间页面关闭会走统一清理，不残留注册且不误释放仍用上下文', async () => {
+    const first = fakePage({ url: DESKTOP_URL });
+    const second = fakePage({ url: APP_URL });
+    const group = Object.assign(new EventEmitter(), {
+      newPage: vi.fn(async () => first.page),
+      close: vi.fn(async () => undefined),
+      newCDPSession: vi.fn(async () => ({ send: vi.fn(async () => undefined), detach: vi.fn(async () => undefined) })),
+    });
+    const fake = fakeBrowserManager([first.page]);
+    fake.stub.getContext.mockImplementation(async (name: string | null) => ({
+      context: group as unknown as BrowserContext,
+      key: name,
+    }));
+    const context = createContext(fake.manager);
+    try {
+      await context.newPage({ target: 'browser', isolatedContext: 'iso-vp', url: DESKTOP_URL });
+      // newPage 完成后下一次 readActualViewport 只会来自新发现页的 setup；用信号精确卡在最后读取处。
+      const readGate = deferred<{ width: number; height: number }>();
+      let notifyRead!: () => void;
+      const readReached = new Promise<void>((resolve) => {
+        notifyRead = resolve;
+      });
+      const readSpy = vi.spyOn(McpPage.prototype, 'readActualViewport').mockImplementationOnce(() => {
+        notifyRead();
+        return readGate.promise;
+      });
+      try {
+        group.emit('page', second.page);
+        await readReached;
+        expect((await context.listPages()).map((p) => p.pageId)).toEqual([1, 2]);
+
+        // 页面在最后读取期间关闭：handlePageClosed 因 initializingPages 跳过，容错视口照常 resolve。
+        await second.close();
+        readGate.resolve({ width: 1024, height: 768 });
+        await vi.waitFor(async () => {
+          expect((await context.listPages()).map((p) => p.pageId)).toEqual([1]);
+        });
+        expect(() => context.getPage(2)).toThrow();
+        expect(fake.stub.releaseContext).not.toHaveBeenCalledWith('iso-vp');
+
+        // 第一页关闭后 iso-vp 已无 browser 页面使用，正常释放。
+        await first.close();
+        await vi.waitFor(() => {
+          expect(fake.stub.releaseContext).toHaveBeenCalledWith('iso-vp');
+        });
+      } finally {
+        readGate.resolve({ width: 1024, height: 768 });
+        readSpy.mockRestore();
+      }
+    } finally {
+      await context.close();
+    }
+  });
+
+  it('watcher 关闭使已排定与等待 opener 的在途发现失效，重复事件不堆叠定时器', async () => {
+    const first = fakePage({ url: DESKTOP_URL });
+    const late1 = fakePage({ url: APP_URL });
+    const late2 = fakePage({ url: APP_URL });
+    const group1 = Object.assign(new EventEmitter(), {
+      newPage: vi.fn(async () => first.page),
+      close: vi.fn(async () => undefined),
+      newCDPSession: vi.fn(async () => ({ send: vi.fn(async () => undefined), detach: vi.fn(async () => undefined) })),
+    });
+    const secondOpen = fakePage({ url: DESKTOP_URL });
+    const group2 = Object.assign(new EventEmitter(), {
+      newPage: vi.fn(async () => secondOpen.page),
+      close: vi.fn(async () => undefined),
+      newCDPSession: vi.fn(async () => ({ send: vi.fn(async () => undefined), detach: vi.fn(async () => undefined) })),
+    });
+    const fake = fakeBrowserManager();
+    fake.stub.getContext.mockImplementationOnce(async (name: string | null) => ({
+      context: group1 as unknown as BrowserContext,
+      key: name,
+    })).mockImplementationOnce(async (name: string | null) => ({
+      context: group2 as unknown as BrowserContext,
+      key: name,
+    }));
+    const context = createContext(fake.manager);
+    try {
+      await context.newPage({ target: 'browser', isolatedContext: 'iso-1', url: DESKTOP_URL });
+
+      vi.useFakeTimers();
+      group1.emit('page', late1.page);
+      const timersForOnePage = vi.getTimerCount();
+      for (let i = 0; i < 4; i++) group1.emit('page', late1.page);
+      expect(vi.getTimerCount(), '同一页重复事件不得堆叠定时器').toBe(timersForOnePage);
+      group1.emit('close');
+      await vi.advanceTimersByTimeAsync(0);
+      vi.useRealTimers();
+      expect((await context.listPages()).map((p) => p.pageId)).toEqual([1]);
+
+      // 在途发现等待 opener 期间 watcher close：resolve 后也不得注册（检查 page.context 未被触碰即知未走到注册前步骤）。
+      await context.newPage({ target: 'browser', isolatedContext: 'iso-2', url: DESKTOP_URL });
+      let notifyOpener!: () => void;
+      const openerCalled = new Promise<void>((resolve) => {
+        notifyOpener = resolve;
+      });
+      let releaseOpener!: (value: null) => void;
+      const openerPromise = new Promise<null>((resolve) => {
+        releaseOpener = resolve;
+      });
+      (late2.page as unknown as { opener: unknown }).opener = () => {
+        notifyOpener();
+        return openerPromise;
+      };
+      const late2ContextSpy = vi.fn(() => ({} as BrowserContext));
+      (late2.page as unknown as { context: unknown }).context = late2ContextSpy;
+
+      group2.emit('page', late2.page);
+      await openerCalled;
+      group2.emit('close');
+      releaseOpener(null);
+      for (let i = 0; i < 3; i++) await new Promise((resolve) => setImmediate(resolve));
+
+      expect(late2ContextSpy).not.toHaveBeenCalled();
+      expect((await context.listPages()).map((p) => p.pageId)).toEqual([1, 2]);
+    } finally {
+      vi.useRealTimers();
+      await context.close();
+    }
+  });
+
+  it('显式 browser newPage 在 context.newPage 等待中 close 后不再注册/导航，只清理自身新建标签', async () => {
+    const tab = fakePage({ url: DESKTOP_URL });
+    const tabGate = deferred<Page>();
+    const group = Object.assign(new EventEmitter(), {
+      newPage: vi.fn(() => tabGate.promise),
+      close: vi.fn(async () => undefined),
+      newCDPSession: vi.fn(async () => ({ send: vi.fn(async () => undefined), detach: vi.fn(async () => undefined) })),
+    });
+    const fake = fakeBrowserManager();
+    fake.stub.getContext.mockResolvedValueOnce({ context: group as unknown as BrowserContext, key: null });
+    const context = createContext(fake.manager);
+
+    const pending = context.newPage({ target: 'browser', url: DESKTOP_URL }).then(
+      (v) => ({ ok: true as const, v }),
+      (err: unknown) => ({ ok: false as const, err })
+    );
+    await vi.waitFor(() => expect(group.newPage).toHaveBeenCalledTimes(1));
+    await context.close();
+    tabGate.resolve(tab.page);
+    const outcome = await pending;
+
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect((outcome.err as { code?: string }).code).toBe('CONTEXT_CLOSED');
+    expect(tab.goto).not.toHaveBeenCalled();
+    expect(tab.close).toHaveBeenCalledTimes(1);
+    expect(context.getSelectedPageId()).toBeNull();
+  });
+
+  it('Electron 在 waitForAppPages 等待中 close 后不再采纳窗口也不关闭真实 Electron 窗口', async () => {
+    const appWin = fakePage({ url: APP_URL });
+    const fake = fakeBrowserManager();
+    const appGate = deferred<Page[]>();
+    let notifyWait!: () => void;
+    const waitStarted = new Promise<void>((resolve) => {
+      notifyWait = resolve;
+    });
+    fake.stub.waitForAppPages.mockImplementationOnce(() => {
+      notifyWait();
+      return appGate.promise;
+    });
+    const context = createContext(fake.manager);
+
+    const pending = context.newPage({ target: 'electron' }).then(
+      (v) => ({ ok: true as const, v }),
+      (err: unknown) => ({ ok: false as const, err })
+    );
+    await waitStarted;
+    await context.close();
+    appGate.resolve([appWin.page]);
+    const outcome = await pending;
+
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect((outcome.err as { code?: string }).code).toBe('CONTEXT_CLOSED');
+    expect(appWin.close).not.toHaveBeenCalled();
+    expect(appWin.waitForFunction).not.toHaveBeenCalled();
+    expect(appWin.evaluate).not.toHaveBeenCalled();
+    expect(context.getSelectedPageId()).toBeNull();
   });
 
   it('移动端 new_page 拒绝 density=compact', async () => {

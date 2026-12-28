@@ -1,5 +1,5 @@
 /**
- * MCP Server 生命周期包装：参考 Chrome DevTools MCP 的 McpServer，
+ * MCP Server 生命周期包装：
  * 持有 SDK server、配置、懒加载 McpContext 和工具处理器注册表。
  */
 import { McpServer as SdkMcpServer } from '@modelcontextprotocol/sdk/server/mcp.js';

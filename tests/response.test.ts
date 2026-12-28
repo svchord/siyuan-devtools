@@ -1,6 +1,6 @@
 /** 统一响应模型：structuredContent、错误格式与 CLI JSON 输出。 */
 import { describe, expect, it } from 'vitest';
-import { handleResponse } from '../src/daemon/client.ts';
+import { handleResponse } from '../src/cli/response.ts';
 import { jsonResult, textWithStructuredResult, toolError } from '../src/McpResponse.ts';
 import { UserError } from '../src/utils/errors.ts';
 

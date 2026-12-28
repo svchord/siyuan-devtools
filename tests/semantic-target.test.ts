@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Locator, Page } from 'playwright-core';
 import { ElementResolver } from '../src/page/ElementResolver.ts';
-import { SnapshotStore } from '../src/SnapshotStore.ts';
+import { SnapshotStore } from '../src/page/snapshot/SnapshotStore.ts';
 
 function makeResolver(count = 1) {
   const calls: string[] = [];

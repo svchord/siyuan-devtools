@@ -210,6 +210,10 @@ describe('ConfigParser', () => {
         ['target.json', JSON.stringify({ target: 'webkit' })],
         ['array.json', '[]'],
         ['broken.json', '{'],
+        ['proto-ctor.json', '{"constructor": 1}'],
+        ['proto-tostring.json', '{"toString": "x"}'],
+        ['proto-hasown.json', '{"hasOwnProperty": true}'],
+        ['proto-key.json', '{"__proto__": {"polluted": true}}'],
       ];
       for (const [name, content] of cases) {
         const file = join(dir, name);

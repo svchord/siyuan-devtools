@@ -1,7 +1,7 @@
 /** 解析后的服务端配置：CLI > 配置文件 > 环境变量 > 默认值。 */
 import { UserError } from '../utils/errors.ts';
 import { isBrowserHeaded } from './browser.ts';
-import { resolveElectronEndpoint, type ElectronEndpoint } from './electron.ts';
+import { resolveElectronEndpoint, type ElectronEndpoint, type ElectronEndpointInput } from './electron.ts';
 import type { CliArguments } from './mcp-options.ts';
 import { parseDefaultTarget, type TargetKind } from './target.ts';
 import { parsePort, validateUrl } from './url.ts';
@@ -42,24 +42,7 @@ export class ServerConfig {
   readonly logFile: string | null;
   readonly configPath: string | null;
 
-  private constructor(values: {
-    target: TargetKind;
-    headless: boolean;
-    port: string;
-    url: string | null;
-    viewport: Viewport | null;
-    workspace: string | null;
-    sandboxOnly: boolean;
-    kernelPath: string | null;
-    electronEndpoint: ElectronEndpoint;
-    electronExecutablePath: string | null;
-    browserChannel: string;
-    allowInsecure: boolean;
-    allowUnrestrictedPaths: boolean;
-    filesystemRoot: string | null;
-    logFile: string | null;
-    configPath: string | null;
-  }) {
+  private constructor(values: ServerConfig) {
     this.target = values.target;
     this.headless = values.headless;
     this.port = values.port;
@@ -116,7 +99,7 @@ export class ServerConfig {
     );
 
     // 端点按最高优先级的那一层整体取值，避免 CLI --electron-port 被更低层 env CDP URL 覆盖。
-    let endpointInput: { cdpUrl?: string | undefined; port?: string | number | undefined } = {};
+    let endpointInput: ElectronEndpointInput = {};
     if (cli.electronCdpUrl !== undefined || cli.electronPort !== undefined) {
       endpointInput = { cdpUrl: cli.electronCdpUrl, port: cli.electronPort };
     } else if (file.electronCdpUrl !== undefined || file.electronPort !== undefined) {

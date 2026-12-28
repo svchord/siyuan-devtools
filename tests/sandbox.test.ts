@@ -322,7 +322,7 @@ function setupFakeManager(options: {
       children.push(made as ReturnType<typeof createFakeChild>);
     }
     return made.child;
-  }) as never;
+  });
 
   const fetchImpl = vi.fn(async (input: unknown, init?: { method?: string }) => {
     const url = String(input);

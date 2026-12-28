@@ -32,7 +32,7 @@ export async function startStdioServer(
     if (shuttingDown) return;
     shuttingDown = true;
     log(`Shutting down (${reason})`);
-    // 与 chrome-devtools-mcp 一致：清理卡住时强制退出，避免遗留浏览器/桌面端进程。
+    // 清理卡住时强制退出，避免遗留浏览器/桌面端进程。
     const timer = setTimeout(() => {
       log('Shutdown timeout exceeded, forcing exit');
       process.exit(0);

@@ -5,13 +5,9 @@ import path from 'node:path';
 import { EnvironmentError, UserError, describeError } from '../utils/errors.ts';
 import { isRecord } from '../utils/util.ts';
 import { safeSegment, type SandboxKind } from './package.ts';
+import type { SandboxStartArgs } from '../tools/schemas/sandbox.ts';
 
-export interface WorkspaceOptions {
-  notebookIds?: string[] | undefined;
-  linkAssets?: boolean | undefined;
-  linkDirs?: string[] | undefined;
-  minimal?: boolean | undefined;
-}
+export type WorkspaceOptions = Pick<SandboxStartArgs, 'notebookIds' | 'linkAssets' | 'linkDirs' | 'minimal'>;
 
 interface WorkspaceInput extends WorkspaceOptions {
   sourceWorkspace: string;

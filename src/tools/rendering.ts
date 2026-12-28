@@ -1,59 +1,19 @@
-/** 渲染状态与裁剪/可见性/运动时间线录制与历史帧查询。 */
-import { z } from 'zod';
-import { READ_ONLY, MUTATING } from './categories.ts';
+/** 渲染状态与裁剪/可见性/运动时间线录制与历史帧查询（schema 在 ./schemas/rendering.ts）。 */
+import { MUTATING, READ_ONLY } from './categories.ts';
+import { definePageTool, type AnyToolDefinition } from './ToolDefinition.ts';
 import {
-  compactTargetFields,
-  definePageTool,
-  pageIdField,
-  targetFields,
-  withCompactSchema,
-  type AnyToolDefinition,
-  type ResolvedArgs,
-} from './ToolDefinition.ts';
-
-const strictTargetObject = z.object(targetFields).strict();
-
-export const getVisibilityDiagnosticsSchema = {
-  pageId: pageIdField,
-  ...targetFields,
-  includeAncestors: z.boolean().optional().describe('是否展开完整 composed 祖先链（默认 false）'),
-};
-export type GetVisibilityDiagnosticsArgs = ResolvedArgs<typeof getVisibilityDiagnosticsSchema>;
-
-export const renderStartRecordingSchema = {
-  pageId: pageIdField,
-  targets: withCompactSchema(
-    z.array(strictTargetObject).min(1).max(8).describe('1–8 个目标对象（每项 uid/selector/语义三选一，严格字段）'),
-    z.array(z.object(compactTargetFields).strict()).min(1).max(8)
-  ),
-  include: z
-    .array(z.enum(['geometry', 'visibility', 'clipping', 'animations', 'occlusion', 'screenshots']))
-    .min(1)
-    .optional()
-    .describe('采集项，默认 geometry/visibility/clipping/animations；occlusion 与 screenshots 按需开启'),
-  maxDuration: z.number().int().min(50).max(60000).optional().describe('最长录制毫秒数（默认 15000，上限 60000），到时自动冻结'),
-};
-export type RenderStartRecordingArgs = ResolvedArgs<typeof renderStartRecordingSchema>;
-
-export const renderStopRecordingSchema = {
-  pageId: pageIdField,
-  recordingId: z.string().min(1).optional().describe('要停止/取回的录制 ID；省略停本页 active，传已结束 ID 幂等取回'),
-};
-export type RenderStopRecordingArgs = ResolvedArgs<typeof renderStopRecordingSchema>;
-
-export const getRenderFrameSchema = {
-  pageId: pageIdField,
-  recordingId: z.string().min(1).describe('render_start_recording 返回的录制 ID'),
-  timeMs: z.number().min(0).describe('相对录制起点的时间（毫秒，0 起，非 epoch）'),
-};
-export type GetRenderFrameArgs = ResolvedArgs<typeof getRenderFrameSchema>;
+  getRenderFrameSchema,
+  getVisibilityDiagnosticsSchema,
+  renderStartRecordingSchema,
+  renderStopRecordingSchema,
+} from './schemas/rendering.ts';
 
 const getVisibilityDiagnostics = definePageTool(getVisibilityDiagnosticsSchema);
 const renderStartRecording = definePageTool(renderStartRecordingSchema);
 const renderStopRecording = definePageTool(renderStopRecordingSchema);
 const getRenderFrame = definePageTool(getRenderFrameSchema);
 
-export const renderingTools: AnyToolDefinition[] = [
+export const renderingTools = [
   getVisibilityDiagnostics({
     name: 'get_visibility_diagnostics',
     title: 'Get visibility diagnostics',
@@ -96,4 +56,4 @@ export const renderingTools: AnyToolDefinition[] = [
     concurrency: 'page',
     handler: async ({ page, params, signal }) => page.getRenderFrame(params, signal ? { signal } : {}),
   }),
-];
+] satisfies AnyToolDefinition[];

@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import yargs, { type Argv } from 'yargs';
 import { CLI_EXAMPLES, mcpOptions, type CliArguments } from './mcp-options.ts';
 import { ServerConfig } from './ServerConfig.ts';
+import { isRecord } from '../utils/util.ts';
 
 export interface ConfigParserOptions {
   argv?: string[];
@@ -17,7 +18,7 @@ function invalidConfig(message: string): Error {
 
 function validateConfigFileObject(data: Record<string, unknown>): Partial<CliArguments> {
   for (const [key, value] of Object.entries(data)) {
-    if (key === 'config' || !(key in mcpOptions)) throw invalidConfig(`Unknown option "${key}"`);
+    if (key === 'config' || !Object.hasOwn(mcpOptions, key)) throw invalidConfig(`Unknown option "${key}"`);
     if (value === undefined) continue;
     const option = mcpOptions[key]!;
     if (option.type === 'boolean' && typeof value !== 'boolean') {
@@ -40,11 +41,13 @@ export class ConfigParser {
   private readonly argv: string[];
   private readonly env: NodeJS.ProcessEnv;
   private readonly exitProcess: boolean;
+  private readonly version: string;
 
   constructor(
-    private readonly version: string,
+    version: string,
     options: ConfigParserOptions = {}
   ) {
+    this.version = version;
     this.argv = options.argv ?? process.argv.slice(2);
     this.env = options.env ?? process.env;
     this.exitProcess = options.exitProcess ?? true;
@@ -84,10 +87,10 @@ export class ConfigParser {
     } catch (cause) {
       throw invalidConfig(cause instanceof Error ? cause.message : String(cause));
     }
-    if (typeof data !== 'object' || data === null || Array.isArray(data)) {
+    if (!isRecord(data)) {
       throw invalidConfig('Config must be a JSON object');
     }
-    return validateConfigFileObject(data as Record<string, unknown>);
+    return validateConfigFileObject(data);
   }
 
   warnUnknownArgs(cliArgs: Partial<CliArguments>): void {

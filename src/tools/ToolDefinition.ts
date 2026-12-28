@@ -1,7 +1,11 @@
-/** 工具定义元数据与公共 schema（参考 Chrome DevTools MCP 的 src/tools/ 组织）。 */
-import { z, type ZodRawShape } from 'zod';
+/**
+ * 工具定义元数据与 handler 参数绑定（schema 本体与字段说明在 ./schemas/ 叶层模块，本文件只依赖类型并绑定运行时调用）。
+ * defineTool / definePageTool 保留逐工具入参推导，注册表统一用 kind 判别联合 AnyToolDefinition。
+ */
+import type { ZodRawShape } from 'zod';
 import type { McpContext } from '../McpContext.ts';
 import type { McpPage } from '../McpPage.ts';
+import type { PageInput, SchemaArgs, pageIdField } from './schemas/shared.ts';
 
 export type ToolAnnotations = {
   readOnlyHint?: boolean;
@@ -23,16 +27,6 @@ export interface ToolCallOptions {
   validated?: boolean;
 }
 
-/**
- * ToolHandler 在调用页面工具之前会把缺省的 pageId 解析为当前选中页（获得执行权之后），
- * 所以 handler 里看到的 pageId 一定是 number（schema 中仍为可选）。
- */
-export type ResolvedArgs<Shape extends ZodRawShape> = z.infer<z.ZodObject<Shape>> extends infer T
-  ? T extends { pageId?: number | undefined }
-    ? Omit<T, 'pageId'> & { pageId: number }
-    : T
-  : never;
-
 export interface PageToolContext<Args> {
   /** 已解析并注入的目标页面；调用期间仍持有对应队列，目标不会在操作中途切换。 */
   page: McpPage;
@@ -41,7 +35,10 @@ export interface PageToolContext<Args> {
   signal?: AbortSignal;
 }
 
-interface ToolMetadata<Shape extends ZodRawShape> {
+type ContextHandler<Args> = (args: Args, context: McpContext, options?: ToolCallOptions) => Promise<unknown>;
+type PageHandler<Args> = (call: PageToolContext<Args>) => Promise<unknown>;
+
+export interface ToolMetadata<Shape extends ZodRawShape = ZodRawShape> {
   name: string;
   title: string;
   description: string;
@@ -53,121 +50,62 @@ interface ToolMetadata<Shape extends ZodRawShape> {
   blockedByDialog?: boolean;
 }
 
-export interface ContextToolDefinition<Shape extends ZodRawShape = ZodRawShape> extends ToolMetadata<Shape> {
-  kind: 'context';
-  handler: (args: ResolvedArgs<Shape>, context: McpContext, options?: ToolCallOptions) => Promise<unknown>;
-}
-
-export interface PageToolDefinition<Shape extends ZodRawShape = ZodRawShape> extends ToolMetadata<Shape> {
-  kind: 'page';
-  handler: (context: PageToolContext<ResolvedArgs<Shape>>) => Promise<unknown>;
-}
-
-export type ToolDefinition<Shape extends ZodRawShape = ZodRawShape> =
-  | ContextToolDefinition<Shape>
-  | PageToolDefinition<Shape>;
-
-export type AnyToolDefinition = {
-  kind: 'context' | 'page';
-  name: string;
-  title: string;
-  description: string;
-  inputSchema: ZodRawShape;
-  annotations: ToolAnnotations;
-  concurrency: ToolConcurrency;
-  blockedByDialog?: boolean;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  handler: (...args: any[]) => Promise<unknown>;
+type ToolShapeWith<Kind extends 'context' | 'page', Handler, Shape extends ZodRawShape> = ToolMetadata<Shape> & {
+  kind: Kind;
+  handler: Handler;
 };
 
+/** 注册表中的上下文工具：handler 接收校验后的普通参数对象（不自动注入 pageId）。 */
+export type RegisteredContextTool = ToolShapeWith<'context', ContextHandler<Record<string, unknown>>, ZodRawShape>;
+
+/** 注册表中的页面工具：handler 接收已注入 page 与补齐数值 pageId 的调用上下文。 */
+export type RegisteredPageTool = ToolShapeWith<
+  'page',
+  PageHandler<Record<string, unknown> & { pageId: number }>,
+  ZodRawShape
+>;
+
+export type AnyToolDefinition = RegisteredContextTool | RegisteredPageTool;
+
 type InputContextToolDefinition<Shape extends ZodRawShape> = Omit<
-  ContextToolDefinition<Shape>,
+  ToolShapeWith<'context', ContextHandler<SchemaArgs<Shape>>, Shape>,
   'inputSchema' | 'kind'
 >;
 type InputPageToolDefinition<Shape extends ZodRawShape> = Omit<
-  PageToolDefinition<Shape>,
+  ToolShapeWith<'page', PageHandler<PageInput<Shape> & { pageId: number }>, Shape>,
   'inputSchema' | 'kind'
 >;
 
-/** 上下文/生命周期工具：handler 直接拿到 McpContext。 */
+/** 上下文/生命周期工具：handler 直接拿到 McpContext，args 按 SchemaArgs<Shape> 推导（空 shape 即 {}）。 */
 export function defineTool<Shape extends ZodRawShape>(inputSchema: Shape) {
-  return (definition: InputContextToolDefinition<Shape>): ContextToolDefinition<Shape> => ({
-    ...definition,
-    kind: 'context',
-    inputSchema,
-  });
+  return (definition: InputContextToolDefinition<Shape>): RegisteredContextTool => {
+    const handler = (
+      args: Record<string, unknown>,
+      context: McpContext,
+      options?: ToolCallOptions
+    ): Promise<unknown> => {
+      // 参数已由 ToolHandler safeParse 或 MCP SDK 同一 strict schema 校验通过；仅此处单次局部断言收窄到推导类型。
+      const typedArgs = args as SchemaArgs<Shape>;
+      return definition.handler(typedArgs, context, options);
+    };
+    return { ...definition, kind: 'context', inputSchema, handler };
+  };
 }
 
 type PageInputSchema = ZodRawShape & { pageId: typeof pageIdField };
 
-/** 页面工具：ToolHandler 统一解析 pageId、排队并注入已解析的 McpPage。 */
+/** 页面工具：ToolHandler 统一解析 pageId、排队并注入已解析的 McpPage，params 为 PageInput<Shape> & { pageId: number }。 */
 export function definePageTool<Shape extends PageInputSchema>(inputSchema: Shape) {
-  return (definition: InputPageToolDefinition<Shape>): PageToolDefinition<Shape> => ({
-    ...definition,
-    kind: 'page',
-    inputSchema,
-  });
-}
-
-export const targetFields = {
-  uid: z.string().min(1).optional().describe('take_snapshot 的 uid（推荐）'),
-  selector: z.string().min(1).optional().describe('CSS 选择器（唯一命中，与 uid 和语义定位互斥）'),
-  blockId: z.string().min(1).optional().describe('思源块 ID（data-node-id）'),
-  dataType: z.string().min(1).optional().describe('思源 data-type（如 NodeParagraph）'),
-  dataSubtype: z.string().min(1).optional().describe('思源 data-subtype（如 h2）'),
-};
-
-/** 动作期间原生 JS dialog 的处理策略。 */
-export const dialogFields = {
-  dialogPolicy: z
-    .enum(['dismiss', 'accept'])
-    .optional()
-    .describe('动作内 JS 弹窗策略（默认 dismiss 取消）'),
-  promptText: z.string().optional().describe('accept 时传给 prompt 的文本'),
-};
-
-export const targetObject = z.object(targetFields);
-
-/** 页面级工具的 pageId：可省略，缺省使用 select_page 选中的页面。 */
-export const pageIdField = z
-  .number()
-  .int()
-  .positive()
-  .optional()
-  .describe('页面 ID（缺省用选中页）');
-
-/** select_page / close_page 等生命周期工具仍需显式给出 pageId。 */
-export const requiredPageIdField = z.number().int().positive().describe('页面 ID，由 list_pages / new_page 返回');
-
-/**
- * 仅供 MCP SDK tools/list 展示的紧凑字段副本：校验规则（type/min/max/enum/optional/strict 等）完全一致，
- * 只去掉重复的字段级 description 元数据（CLI 与 ToolHandler 继续使用上方完整 schema）。
- */
-export const compactTargetFields = {
-  uid: z.string().min(1).optional(),
-  selector: z.string().min(1).optional(),
-  blockId: z.string().min(1).optional(),
-  dataType: z.string().min(1).optional(),
-  dataSubtype: z.string().min(1).optional(),
-};
-
-const COMPACT_SCHEMA_MAP = new WeakMap<object, z.ZodType>();
-
-/** 为复合字段（如嵌套 target 对象或对象数组）登记一个同校验规则的紧凑副本，供 compactInputSchema 使用。 */
-export function withCompactSchema<T extends z.ZodType>(original: T, compact: T): T {
-  COMPACT_SCHEMA_MAP.set(original, compact);
-  return original;
-}
-
-withCompactSchema(targetObject, z.object(compactTargetFields));
-
-/** 将字段 shape 转为同等校验规则、去掉重复 description 元数据的紧凑 ZodRawShape（仅 MCP 注册处使用）。 */
-export function compactInputSchema(shape: ZodRawShape): ZodRawShape {
-  const out: Record<string, z.ZodType> = {};
-  for (const [key, rawSchema] of Object.entries(shape)) {
-    const schema = rawSchema as z.ZodType;
-    const registered = COMPACT_SCHEMA_MAP.get(schema);
-    out[key] = registered ?? schema.meta({ description: undefined });
-  }
-  return out as ZodRawShape;
+  return (definition: InputPageToolDefinition<Shape>): RegisteredPageTool => {
+    const handler = (call: PageToolContext<Record<string, unknown> & { pageId: number }>): Promise<unknown> => {
+      // 参数已由 ToolHandler safeParse 或 MCP SDK 校验，且 ToolHandler 已把 pageId 补成 number；仅此处单次局部断言收窄。
+      const params = call.params as PageInput<Shape> & { pageId: number };
+      return definition.handler({
+        page: call.page,
+        params,
+        ...(call.signal ? { signal: call.signal } : {}),
+      });
+    };
+    return { ...definition, kind: 'page', inputSchema, handler };
+  };
 }

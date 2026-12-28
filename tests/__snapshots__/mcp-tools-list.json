@@ -840,6 +840,7 @@
               "minLength": 1
             }
           },
+          "additionalProperties": false,
           "description": "起点元素"
         },
         "to": {
@@ -866,6 +867,7 @@
               "minLength": 1
             }
           },
+          "additionalProperties": false,
           "description": "终点元素"
         },
         "timeout": {

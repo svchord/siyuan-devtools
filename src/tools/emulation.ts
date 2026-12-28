@@ -1,29 +1,12 @@
-/** 视口与外观模拟。 */
-import { z } from 'zod';
+/** 视口与外观模拟（schema 在 ./schemas/inspection.ts）。 */
 import { MUTATING } from './categories.ts';
-import { definePageTool, pageIdField, type AnyToolDefinition, type ResolvedArgs } from './ToolDefinition.ts';
-
-export const emulateSchema = {
-  pageId: pageIdField,
-  viewport: z.string().optional().describe('视口 宽x高，如 390x844'),
-  theme: z.enum(['light', 'dark']).optional().describe('思源主题明暗'),
-  density: z.enum(['default', 'compact']).optional().describe('思源 UI 密度'),
-  colorScheme: z.enum(['light', 'dark', 'no-preference']).optional().describe('prefers-color-scheme'),
-  reducedMotion: z.enum(['reduce', 'no-preference']).optional().describe('prefers-reduced-motion'),
-  cpuThrottlingRate: z.number().min(1).optional().describe('CPU 节流倍率（>=1，如 4 表示 4 倍降速；1 或省略重置为不限制）'),
-};
-export type EmulateArgs = ResolvedArgs<typeof emulateSchema>;
-
-export const resizePageSchema = {
-  pageId: pageIdField,
-  width: z.number().int().positive().describe('宽度 px'),
-  height: z.number().int().positive().describe('高度 px'),
-};
+import { definePageTool, type AnyToolDefinition } from './ToolDefinition.ts';
+import { emulateSchema, resizePageSchema } from './schemas/inspection.ts';
 
 const emulate = definePageTool(emulateSchema);
 const resizePage = definePageTool(resizePageSchema);
 
-export const emulationTools: AnyToolDefinition[] = [
+export const emulationTools = [
   emulate({
     name: 'emulate',
     title: 'Emulate',
@@ -45,4 +28,4 @@ export const emulationTools: AnyToolDefinition[] = [
     handler: async ({ page, params, signal }) =>
       page.resize(params.width, params.height, signal ? { signal } : {}),
   }),
-];
+] satisfies AnyToolDefinition[];

@@ -1,5 +1,5 @@
 /**
- * 单个工具的调用处理器：参考 Chrome DevTools MCP 的 ToolHandler，
+ * 单个工具的调用处理器：
  * 负责参数校验、工具类型路由（上下文工具 / 页面工具）、按显式声明的并发策略调度、
  * 页面解析与注入、取消信号传递与结果/错误归一化。
  */
@@ -7,7 +7,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import type { McpContext } from './McpContext.ts';
 import { isCallToolResult, jsonResult, toolError } from './McpResponse.ts';
-import type { AnyToolDefinition, ToolCallOptions } from './tools/ToolDefinition.ts';
+import type { AnyToolDefinition, RegisteredPageTool, ToolCallOptions } from './tools/ToolDefinition.ts';
 import { UserError } from './utils/errors.ts';
 import { raceWithSignal } from './utils/raceWithSignal.ts';
 
@@ -45,12 +45,13 @@ export class ToolHandler {
     }
     const args = parsed.data as Record<string, unknown>;
 
+    const tool = this.tool;
     const execute = async (): Promise<CallToolResult> => {
       signal?.throwIfAborted();
       const value =
-        this.tool.kind === 'page'
-          ? await this.#invokePageTool(args, context, options)
-          : await this.tool.handler(args, context, signal ? { signal } : {});
+        tool.kind === 'page'
+          ? await this.#invokePageTool(tool, args, context, options)
+          : await tool.handler(args, context, signal ? { signal } : {});
       signal?.throwIfAborted();
       if (isCallToolResult(value)) return value;
       return jsonResult(value);
@@ -82,6 +83,7 @@ export class ToolHandler {
   }
 
   async #invokePageTool(
+    tool: RegisteredPageTool,
     args: Record<string, unknown>,
     context: McpContext,
     options: ToolCallOptions
@@ -94,15 +96,15 @@ export class ToolHandler {
     const page = context.getPage(pageId);
     // 自动发现的新页面在后台初始化（设备模拟/就绪等待）；首次工具调用前先等它完成。
     await page.waitSetup?.();
-    if (this.tool.blockedByDialog && page.hasOpenDialog()) {
+    if (tool.blockedByDialog && page.hasOpenDialog()) {
       const pendingId = page.dialogCollector.firstPendingId();
       throw new UserError(
-        `页面存在未处理的原生弹窗（id=${pendingId ?? '?'}），请先调用 handle_dialog 处理（或 list_dialogs 查看），再执行 ${this.tool.name}`,
+        `页面存在未处理的原生弹窗（id=${pendingId ?? '?'}），请先调用 handle_dialog 处理（或 list_dialogs 查看），再执行 ${tool.name}`,
         'DIALOG_OPEN'
       );
     }
-    const params = explicit === pageId ? args : { ...args, pageId };
-    return await this.tool.handler({
+    const params: Record<string, unknown> & { pageId: number } = { ...args, pageId };
+    return await tool.handler({
       page,
       params,
       ...(options.signal ? { signal: options.signal } : {}),

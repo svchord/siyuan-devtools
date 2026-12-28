@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ALL_TOOLS } from '../src/tools/tools.ts';
 import { ToolHandler } from '../src/ToolHandler.ts';
+import type { McpContext } from '../src/McpContext.ts';
 
 describe('工具并发策略', () => {
   const byName = new Map(ALL_TOOLS.map((tool) => [tool.name, tool]));
@@ -83,7 +84,7 @@ describe('工具并发策略', () => {
     const handleTool = byName.get('handle_dialog')!;
     const clickSpy = vi.fn(async () => ({ ok: true }));
     const handleSpy = vi.fn(async () => ({ ok: true }));
-    const makeCtx = () => ({
+    const makeCtx = (): McpContext => ({
       taskQueue: { scheduleTask: async () => ({ release() {} }) },
       pageTaskQueue: () => ({ scheduleTask: async () => ({ release() {} }) }),
       getSelectedPageId: () => 1,
@@ -93,14 +94,14 @@ describe('工具并发策略', () => {
         click: clickSpy,
         handleDialog: handleSpy,
       }),
-    });
+    } as unknown as McpContext);
 
-    const clickResult = await new ToolHandler(clickTool).handle({ selector: '#x' }, makeCtx() as never);
+    const clickResult = await new ToolHandler(clickTool).handle({ selector: '#x' }, makeCtx());
     expect(clickResult.isError).toBe(true);
     expect(JSON.parse((clickResult.content[0] as { text: string }).text)).toMatchObject({ code: 'DIALOG_OPEN' });
     expect(clickSpy).not.toHaveBeenCalled();
 
-    const handleResult = await new ToolHandler(handleTool).handle({ action: 'accept' }, makeCtx() as never);
+    const handleResult = await new ToolHandler(handleTool).handle({ action: 'accept' }, makeCtx());
     expect(handleResult.isError).not.toBe(true);
     expect(handleSpy).toHaveBeenCalledTimes(1);
   });

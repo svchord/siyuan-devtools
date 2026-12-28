@@ -4,22 +4,19 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { BrowserContext, Browser, ElectronApplication, Page } from 'playwright-core';
+import type { ChildProcess, SpawnOptions } from 'node:child_process';
+import type { BrowserContext, ElectronApplication, Page } from 'playwright-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BrowserManager, type BrowserManagerDependencies } from '../src/BrowserManager.ts';
 import { ServerConfig } from '../src/config/ServerConfig.ts';
 import { McpContext } from '../src/McpContext.ts';
 import { ToolHandler } from '../src/ToolHandler.ts';
 import { sandboxTools } from '../src/tools/sandbox.ts';
-import { SandboxManager } from '../src/sandbox/SandboxManager.ts';
-import type { DevToolsActivePortInfo } from '../src/config/electron.ts';
+import { SandboxManager, type SandboxInfo } from '../src/sandbox/SandboxManager.ts';
+import { SandboxRouter } from '../src/sandbox/SandboxRouter.ts';
 
-const APP_URL = 'http://127.0.0.1:6806/stage/build/app/';
-const DEVTOOLS_PORT_INFO: DevToolsActivePortInfo = {
-  port: 51501,
-  browserPath: '/devtools/browser/test',
-  url: 'http://127.0.0.1:51501',
-};
+import type { DevToolsActivePortInfo } from '../src/electron/devtools.ts';
+import { APP_URL, DEVTOOLS_PORT_INFO, fakeBrowser, fakeElectronApp, fakeUrlPage } from './helpers/playwright.ts';
 
 const tempRoots: string[] = [];
 afterEach(async () => {
@@ -34,33 +31,28 @@ function makeTempDir(prefix: string): string {
   return dir;
 }
 
-function fakeElectronApp(pages: Page[] = []) {
-  const emitter = new EventEmitter();
-  const app = Object.assign(emitter, {
-    windows: () => pages,
-    close: async () => undefined,
-    process: () => ({ exitCode: null, killed: false }),
-  }) as unknown as ElectronApplication;
-  return app;
-}
-
-function fakeCdpBrowser(pages: Page[]) {
-  const emitter = new EventEmitter();
-  const browser = Object.assign(emitter, {
-    isConnected: () => true,
-    close: async () => {
-      emitter.emit('disconnected');
-    },
-    contexts: () => [{ pages: () => pages }],
-  }) as unknown as Browser;
-  return browser;
+function makeSandboxInfo(sandboxId: string, kernelUrl: string): SandboxInfo {
+  return {
+    sandboxId,
+    port: Number(new URL(kernelUrl).port) || 0,
+    workspaceDir: '/tmp/syd-sandbox-ws',
+    homeDir: '/tmp/syd-sandbox-home',
+    kernelUrl,
+    frontendUrl: kernelUrl + '/stage/build/desktop/',
+    kind: 'theme',
+    packageName: 'demo',
+    installDir: '/tmp/syd-sandbox-pkg',
+    env: {},
+    watchCommand: '',
+    logs: { kernel: '/tmp/syd-sandbox-kernel.log' },
+  };
 }
 
 describe('BrowserManager 显式桌面连接', () => {
   function makeManager(overrides: Partial<BrowserManagerDependencies> = {}, config = ServerConfig.create({ env: {} })) {
-    const launchElectron = vi.fn(async () => fakeElectronApp([fakePageWithUrl(APP_URL)])) as never;
+    const launchElectron = vi.fn(async () => fakeElectronApp([fakeUrlPage(APP_URL)]).app);
     const deps: BrowserManagerDependencies = {
-      connectOverCdp: vi.fn(async () => { throw new Error('no CDP'); }) as never,
+      connectOverCdp: vi.fn(async () => { throw new Error('no CDP'); }),
       launchElectron,
       findFreePort: async () => 0,
       findRunningSiyuanProcess: () => false,
@@ -71,10 +63,6 @@ describe('BrowserManager 显式桌面连接', () => {
       ...overrides,
     };
     return { manager: new BrowserManager(config, () => undefined, {}, deps), launchElectron };
-  }
-
-  function fakePageWithUrl(url: string): Page {
-    return { isClosed: () => false, url: () => url } as unknown as Page;
   }
 
   it('allowLaunch:false 在无运行客户端时报 CLIENT_NOT_RUNNING 且不 launch', async () => {
@@ -103,7 +91,7 @@ describe('BrowserManager 显式桌面连接', () => {
   it('无法证实显式 workspace 时拒绝，绝不将参数冒充观测值', async () => {
     const fetchWorkspaceInfo = vi.fn(async () => null);
     const { manager } = makeManager({
-      connectOverCdp: vi.fn(async () => fakeCdpBrowser([fakePageWithUrl(APP_URL)])) as never,
+      connectOverCdp: vi.fn(async () => fakeBrowser([fakeUrlPage(APP_URL)]).browser),
       readDevToolsActivePort: () => DEVTOOLS_PORT_INFO,
       verifyDevToolsActivePort: async () => true,
       fetchWorkspaceInfo,
@@ -115,7 +103,7 @@ describe('BrowserManager 显式桌面连接', () => {
 
   it('服务启动时指定的 workspace 同样用于 new_page 附加桌面客户端', async () => {
     const { manager } = makeManager({
-      connectOverCdp: vi.fn(async () => fakeCdpBrowser([fakePageWithUrl(APP_URL)])) as never,
+      connectOverCdp: vi.fn(async () => fakeBrowser([fakeUrlPage(APP_URL)]).browser),
       readDevToolsActivePort: () => DEVTOOLS_PORT_INFO,
       verifyDevToolsActivePort: async () => true,
       fetchWorkspaceInfo: async () => 'current',
@@ -134,10 +122,10 @@ describe('BrowserManager 显式桌面连接', () => {
   });
 
   it('attach 成功时校验 workspace：一致通过、不一致报 WORKSPACE_MISMATCH', async () => {
-    const appPage = fakePageWithUrl(APP_URL);
+    const appPage = fakeUrlPage(APP_URL);
     const fetchWorkspaceInfo = vi.fn(async () => 'D:\\real-ws');
     const { manager } = makeManager({
-      connectOverCdp: vi.fn(async () => fakeCdpBrowser([appPage])) as never,
+      connectOverCdp: vi.fn(async () => fakeBrowser([appPage]).browser),
       fetchWorkspaceInfo,
       readDevToolsActivePort: () => DEVTOOLS_PORT_INFO,
       verifyDevToolsActivePort: async () => true,
@@ -219,7 +207,7 @@ function makeFakeBrowserManagerForContext(appPages: Page[]) {
   });
   const app = new EventEmitter() as unknown as ElectronApplication;
   const manager = {
-    getContext: vi.fn(async (name: string | null) => ({ context: browserContext, key: name ?? '__default__' })),
+    getContext: vi.fn(async (name: string | null) => ({ context: browserContext, key: name })),
     ensureElectron: vi.fn(async () => ({ mode: 'launch', app, workspaceDir: 'D:\\mock-workspace', executablePath: 'fake', endpoint: 'http://127.0.0.1:51501' })),
     waitForAppPages: vi.fn(async () => appPages),
     releaseContext: vi.fn(async () => undefined),
@@ -287,7 +275,7 @@ describe('McpContext 沙盒与 launch_client 联动', () => {
     expect(browser.stub.ensureElectron).not.toHaveBeenCalled();
     expect(browser.stub.getContext).not.toHaveBeenCalled();
     const origin = 'http://127.0.0.1:18109';
-    const active = vi.spyOn(sandboxes, 'list').mockReturnValue([{ sandboxId: 's1', kernelUrl: origin } as never]);
+    const active = vi.spyOn(sandboxes, 'list').mockReturnValue([makeSandboxInfo('s1', origin)]);
     const page = await context.newPage({});
     expect(page.url).toBe(origin + '/stage/build/desktop/');
     await expect(context.getPage(page.pageId).navigate({ type: 'url', url: APP_URL }))
@@ -298,7 +286,7 @@ describe('McpContext 沙盒与 launch_client 联动', () => {
     await vi.waitFor(() => expect(popup.close).toHaveBeenCalledTimes(1));
     expect(await context.listPages()).toHaveLength(1);
     // 内核已退出且同一端口被新沙盒复用，旧页不能再通过 reload 访问新内核。
-    active.mockReturnValue([{ sandboxId: 's2', kernelUrl: origin } as never]);
+    active.mockReturnValue([makeSandboxInfo('s2', origin)]);
     await expect(context.getPage(page.pageId).navigate({ type: 'reload' }))
       .rejects.toMatchObject({ code: 'SANDBOX_ONLY' });
     expect(browser.createdPages[0]!.page.reload).not.toHaveBeenCalled();
@@ -310,7 +298,7 @@ describe('McpContext 沙盒与 launch_client 联动', () => {
     const child = Object.assign(new EventEmitter(), { pid: 101, exitCode: null as number | null, signalCode: null });
     const probe = vi.fn(async () => { throw new Error('not ready'); });
     const sandboxes = new SandboxManager({ dependencies: {
-      spawn: (() => child) as never, fetchImpl: probe, findFreePort: async () => 18001, tmpRoot: root,
+      spawn: () => child as unknown as ChildProcess, fetchImpl: probe, findFreePort: async () => 18001, tmpRoot: root,
       resolveKernel: () => ({ kernelPath: 'fake', resourcesDir: root }),
       killTree: async () => { child.exitCode = 1; child.emit('exit', 1); },
     } });
@@ -344,7 +332,7 @@ describe('McpContext 沙盒与 launch_client 联动', () => {
     const wsByPort = new Map<number, string>();
     let nextPort = 18301;
     const children = new Map<number, { exitCode: number | null } & EventEmitter>();
-    const fakeSpawn = vi.fn((_cmd: string, args: string[]) => {
+    const fakeSpawn = vi.fn((_cmd: string, args: string[], _options?: SpawnOptions): ChildProcess => {
       const ws = args[args.indexOf('--workspace') + 1]!;
       const port = Number(args[args.indexOf('--port') + 1]);
       wsByPort.set(port, ws);
@@ -354,8 +342,8 @@ describe('McpContext 沙盒与 launch_client 联动', () => {
         signalCode: null as string | null,
       });
       children.set(port, child);
-      return child;
-    }) as never;
+      return child as unknown as ChildProcess;
+    });
     const fakeFetch = vi.fn(async (input: unknown) => {
       const url = String(input);
       if (url.endsWith('/api/system/getWorkspaceInfo')) {
@@ -415,5 +403,80 @@ describe('McpContext 沙盒与 launch_client 联动', () => {
     await context.close();
     expect(fs.existsSync(s2.workspaceDir)).toBe(false);
     expect(await context.listPages().catch(() => [])).toEqual([]);
+  });
+});
+
+function expectRouterError(fn: () => unknown): string | undefined {
+  try {
+    fn();
+  } catch (error) {
+    return (error as { code?: string }).code;
+  }
+  return undefined;
+}
+
+describe('SandboxRouter 路由与归属身份', () => {
+  it('默认 target/defaultBrowserUrl 处理 electronOrigin、多内核歧义与沙盒全停不回落', () => {
+    let active = [{ sandboxId: 's1', kernelUrl: 'http://127.0.0.1:18001' }];
+    const router = new SandboxRouter({
+      config: { sandboxOnly: false, target: 'electron', url: null },
+      listSandboxes: () => active,
+    });
+    active = [];
+    expect(router.defaultTarget()).toBe('electron');
+    expect(router.defaultBrowserUrl('desktop')).toBeNull();
+
+    router.setElectronOrigin('http://127.0.0.1:6806');
+    expect(router.defaultBrowserUrl('desktop')).toBe('http://127.0.0.1:6806/stage/build/desktop/');
+
+    active = [{ sandboxId: 's1', kernelUrl: 'http://127.0.0.1:18001' }];
+    expect(expectRouterError(() => router.defaultBrowserUrl('desktop'))).toBe('AMBIGUOUS_KERNEL');
+    router.clearElectronOrigin();
+    expect(router.defaultBrowserUrl('desktop')).toBe('http://127.0.0.1:18001/stage/build/desktop/');
+
+    router.noteSandboxStarted();
+    expect(router.defaultTarget()).toBe('browser');
+    active = [];
+    expect(expectRouterError(() => router.defaultBrowserUrl('desktop'))).toBe('SANDBOX_NOT_RUNNING');
+
+    active = [{ sandboxId: 's2', kernelUrl: 'http://127.0.0.1:18002' }];
+    router.setElectronOrigin('http://127.0.0.1:6806');
+    // 仍有活动沙盒时 usedSandbox 保持 true，且不与已核实桌面 origin 叠加默认单路由。
+    expect(expectRouterError(() => router.defaultBrowserUrl('desktop'))).toBe('AMBIGUOUS_KERNEL');
+    // 沙盒全停后也不回落桌面/配置 URL。
+    active = [];
+    expect(expectRouterError(() => router.defaultBrowserUrl('desktop'))).toBe('SANDBOX_NOT_RUNNING');
+    expect(router.defaultTarget()).toBe('browser');
+    // 在无活动沙盒时重新核实桌面 origin 才清掉 usedSandbox 标记。
+    router.setElectronOrigin('http://127.0.0.1:6806');
+    expect(router.defaultTarget()).toBe('electron');
+    expect(router.defaultBrowserUrl('desktop')).toBe('http://127.0.0.1:6806/stage/build/desktop/');
+  });
+
+  it('归属按创建时 sandboxId 记录并优先继承 opener：同端口被新沙盒复用后旧页不再通过 URL 校验', () => {
+    let active = [{ sandboxId: 's1', kernelUrl: 'http://127.0.0.1:18001' }];
+    const router = new SandboxRouter({
+      config: { sandboxOnly: true, target: 'electron', url: null },
+      listSandboxes: () => active,
+    });
+    const page1 = { url: () => 'http://127.0.0.1:18001/stage/build/desktop/' } as unknown as Page;
+    const child = { url: () => 'http://127.0.0.1:18001/stage/build/app/' } as unknown as Page;
+    const stranger = { url: () => 'http://127.0.0.1:6806/stage/build/app/' } as unknown as Page;
+
+    router.rememberPageOwner(page1, page1.url());
+    expect(router.belongsToSandbox(page1, 's1')).toBe(true);
+    expect(router.isSandboxUrl(page1.url(), page1)).toBe(true);
+    router.checkSandboxUrl(page1.url(), page1);
+
+    router.inheritOrRememberOwner(child, page1);
+    expect(router.belongsToSandbox(child, 's1')).toBe(true);
+    router.inheritOrRememberOwner(stranger, null);
+    expect(router.isDiscoveredPageAllowed(stranger)).toBe(false);
+
+    active = [{ sandboxId: 's2', kernelUrl: 'http://127.0.0.1:18001' }];
+    expect(router.isSandboxUrl(page1.url(), page1)).toBe(false);
+    expect(expectRouterError(() => router.checkSandboxUrl(page1.url(), page1))).toBe('SANDBOX_ONLY');
+    expect(router.belongsToSandbox(page1, 's1')).toBe(true);
+    expect(router.belongsToSandbox(page1, 's2')).toBe(false);
   });
 });

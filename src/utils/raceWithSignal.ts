@@ -12,7 +12,11 @@ function abortError(signal?: AbortSignal): Error {
 
 export function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return promise;
-  if (signal.aborted) return Promise.reject(abortError(signal));
+  if (signal.aborted) {
+    // 调用方已不再等待底层 promise，但仍须接管其后续拒绝，避免触发 unhandledRejection 导致进程退出。
+    void promise.catch(() => undefined);
+    return Promise.reject(abortError(signal));
+  }
   return new Promise<T>((resolve, reject) => {
     const onAbort = (): void => reject(abortError(signal));
     signal.addEventListener('abort', onAbort, { once: true });

@@ -2,10 +2,11 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserContext, Page } from 'playwright-core';
-import { AppearanceController, observedDensityOf } from '../src/page/AppearanceController.ts';
+import { AppearanceController, observedDensityOf } from '../src/page/appearance/AppearanceController.ts';
 import { applyDensity } from '../src/page-scripts/appearance.ts';
 import { McpPage } from '../src/McpPage.ts';
 
+import { makeMcpPage } from './helpers/mcpPage.ts';
 interface SetupBehavior {
   theme?: 'ok' | 'fail' | 'stale';
   density?: 'ok' | 'ignore';
@@ -20,6 +21,7 @@ function setup(behavior: SetupBehavior = {}) {
     uiDensity: behavior.initialDensity ?? 'default',
   };
   const frontend = behavior.frontend ?? 'app';
+  const viewportSize = { width: 1280, height: 800 };
   const frame = { url: () => `http://127.0.0.1:6806/stage/build/${frontend}/` };
   const emitter = new EventEmitter();
   const page = Object.assign(emitter, {
@@ -27,6 +29,7 @@ function setup(behavior: SetupBehavior = {}) {
     isClosed: () => false,
     url: frame.url,
     title: async () => 'SiYuan',
+    emulateMedia: async () => undefined,
     reload: async () => {
       emitter.emit('framenavigated', frame);
       emitter.emit('load');
@@ -43,7 +46,7 @@ function setup(behavior: SetupBehavior = {}) {
           compactMode: state.uiDensity === 'compact',
           url: frame.url(),
           title: 'SiYuan',
-          viewport: { width: 1280, height: 800, dpr: 1 },
+          viewport: { ...viewportSize, dpr: 1 },
         };
       }
       if (name === 'applyTheme') {
@@ -60,11 +63,10 @@ function setup(behavior: SetupBehavior = {}) {
       return undefined;
     },
   });
-  const mcpPage = new McpPage({
+  const mcpPage = makeMcpPage(page as unknown as Page, {
     id: 1,
-    page: page as unknown as Page,
     context: {} as BrowserContext,
-    contextKey: '__default__',
+    contextKey: null,
     target: 'browser',
     electronMode: null,
     frontend,
@@ -73,7 +75,16 @@ function setup(behavior: SetupBehavior = {}) {
     deviceProfile: null,
     allowInsecure: false,
   });
-  return { mcpPage, applied, state, page };
+  return { mcpPage, applied, state, page, viewportSize };
+}
+
+function setupViewport(mcpPage: McpPage, viewportSize: { width: number; height: number }) {
+  return vi.spyOn(mcpPage, 'applyViewport').mockImplementation(async (viewport) => {
+    viewportSize.width = viewport.width;
+    viewportSize.height = viewport.height;
+    mcpPage.viewport = { ...viewportSize };
+    return { ...viewportSize };
+  });
 }
 
 afterEach(() => {
@@ -275,6 +286,162 @@ describe('emulate 整组替换', () => {
 
     await controller.emulate({});
     expect(appliedViewports.at(-1)).toEqual({ width: 1536, height: 816 });
+  });
+
+  it('emulate(viewport) → resize → 再次 emulate 同 viewport：按实际视口恢复且 changes 含 viewport，resize 不改 override', async () => {
+    const { mcpPage, viewportSize } = setup();
+    const applySpy = setupViewport(mcpPage, viewportSize);
+    try {
+      const first = await mcpPage.emulate({ viewport: '390x844' });
+      expect(first.changes).toContain('viewport');
+      expect(viewportSize).toEqual({ width: 390, height: 844 });
+
+      await mcpPage.resize(1024, 768);
+      expect(viewportSize).toEqual({ width: 1024, height: 768 });
+      expect(mcpPage.overrides.viewport).toEqual({ width: 390, height: 844 });
+
+      applySpy.mockClear();
+      const second = await mcpPage.emulate({ viewport: '390x844' });
+      expect(second.changes).toContain('viewport');
+      expect(applySpy).toHaveBeenCalledWith({ width: 390, height: 844 });
+      expect(viewportSize).toEqual({ width: 390, height: 844 });
+      expect(second.appearance).toMatchObject({ viewport: { width: 390, height: 844 } });
+    } finally {
+      applySpy.mockRestore();
+      await mcpPage.dispose();
+    }
+  });
+
+  it('实际视口已与目标一致（含小数取整后一致）时跳过 applyViewport', async () => {
+    const { mcpPage, viewportSize } = setup();
+    viewportSize.width = 390.2;
+    viewportSize.height = 844.1;
+    const applySpy = setupViewport(mcpPage, viewportSize);
+    try {
+      const result = await mcpPage.emulate({ viewport: '390x844' });
+      expect(result.changes).not.toContain('viewport');
+      expect(applySpy).not.toHaveBeenCalled();
+      expect(mcpPage.overrides.viewport).toEqual({ width: 390, height: 844 });
+    } finally {
+      applySpy.mockRestore();
+      await mcpPage.dispose();
+    }
+  });
+
+  it('无 viewport 请求且无旧 viewport override 时，改主题不重置用户 resize 的尺寸', async () => {
+    const { mcpPage, viewportSize } = setup();
+    const applySpy = setupViewport(mcpPage, viewportSize);
+    try {
+      // resize 前先触发一次 baseline 捕获（1280x800），使 1440x900 与 baseline 不同，能检出误回退 baseline 的重置。
+      await mcpPage.emulate({});
+      await mcpPage.resize(1440, 900);
+      applySpy.mockClear();
+      const result = await mcpPage.emulate({ theme: 'dark' });
+      expect(applySpy).not.toHaveBeenCalled();
+      expect(result.changes).not.toContain('viewport');
+      expect(viewportSize).toEqual({ width: 1440, height: 900 });
+      expect(mcpPage.overrides).toMatchObject({ theme: 'dark', viewport: null });
+    } finally {
+      applySpy.mockRestore();
+      await mcpPage.dispose();
+    }
+  });
+
+  it('清除旧 viewport override 时按实际尺寸漂移恢复 baseline', async () => {
+    const { mcpPage, viewportSize } = setup();
+    const applySpy = setupViewport(mcpPage, viewportSize);
+    try {
+      await mcpPage.emulate({ viewport: '390x844' });
+      await mcpPage.resize(1600, 950);
+      applySpy.mockClear();
+
+      const result = await mcpPage.emulate({ theme: 'dark' });
+      expect(result.changes).toContain('viewport');
+      expect(applySpy).toHaveBeenCalledWith({ width: 1280, height: 800 });
+      expect(viewportSize).toEqual({ width: 1280, height: 800 });
+      expect(mcpPage.overrides).toMatchObject({ theme: 'dark', viewport: null });
+    } finally {
+      applySpy.mockRestore();
+      await mcpPage.dispose();
+    }
+  });
+
+  it('回滚也不因缓存目标尺寸相同而误跳过外部漂移', async () => {
+    const { mcpPage, page, viewportSize } = setup();
+    const applySpy = setupViewport(mcpPage, viewportSize);
+    try {
+      await mcpPage.emulate({ viewport: '390x844' });
+      expect(viewportSize).toEqual({ width: 390, height: 844 });
+
+      // media 设置阶段外部尺寸漂移到 1024x768 且随后抛错：attempted.viewport 与 committed.viewport 相同，但回滚必须按实际尺寸恢复。
+      const mediaSpy = vi.spyOn(page, 'emulateMedia').mockImplementationOnce(async () => {
+        viewportSize.width = 1024;
+        viewportSize.height = 768;
+        throw new Error('emulateMedia failed');
+      });
+      try {
+        await expect(mcpPage.emulate({ viewport: '390x844', colorScheme: 'dark' })).rejects.toThrow('emulateMedia failed');
+      } finally {
+        mediaSpy.mockRestore();
+      }
+      expect(mcpPage.overrides.viewport).toEqual({ width: 390, height: 844 });
+      expect(mcpPage.overrides.colorScheme).toBeNull();
+      expect(viewportSize).toEqual({ width: 390, height: 844 });
+    } finally {
+      applySpy.mockRestore();
+      await mcpPage.dispose();
+    }
+  });
+
+  it('驱动应用视口后实际尺寸没有生效时返回 PAGE_ACTION_FAILED 且不提交新 override', async () => {
+    const { mcpPage, viewportSize } = setup();
+    const applySpy = setupViewport(mcpPage, viewportSize);
+    applySpy.mockImplementationOnce(async () => ({ ...viewportSize }));
+    try {
+      await expect(mcpPage.emulate({ viewport: '390x844' })).rejects.toMatchObject({
+        code: 'PAGE_ACTION_FAILED',
+        message: expect.stringContaining('viewport'),
+      });
+      expect(mcpPage.overrides).toEqual(EMPTY_OVERRIDES);
+      expect(viewportSize).toEqual({ width: 1280, height: 800 });
+    } finally {
+      applySpy.mockRestore();
+      await mcpPage.dispose();
+    }
+  });
+
+  it('回读视口无效时先尝试应用，最终仍读不到则报“无法读取”而非 0x0', async () => {
+    const { mcpPage, page, viewportSize } = setup();
+    const applySpy = setupViewport(mcpPage, viewportSize);
+    const realEvaluate = page.evaluate;
+    const evaluateSpy = vi.spyOn(page, 'evaluate').mockImplementation(async (fn: (...args: never[]) => unknown, arg?: unknown) => {
+      if (fn?.name === 'readAppearance' && applySpy.mock.calls.length > 0) {
+        return {
+          frontend: 'app',
+          themeMode: 'light',
+          uiDensity: 'default',
+          mode: 0,
+          compactMode: false,
+          url: page.url(),
+          title: 'SiYuan',
+          viewport: { width: Number.NaN, height: 0, dpr: 1 },
+        };
+      }
+      return realEvaluate(fn, arg);
+    });
+    try {
+      const error = (await mcpPage.emulate({ viewport: '390x844' }).catch((err: unknown) => err)) as Error & { code?: string };
+      expect(error.code).toBe('PAGE_ACTION_FAILED');
+      expect(error.message).toContain('viewport');
+      expect(error.message).toContain('无法读取');
+      expect(error.message).not.toContain('0x0');
+      expect(applySpy).toHaveBeenCalledWith({ width: 390, height: 844 });
+      expect(mcpPage.overrides).toEqual(EMPTY_OVERRIDES);
+    } finally {
+      evaluateSpy.mockRestore();
+      applySpy.mockRestore();
+      await mcpPage.dispose();
+    }
   });
 });
 

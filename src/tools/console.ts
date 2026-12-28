@@ -1,26 +1,12 @@
-/** 控制台消息。 */
-import { z } from 'zod';
+/** 控制台消息（schema 在 ./schemas/diagnostics.ts）。 */
 import { READ_ONLY } from './categories.ts';
-import { definePageTool, pageIdField, type AnyToolDefinition, type ResolvedArgs } from './ToolDefinition.ts';
-
-export const listConsoleMessagesSchema = {
-  pageId: pageIdField,
-  types: z.array(z.enum(['log', 'debug', 'info', 'error', 'warning'])).optional().describe('只返回这些类型；不传返回全部'),
-  pageSize: z.number().int().positive().optional().describe('每页条数，默认 20'),
-  pageIdx: z.number().int().nonnegative().optional().describe('页码，从 0 开始，默认 0'),
-};
-export type ConsoleArgs = ResolvedArgs<typeof listConsoleMessagesSchema>;
-
-export const getConsoleMessageSchema = {
-  pageId: pageIdField,
-  id: z.number().int().positive().describe('list_console_messages 返回的消息 id'),
-};
-export type GetConsoleMessageArgs = ResolvedArgs<typeof getConsoleMessageSchema>;
+import { definePageTool, type AnyToolDefinition } from './ToolDefinition.ts';
+import { getConsoleMessageSchema, listConsoleMessagesSchema } from './schemas/diagnostics.ts';
 
 const listConsoleMessages = definePageTool(listConsoleMessagesSchema);
 const getConsoleMessage = definePageTool(getConsoleMessageSchema);
 
-export const consoleTools: AnyToolDefinition[] = [
+export const consoleTools = [
   listConsoleMessages({
     name: 'list_console_messages',
     title: 'List console messages',
@@ -37,4 +23,4 @@ export const consoleTools: AnyToolDefinition[] = [
     concurrency: 'page',
     handler: async ({ page, params, signal }) => page.getConsoleMessage(params, signal ? { signal } : {}),
   }),
-];
+] satisfies AnyToolDefinition[];

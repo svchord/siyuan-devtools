@@ -1,33 +1,12 @@
-/** 网络请求列表与详情。 */
-import { z } from 'zod';
+/** 网络请求列表与详情（schema 在 ./schemas/diagnostics.ts）。 */
 import { READ_ONLY } from './categories.ts';
-import { definePageTool, pageIdField, type AnyToolDefinition, type ResolvedArgs } from './ToolDefinition.ts';
-
-const pageFields = {
-  pageSize: z.number().int().positive().optional().describe('每页条数，默认 20'),
-  pageIdx: z.number().int().nonnegative().optional().describe('页码，从 0 开始，默认 0'),
-};
-
-export const listNetworkRequestsSchema = {
-  pageId: pageIdField,
-  resourceTypes: z.array(z.string().min(1)).optional().describe('按资源类型过滤，如 document / stylesheet / script / xhr / fetch'),
-  methods: z.array(z.string().min(1)).optional().describe('按 HTTP 方法过滤，如 GET / POST'),
-  onlyFailed: z.boolean().optional().describe('只返回失败请求（网络错误或 HTTP 4xx/5xx）'),
-  urlContains: z.string().min(1).optional().describe('URL 包含该文本（不区分大小写）'),
-  ...pageFields,
-};
-export type NetworkRequestsArgs = ResolvedArgs<typeof listNetworkRequestsSchema>;
-
-export const getNetworkRequestSchema = {
-  pageId: pageIdField,
-  id: z.number().int().positive().describe('list_network_requests 返回的请求 id'),
-};
-export type GetNetworkRequestArgs = ResolvedArgs<typeof getNetworkRequestSchema>;
+import { definePageTool, type AnyToolDefinition } from './ToolDefinition.ts';
+import { getNetworkRequestSchema, listNetworkRequestsSchema } from './schemas/diagnostics.ts';
 
 const listNetworkRequests = definePageTool(listNetworkRequestsSchema);
 const getNetworkRequest = definePageTool(getNetworkRequestSchema);
 
-export const networkTools: AnyToolDefinition[] = [
+export const networkTools = [
   listNetworkRequests({
     name: 'list_network_requests',
     title: 'List network requests',
@@ -44,4 +23,4 @@ export const networkTools: AnyToolDefinition[] = [
     concurrency: 'page',
     handler: async ({ page, params, signal }) => page.getNetworkRequest(params, signal ? { signal } : {}),
   }),
-];
+] satisfies AnyToolDefinition[];

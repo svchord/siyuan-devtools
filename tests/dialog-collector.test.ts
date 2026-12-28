@@ -1,20 +1,11 @@
 /** DialogCollector 与 list_dialogs / handle_dialog：动作内策略自动处理、动作外 pending 不静默取消。 */
-import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
-import type { BrowserContext, Dialog, Page } from 'playwright-core';
+import type { BrowserContext, Dialog } from 'playwright-core';
 import { DialogCollector } from '../src/collectors/DialogCollector.ts';
-import { McpPage } from '../src/McpPage.ts';
+import { fakeEventPage } from './helpers/playwright.ts';
 
-function fakePage() {
-  const emitter = new EventEmitter();
-  const frame = {};
-  const page = Object.assign(emitter, {
-    mainFrame: () => frame,
-    locator: () => ({ count: async () => 0 }),
-    context: () => ({ newCDPSession: vi.fn() }),
-  });
-  return { page: page as unknown as Page, emitter };
-}
+import { makeMcpPage } from './helpers/mcpPage.ts';
+const fakePage = fakeEventPage;
 
 function makeDialog(options: {
   type?: string;
@@ -151,19 +142,18 @@ describe('DialogCollector', () => {
 
   it('McpPage 的 list_dialogs / handleDialog 协同工作并支持分页', async () => {
     const { page, emitter } = fakePage();
-    const mcpPage = new McpPage({
-      id: 1,
-      page,
-      context: {} as BrowserContext,
-      contextKey: '__default__',
-      target: 'browser',
-      electronMode: null,
-      frontend: 'desktop',
-      viewport: { width: 1280, height: 720 },
-      device: null,
-      deviceProfile: null,
-      allowInsecure: false,
-    });
+    const mcpPage = makeMcpPage(page, {
+    id: 1,
+    context: {} as BrowserContext,
+    contextKey: null,
+    target: 'browser',
+    electronMode: null,
+    frontend: 'desktop',
+    viewport: { width: 1280, height: 720 },
+    device: null,
+    deviceProfile: null,
+    allowInsecure: false,
+  });
     for (let i = 1; i <= 3; i += 1) {
       emitter.emit('dialog', makeDialog({ type: 'alert', message: `延迟 ${i}` }).dialog);
     }

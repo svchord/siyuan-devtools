@@ -4,18 +4,21 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join, posix, win32 } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { resolveElectronEndpoint } from '../src/config/electron.ts';
 import {
-  buildElectronLaunchArgs,
   devToolsActivePortPaths,
-  electronExecutableCandidates,
-  findFreePort,
-  findLastSiyuanWorkspace,
-  findRunningSiyuanProcess,
   readDevToolsActivePort,
-  resolveElectronEndpoint,
-  resolveElectronExecutable,
   verifyDevToolsActivePort,
-} from '../src/config/electron.ts';
+} from '../src/electron/devtools.ts';
+import {
+  electronExecutableCandidates,
+  resolveElectronExecutable,
+  resolveSiyuanKernelPaths,
+} from '../src/electron/executable.ts';
+import { buildElectronLaunchArgs, findLastSiyuanWorkspace } from '../src/electron/workspace.ts';
+import { findRunningSiyuanProcess } from '../src/electron/process.ts';
+import { findFreePort } from '../src/utils/port.ts';
+import { validateUrl } from '../src/config/url.ts';
 
 function errorCode(fn: () => unknown): string | undefined {
   try {
@@ -104,6 +107,77 @@ describe('electronExecutableCandidates / resolveElectronExecutable', () => {
     ).toBe('ELECTRON_NOT_FOUND');
   });
 
+  it('options.executablePath 显式路径不存在时立即报 ELECTRON_NOT_FOUND，不回退到已存在的自动候选', () => {
+    const autoPath = win32.join('C:\\Users\\me\\AppData\\Local', 'Programs', 'SiYuan', 'SiYuan.exe');
+    const existsCalls: string[] = [];
+    let caught: unknown;
+    try {
+      resolveElectronExecutable({
+        executablePath: '  D:\\Custom\\Missing.exe  ',
+        env: {
+          SIYUAN_DEVTOOLS_ELECTRON_PATH: 'D:\\Env\\Missing.exe',
+          LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local',
+        },
+        platform: 'win32',
+        exists: (p) => {
+          existsCalls.push(p);
+          return p === autoPath;
+        },
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toMatchObject({ code: 'ELECTRON_NOT_FOUND' });
+    expect((caught as Error).message).toContain('D:\\Custom\\Missing.exe');
+    expect(existsCalls).toEqual(['D:\\Custom\\Missing.exe']);
+  });
+
+  it('env SIYUAN_DEVTOOLS_ELECTRON_PATH 显式路径不存在时也立即报错不回退，且 trim 路径', () => {
+    const autoPath = win32.join('C:\\Users\\me\\AppData\\Local', 'Programs', 'SiYuan', 'SiYuan.exe');
+    const existsCalls: string[] = [];
+    let caught: unknown;
+    try {
+      resolveElectronExecutable({
+        env: {
+          SIYUAN_DEVTOOLS_ELECTRON_PATH: '  D:\\Env\\Missing.exe  ',
+          LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local',
+        },
+        platform: 'win32',
+        exists: (p) => {
+          existsCalls.push(p);
+          return p === autoPath;
+        },
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toMatchObject({ code: 'ELECTRON_NOT_FOUND' });
+    expect((caught as Error).message).toContain('D:\\Env\\Missing.exe');
+    expect(existsCalls).toEqual(['D:\\Env\\Missing.exe']);
+  });
+
+  it('options.executablePath 存在时优先于 env 并返回 trim 后路径；未指定时仍可自动发现', () => {
+    const autoPath = win32.join('C:\\Users\\me\\AppData\\Local', 'Programs', 'SiYuan', 'SiYuan.exe');
+    const env = {
+      SIYUAN_DEVTOOLS_ELECTRON_PATH: 'D:\\Env\\Missing.exe',
+      LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local',
+    };
+    const foundOption = resolveElectronExecutable({
+      executablePath: '  D:\\Custom\\Ok.exe  ',
+      env,
+      platform: 'win32',
+      exists: (p) => p === 'D:\\Custom\\Ok.exe' || p === autoPath,
+    });
+    expect(foundOption).toBe('D:\\Custom\\Ok.exe');
+
+    const foundAuto = resolveElectronExecutable({
+      env: { LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local' },
+      platform: 'win32',
+      exists: (p) => p === autoPath,
+    });
+    expect(foundAuto).toBe(autoPath);
+  });
+
   it('没有任何候选时报 ELECTRON_NOT_FOUND', () => {
     expect(
       errorCode(() =>
@@ -114,6 +188,67 @@ describe('electronExecutableCandidates / resolveElectronExecutable', () => {
         })
       )
     ).toBe('ELECTRON_NOT_FOUND');
+  });
+});
+
+describe('resolveSiyuanKernelPaths 跨平台依赖注入与 loopback 边界', () => {
+  it('win32 模拟仅用注入 exists 定位 resources/kernel 且使用 win32 分隔符，不触碰宿主路径', () => {
+    const electronExe = 'D:\\Apps\\Programs\\SiYuan\\SiYuan.exe';
+    const kernelExe = 'D:\\Apps\\Programs\\SiYuan\\resources\\kernel\\SiYuan-Kernel.exe';
+    const langsDir = 'D:\\Apps\\Programs\\SiYuan\\resources\\appearance\\langs';
+    const seen: string[] = [];
+    const found = resolveSiyuanKernelPaths({
+      platform: 'win32',
+      env: { LOCALAPPDATA: 'D:\\Apps', PATH: '' },
+      exists: (p) => {
+        seen.push(p);
+        return p === electronExe || p === kernelExe || p === langsDir;
+      },
+    });
+    expect(found).toEqual({ kernelPath: kernelExe, resourcesDir: 'D:\\Apps\\Programs\\SiYuan\\resources' });
+    for (const p of seen) expect(p).not.toContain('/');
+  });
+
+  it('darwin / linux 模拟按各自 resources 目录与内核名查找（injected exists only）', () => {
+    const darwinApp = '/Applications/SiYuan.app/Contents/MacOS/SiYuan';
+    const darwinKernel = '/Applications/SiYuan.app/Contents/Resources/kernel/SiYuan-Kernel';
+    const darwinLangs = '/Applications/SiYuan.app/Contents/Resources/appearance/langs';
+    expect(
+      resolveSiyuanKernelPaths({
+        platform: 'darwin',
+        env: { PATH: '' },
+        exists: (p) => p === darwinApp || p === darwinKernel || p === darwinLangs,
+      })
+    ).toEqual({
+      kernelPath: darwinKernel,
+      resourcesDir: '/Applications/SiYuan.app/Contents/Resources',
+    });
+
+    const linuxApp = '/opt/SiYuan/siyuan';
+    const linuxKernel = '/opt/SiYuan/resources/kernel/siyuan';
+    const linuxLangs = '/opt/SiYuan/resources/appearance/langs';
+    expect(
+      resolveSiyuanKernelPaths({
+        platform: 'linux',
+        env: { PATH: '', HOME: '/nonexistent-home-xyz' },
+        exists: (p) => p === linuxApp || p === linuxKernel || p === linuxLangs,
+      })
+    ).toEqual({ kernelPath: linuxKernel, resourcesDir: '/opt/SiYuan/resources' });
+  });
+
+  it('显式 kernelPath 在 win32 模拟下也使用目标平台解析，缺失时报 KERNEL_NOT_FOUND', () => {
+    const k = 'D:\\custom\\kernel\\SiYuan-Kernel.exe';
+    expect(resolveSiyuanKernelPaths({ platform: 'win32', kernelPath: k, exists: (p) => p === k })).toEqual({
+      kernelPath: k,
+      resourcesDir: 'D:\\custom',
+    });
+    expect(errorCode(() => resolveSiyuanKernelPaths({ platform: 'win32', kernelPath: k, exists: () => false }))).toBe('KERNEL_NOT_FOUND');
+  });
+
+  it('Electron CDP loopback 只认标准主机，不放宽 *.localhost；前端 URL 保留 *.localhost', () => {
+    expect(errorCode(() => resolveElectronEndpoint({ cdpUrl: 'http://foo.localhost:9222' }))).toBe('ELECTRON_INVALID_ENDPOINT');
+    expect(errorCode(() => resolveElectronEndpoint({ cdpUrl: 'http://localhost:9222' }))).toBeUndefined();
+    expect(validateUrl('http://foo.localhost:6806/stage/build/app/')).toBe('http://foo.localhost:6806/stage/build/app/');
   });
 });
 

@@ -1,24 +1,13 @@
-/** 页面截图。 */
-import { z } from 'zod';
+/** 页面截图（schema 在 ./schemas/inspection.ts）。 */
 import { DEFAULT_INLINE_IMAGE_BYTES, defaultArtifactStore } from '../ArtifactStore.ts';
 import { jsonResult } from '../McpResponse.ts';
 import { MUTATING } from './categories.ts';
-import { definePageTool, pageIdField, targetFields, type AnyToolDefinition, type ResolvedArgs } from './ToolDefinition.ts';
-
-export const takeScreenshotSchema = {
-  pageId: pageIdField,
-  ...targetFields,
-  fullPage: z.boolean().optional().describe('是否整页截图；与 uid/selector/语义定位互斥'),
-  format: z.enum(['png', 'jpeg']).optional().describe('默认 png'),
-  quality: z.number().int().min(0).max(100).optional().describe('jpeg 质量 0–100'),
-  filePath: z.string().min(1).optional().describe('保存路径；优先传绝对路径（相对路径基于 server cwd）。只能写入 cwd、系统临时目录或 --filesystem-root'),
-  omitBackground: z.boolean().optional().describe('是否透明背景，默认 false'),
-};
-export type ScreenshotArgs = ResolvedArgs<typeof takeScreenshotSchema>;
+import { definePageTool, type AnyToolDefinition } from './ToolDefinition.ts';
+import { takeScreenshotSchema } from './schemas/inspection.ts';
 
 const takeScreenshot = definePageTool(takeScreenshotSchema);
 
-export const screenshotTools: AnyToolDefinition[] = [
+export const screenshotTools = [
   takeScreenshot({
     name: 'take_screenshot',
     title: 'Take screenshot',
@@ -63,4 +52,4 @@ export const screenshotTools: AnyToolDefinition[] = [
       };
     },
   }),
-];
+] satisfies AnyToolDefinition[];

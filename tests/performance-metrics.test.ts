@@ -2,9 +2,9 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import type { BrowserContext, Page } from 'playwright-core';
-import { McpPage } from '../src/McpPage.ts';
-import { PerformanceInspector } from '../src/page/PerformanceInspector.ts';
+import { PerformanceInspector } from '../src/page/performance/PerformanceInspector.ts';
 
+import { makeMcpPage } from './helpers/mcpPage.ts';
 const pageSnapshot = {
   now: 120.5,
   timeOrigin: 1_700_000_000_000,
@@ -88,19 +88,18 @@ describe('McpPage.getPerformanceMetrics', () => {
       on: EventEmitter.prototype.on.bind(emitter),
       off: EventEmitter.prototype.off.bind(emitter),
     });
-    const mcpPage = new McpPage({
-      id: 7,
-      page: page as unknown as Page,
-      context: { newCDPSession: vi.fn(async () => session) } as unknown as BrowserContext,
-      contextKey: '__default__',
-      target: 'browser',
-      electronMode: null,
-      frontend: 'desktop',
-      viewport: { width: 1280, height: 720 },
-      device: null,
-      deviceProfile: null,
-      allowInsecure: false,
-    });
+    const mcpPage = makeMcpPage(page as unknown as Page, {
+    id: 7,
+    context: { newCDPSession: vi.fn(async () => session) } as unknown as BrowserContext,
+    contextKey: null,
+    target: 'browser',
+    electronMode: null,
+    frontend: 'desktop',
+    viewport: { width: 1280, height: 720 },
+    device: null,
+    deviceProfile: null,
+    allowInsecure: false,
+  });
     const result = await mcpPage.getPerformanceMetrics();
     expect(result).toMatchObject({
       ok: true,

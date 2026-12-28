@@ -1,8 +1,8 @@
 /** SnapshotStore：uid 代次隔离、跨页面隔离与 Node 侧句柄生命周期。 */
 import { describe, expect, it, vi } from 'vitest';
 import type { ElementHandle, Page } from 'playwright-core';
-import { SnapshotStore } from '../src/SnapshotStore.ts';
-import { SnapshotBuilder } from '../src/page/SnapshotBuilder.ts';
+import { SnapshotStore } from '../src/page/snapshot/SnapshotStore.ts';
+import { SnapshotBuilder } from '../src/page/snapshot/SnapshotBuilder.ts';
 
 function fakeHandle(): { handle: ElementHandle; dispose: ReturnType<typeof vi.fn> } {
   const dispose = vi.fn(async () => undefined);

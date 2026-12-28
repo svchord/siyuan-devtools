@@ -24,8 +24,8 @@ async function main() {
   }
 
   const packageJsonPath = path.join(packageRoot, 'package.json');
-  const analyzerPath = path.join(packageRoot, 'dist', 'page', 'TraceAnalyzer.js');
-  const workerPath = path.join(packageRoot, 'dist', 'page', 'traceWorker.js');
+  const analyzerPath = path.join(packageRoot, 'dist', 'page', 'performance', 'TraceAnalyzer.js');
+  const workerPath = path.join(packageRoot, 'dist', 'page', 'performance', 'traceWorker.js');
   for (const required of [packageJsonPath, analyzerPath, workerPath]) {
     assert.ok(fs.existsSync(required), `安装包缺少必要文件：${required}`);
   }

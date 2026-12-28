@@ -6,20 +6,17 @@ import fs from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { findFreePort, findLastSiyuanWorkspace, resolveSiyuanKernelPaths } from '../config/electron.ts';
+import { findFreePort } from '../utils/port.ts';
+import { findLastSiyuanWorkspace } from '../electron/workspace.ts';
+import { resolveSiyuanKernelPaths } from '../electron/executable.ts';
 import { EnvironmentError, UserError, describeError } from '../utils/errors.ts';
 import { raceWithSignal } from '../utils/raceWithSignal.ts';
 import { exitKernel, getWorkspaceDir, sameWorkspace } from '../kernel.ts';
 import { resolvePackage, type SandboxKind } from './package.ts';
-import { prepareSandboxWorkspace, type WorkspaceOptions } from './workspace.ts';
+import { prepareSandboxWorkspace } from './workspace.ts';
+import type { SandboxStartArgs } from '../tools/schemas/sandbox.ts';
 
-export interface SandboxStartArgs extends WorkspaceOptions {
-  worktree?: string | undefined;
-  sourceWorkspace?: string | undefined;
-  kind?: SandboxKind | undefined;
-  packageName?: string | undefined;
-  timeout?: number | undefined;
-}
+export type { SandboxStartArgs };
 
 export interface SandboxInfo {
   sandboxId: string;
@@ -55,7 +52,7 @@ interface SandboxRecord {
 }
 
 export interface SandboxManagerDependencies {
-  spawn?: typeof nodeSpawn;
+  spawn?: (command: string, args: string[], options: SpawnOptions) => ChildProcess;
   fetchImpl?: typeof fetch;
   findFreePort?: () => Promise<number>;
   resolveKernel?: () => { kernelPath: string; resourcesDir: string };

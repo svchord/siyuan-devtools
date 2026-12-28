@@ -2,13 +2,13 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { z, type ZodRawShape } from 'zod';
-import type { AnyToolDefinition } from '../src/tools/ToolDefinition.ts';
+import type { RegisteredContextTool } from '../src/tools/ToolDefinition.ts';
 import { toolSchemaHash, toolSchemaHashes } from '../src/tools/toolSchemaHash.ts';
 import { ALL_TOOLS } from '../src/tools/tools.ts';
 
 const HASH_PATTERN = /^[0-9a-f]{16}$/;
 
-function fakeTool(overrides: Partial<AnyToolDefinition> = {}): AnyToolDefinition {
+function fakeTool(overrides: Partial<RegisteredContextTool> = {}): RegisteredContextTool {
   return {
     kind: 'context',
     name: 'fake_tool',
@@ -22,7 +22,7 @@ function fakeTool(overrides: Partial<AnyToolDefinition> = {}): AnyToolDefinition
   };
 }
 
-function toolWithSchema(inputSchema: ZodRawShape, name = 'fake_tool'): AnyToolDefinition {
+function toolWithSchema(inputSchema: ZodRawShape, name = 'fake_tool'): RegisteredContextTool {
   return fakeTool({ name, inputSchema });
 }
 

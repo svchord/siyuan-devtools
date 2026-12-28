@@ -76,7 +76,7 @@ sdc stop
 
 - 直接调用工具会在需要时自动启动后台 daemon。`sdc status` 查看状态。`sdc start` 会先校验配置，**重启同 ID 的 daemon**，适合修改启动参数后使用。`sdc stop` 回收该会话。
 - 默认共用一个 daemon。要分开任务，在每条命令传同一个 `--session-id <id>`，或在当前 shell 设置 `SIYUAN_DEVTOOLS_SESSION_ID`。ID 只能包含十六进制字符和连字符，例如 UUID。两个 daemon 仍可能连接到同一个桌面客户端。
-- `sdc <工具名> --help` 查看该工具的参数。`--pageId` 和 `--page-id` 都可用。列表写成 `--text 保存 确认`。`drag` 的 `--from` 和 `--to` 使用 JSON 对象字符串。对象数组（如 `render_start_recording` 的 `--targets`）可写多个 JSON 对象或一个 JSON 数组字符串（`--targets '{"selector":".menu"}' '{"selector":".item"}'`）。值以短横线开头时可写 `--value=--text`。
+- `sdc <工具名> --help` 查看该工具的参数。`--pageId` 和 `--page-id` 都可用。列表写成 `--text 保存 确认`。`drag` 的 `--from` 和 `--to` 使用 JSON 对象字符串（严格目标对象，仅 `uid`/`selector`/`blockId`/`dataType`/`dataSubtype`；含多余字段时 MCP SDK `tools/call` 返回 `Input validation error` 文本错误，CLI/直接 ToolHandler 调用返回 `INVALID_ARGUMENT`）。对象数组（如 `render_start_recording` 的 `--targets`）可写多个 JSON 对象或一个 JSON 数组字符串（`--targets '{"selector":".menu"}' '{"selector":".item"}'`）。值以短横线开头时可写 `--value=--text`。
 - `--output-format` 默认为 `md`，脚本可用 `json`。失败时退出码为 1，错误通常含 `code` 和 `message`。图片内容写入临时文件并输出路径。`--rpc-timeout` 默认 `180s`，接受 `90s`、`5m`、`1h` 这样的时长。
 
 <details>
@@ -84,7 +84,7 @@ sdc stop
 
 daemon 用本地 socket（Windows 用命名管道）提供工具。CLI 调用前查询状态，只在当前工具的输入 schema 与 daemon 不兼容时阻止调用，版本不同只会警告。需要同步时执行 `sdc start`，并带上该会话需要的启动参数。
 
-启动时用 `daemon.lock/owner.json` 记录 PID、令牌和进程启动时间。回收旧锁时先移到独立路径核实归属，避免误删新锁。停止请求会校验所有者令牌。实现见 [daemon 客户端](src/daemon/client.ts)与[运行时工具](src/daemon/utils.ts)。
+启动时先在同级私有暂存目录写好 `owner.json`（PID、令牌和进程启动时间），再原子 rename 发布为 `daemon.lock/owner.json`。回收旧锁与释放锁时先核实归属再移到隔离区，避免误删新锁。停止请求会校验所有者令牌。实现见 [daemon 客户端](src/daemon/client.ts)、[运行时与路径](src/daemon/runtime.ts)、[启动锁](src/daemon/lock.ts)与[PID 文件](src/daemon/pid.ts)。
 
 Linux / macOS 使用 `$XDG_RUNTIME_DIR/siyuan-devtools-mcp` 或 `/tmp/siyuan-devtools-mcp-<uid>`，Windows 使用 `%TEMP%\siyuan-devtools-mcp`。指定会话会在 `siyuan-devtools-mcp` 后追加 `-<id>`。
 
@@ -240,7 +240,7 @@ sdc install --skills --check
 | `--viewport` | — | 新页面视口，例如 `390x844` |
 | `--browser-channel` | `SIYUAN_DEVTOOLS_BROWSER_CHANNEL` | 默认 `chrome` |
 | `--workspace` | `SIYUAN_DEVTOOLS_ELECTRON_WORKSPACE` | 启动或连接桌面端时核实的工作空间，工具参数 `workspace` 优先 |
-| `--electron-path` | `SIYUAN_DEVTOOLS_ELECTRON_PATH` | 桌面程序，默认自动查找 |
+| `--electron-path` | `SIYUAN_DEVTOOLS_ELECTRON_PATH` | 桌面程序路径，默认自动查找；显式指定后若不存在直接报错，不回退其它安装 |
 | `--electron-port` | `SIYUAN_DEVTOOLS_ELECTRON_PORT` | 桌面端 CDP 调试端口，与内核端口分开 |
 | `--electron-cdp-url` | `SIYUAN_DEVTOOLS_ELECTRON_CDP_URL` | 桌面端 CDP 地址，同一配置层内优先于调试端口 |
 | `--sandbox-only` | `SIYUAN_DEVTOOLS_SANDBOX_ONLY` | 设为 `1` 限制为本会话的沙盒 |
@@ -303,10 +303,10 @@ node dist/bin/siyuan-devtools-mcp.js
 <details>
 <summary>按调用路径阅读源码</summary>
 
-- [stdio 入口](src/index.ts)和 [CLI](src/cli.ts) 分别启动服务或连接 [daemon](src/daemon/)。[配置解析](src/config/)处理命令行、文件和环境变量，[工具命令](src/config/tool-cli.ts)从工具 schema 生成参数。
-- [McpServer](src/McpServer.ts) 注册[工具](src/tools/tools.ts)，[ToolHandler](src/ToolHandler.ts) 处理校验、调度、页面注入和取消，[McpResponse](src/McpResponse.ts) 组织返回内容。
-- [BrowserManager](src/BrowserManager.ts) 管理 Chrome 和 Electron 连接，[McpContext](src/McpContext.ts) 管理页面，[McpPage](src/McpPage.ts) 负责单页操作。[PageDriver](src/drivers/PageDriver.ts) 处理视口、截图和聚焦差异。
-- [页面模块](src/page/)和[页面内脚本](src/page-scripts/)协作获取快照、规则和性能数据。[SnapshotStore](src/SnapshotStore.ts) 在 Node 侧保留元素句柄。[事件收集器](src/collectors/)跟踪控制台、网络和弹窗，[ArtifactStore](src/ArtifactStore.ts) 存储大文件。
+- [stdio 入口](src/index.ts)和 [CLI](src/cli.ts) 分别启动服务或连接 [daemon](src/daemon/)。[配置解析](src/config/)处理命令行、文件和环境变量，[工具命令](src/cli/tool-cli.ts)从工具 schema 生成参数。
+- [McpServer](src/McpServer.ts) 注册[工具](src/tools/tools.ts)，[ToolHandler](src/ToolHandler.ts) 处理校验、调度、页面注入和取消，[McpResponse](src/McpResponse.ts) 组织返回内容。工具参数 zod schema 集中在 [src/tools/schemas/](src/tools/schemas/) 纯叶层模块（仅依赖 zod 与同目录文件），`ToolDefinition.ts` 只做元数据类型与 handler 参数绑定，各领域 `src/tools/*.ts` 只做元数据与业务委托，[types.ts](src/types.ts) 只放非工具的跨域模型。
+- [BrowserManager](src/BrowserManager.ts) 管理 Chrome 与隔离上下文并委托 [ElectronManager](src/electron/ElectronManager.ts) 处理桌面端连接/窗口（探测与参数在 `src/electron/`），[McpContext](src/McpContext.ts) 协调页面注册、ID/任务队列、主窗口采纳与沙盒生命周期，[PageDiscovery](src/page/PageDiscovery.ts) 负责页面/窗口自动发现，[McpPage](src/McpPage.ts) 作为组装门面委托各领域服务。[PageDriver](src/drivers/PageDriver.ts) 处理视口、截图和聚焦差异。
+- [页面模块](src/page/)按领域分到 `actions/`（交互/脚本/动作反馈）、`snapshot/`（DOM/无障碍快照与在 Node 侧保留元素句柄的 [SnapshotStore](src/page/snapshot/SnapshotStore.ts)）、`appearance/`（外观与 CSS）、`rendering/`（渲染时间线/动画/可见性）、`performance/`（性能指标/trace 录制与离线分析）和 `recording/`（截图/录屏），和[页面内脚本](src/page-scripts/)协作获取快照、规则和性能数据。[事件收集器](src/collectors/)跟踪控制台、网络和弹窗，[ArtifactStore](src/ArtifactStore.ts) 存储大文件。
 - [沙盒](src/sandbox/)负责推断开发包、派生工作空间、启动和回收内核。[内核协议](src/kernel.ts)也用于桌面工作空间核验。[冒烟场景](scripts/smoke_scenarios/)可作为 MCP 客户端调用示例。
 
 </details>

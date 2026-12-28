@@ -40,9 +40,9 @@
 | `type_text` | `pageId`, 目标字段（可全部省略）, `text`, `delay?`, `timeout?`, `includeSnapshot?`, `dialogPolicy?`, `promptText?` | 用键盘逐键输入文本：不传目标字段时输入到当前焦点元素（先 `click` 进 Protyle 编辑区再 `type_text`），传目标字段时先点击聚焦再输入；`delay` 为按键间隔 ms |
 | `upload_file` | `pageId`, 目标字段, `files` 数组, `timeout?`, `includeSnapshot?`, `dialogPolicy?`, `promptText?` | 上传到目标 `<input type="file">`（`mode:"input"`），或点击按钮/区域触发 `filechooser` 后选择文件（`mode:"filechooser"`）。路径须在 server cwd、系统临时目录或 `--filesystem-root` 内（越界 `PATH_NOT_ALLOWED`，不存在/非普通文件 `FILE_NOT_FOUND`） |
 | `press_key` | `pageId`, `key`, `dialogPolicy?`, `promptText?` | 发送按键或组合键，如 `Enter`、`Escape`、`Control+A`（长文本用 `type_text`） |
-| `drag` | `pageId`, `from`（目标对象）, `to`（目标对象）, `timeout?`, `dialogPolicy?`, `promptText?` | 起点拖到终点；两端都是 selector 时走 Playwright `dragTo`，含 uid 时按句柄包围盒鼠标拖拽（不反推 CSS 选择器，支持 shadow DOM uid） |
+| `drag` | `pageId`, `from`（目标对象）, `to`（目标对象）, `timeout?`, `dialogPolicy?`, `promptText?` | 起点拖到终点；`from`/`to` 为严格目标对象（仅 `uid`/`selector`/`blockId`/`dataType`/`dataSubtype`；多余字段在 MCP SDK 协议路径返回 `Input validation error` 文本错误，CLI/直接 ToolHandler 调用返回 `INVALID_ARGUMENT`）；两端都是 selector 时走 Playwright `dragTo`，含 uid 时按句柄包围盒鼠标拖拽（不反推 CSS 选择器，支持 shadow DOM uid） |
 
-动作反馈：上述动作工具及 `evaluate_script` 在动作期间收集事件（无则不输出字段）：`navigation:{url}`、`openedPages:[{pageId,url}]`、`dialogs:[DialogRecord]`、`consoleErrors:[ConsoleMessage]`。`includeSnapshot:true` 时返回新快照（会使该页旧 uid 失效）。`DialogRecord` 为 `{id,type,message,defaultPrompt,timestamp,action,outcome,error?}`，`action`/`outcome` 取值 `pending` / `accepted` / `dismissed`（`outcome` 另可为 `failed`）。
+动作反馈：上述动作工具及 `evaluate_script` 在动作期间收集事件（无则不输出字段）：`navigation:{url}`、`openedPages:[{pageId,url}]`（仅本页 popup 事件采纳或 `opener()` 为本页的子页，不含其它来源新页）、`dialogs:[DialogRecord]`、`consoleErrors:[ConsoleMessage]`。`includeSnapshot:true` 时返回新快照（会使该页旧 uid 失效）。`DialogRecord` 为 `{id,type,message,defaultPrompt,timestamp,action,outcome,error?}`，`action`/`outcome` 取值 `pending` / `accepted` / `dismissed`（`outcome` 另可为 `failed`）。
 
 ## 读取与调试
 
@@ -145,10 +145,12 @@ Trace 录制使用 CDP `Tracing`（`ReturnAsStream`），属于**浏览器级会
 - `SCREENCAST_ALREADY_RECORDING` / `SCREENCAST_NOT_RECORDING` / `SCREENCAST_UNSUPPORTED`：本页重复开始原生 MP4、无录制时 stop、浏览器/Electron 不支持 `Page.startScreenRecording`（改用 render `screenshots` 视觉帧）。`--sandbox-only` 下 `browserWindow:true` 报 `SANDBOX_ONLY`。
 - `RENDER_ALREADY_RECORDING` / `RENDER_NOT_RECORDING` / `RECORDING_NOT_FOUND` / `RECORDING_EXPIRED` / `RENDER_TIME_OUT_OF_RANGE` / `RECORDING_NO_SAMPLES`：render 录制重复开始、无 active 时 stop、recordingId 未知或属于其它页、超出每页 2 份已结束保留窗口被过期淘汰、timeMs 超出录制时间范围、录制尚无样本。
 
+CLI 按单工具 input schema 指纹与 daemon 对比，不兼容时阻断该工具调用；修改工具 schema 或升级包导致指纹变化后，需执行 `sdc start` 重启旧 daemon 后再调用（MCP stdio 每次会话独立加载，无此要求）。
+
 ## 桌面端与沙盒环境变量
 
 - `SIYUAN_DEVTOOLS_TARGET`：默认目标，`electron`（默认）或 `browser`。
-- `SIYUAN_DEVTOOLS_ELECTRON_PATH`：桌面端可执行文件路径。
+- `SIYUAN_DEVTOOLS_ELECTRON_PATH`：桌面端可执行文件路径；显式指定后若不存在直接报错（`ELECTRON_NOT_FOUND`），不回退其它自动候选。
 - `SIYUAN_DEVTOOLS_ELECTRON_CDP_URL` / `SIYUAN_DEVTOOLS_ELECTRON_PORT`：显式 attach 地址/端口；未配置时默认读取 `DevToolsActivePort` 并校验后连接。
 - `SIYUAN_DEVTOOLS_KERNEL_PATH` 指定服务端内核程序路径，CLI 参数为 `--kernel-path`。
 - `SIYUAN_DEVTOOLS_SANDBOX_ONLY=1` 或 `--sandbox-only` 禁止桌面连接和共享目录，`new_page` 只接受活动沙盒，`navigate_page` 会核实原沙盒的 ID 和地址。跨沙盒弹出页会被关闭。该选项不隔离脚本和系统权限。

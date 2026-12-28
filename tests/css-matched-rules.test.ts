@@ -1,10 +1,10 @@
 /** get_css_styles 匹配规则：来源/行号、声明过滤、var() resolved、继承链深度、分页与 shadow 回退。 */
 import { describe, expect, it, vi } from 'vitest';
 import type { BrowserContext, ElementHandle, Page } from 'playwright-core';
-import { McpPage } from '../src/McpPage.ts';
-import { substituteCssVariables } from '../src/page/CssInspector.ts';
+import { substituteCssVariables } from '../src/page/appearance/CssInspector.ts';
 import type { StyleBox } from '../src/utils/geometry.ts';
 
+import { makeMcpPage } from './helpers/mcpPage.ts';
 const HOST_BOX: StyleBox = { x: 0, y: 0, width: 40, height: 24, top: 0, right: 40, bottom: 24, left: 0 };
 
 function scriptResult(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -199,11 +199,10 @@ function setup(options: {
     mainFrame: () => ({}),
     context: () => ({ newCDPSession }),
   };
-  const mcpPage = new McpPage({
+  const mcpPage = makeMcpPage(page as unknown as Page, {
     id: 1,
-    page: page as unknown as Page,
     context: {} as BrowserContext,
-    contextKey: '__default__',
+    contextKey: null,
     target: 'browser',
     electronMode: null,
     frontend: 'desktop',

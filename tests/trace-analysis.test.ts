@@ -8,12 +8,18 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import type { BrowserContext, CDPSession, Page } from 'playwright-core';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defaultArtifactStore } from '../src/ArtifactStore.ts';
-import { McpPage } from '../src/McpPage.ts';
 import { PathPolicy } from '../src/utils/path-policy.ts';
-import { projectTraceSummary, queryCustomTrack, type CustomTrackQuery } from '../src/page/traceProjection.ts';
+import {
+  projectInsightDetail,
+  projectTraceSummary,
+  queryCustomTrack,
+  type CustomTrackQuery,
+} from '../src/page/performance/traceProjection.ts';
+import { analyzeTraceInsight, analyzeTraceSummary } from '../src/page/performance/TraceAnalyzer.ts';
 
+import { makeMcpPage } from './helpers/mcpPage.ts';
 const fixtureGzPath = path.join(import.meta.dirname, 'fixtures', 'trace-sample.json.gz');
 // 整个文件只解压一次，避免每次构造 fake CDP 重复 gunzip
 const fixtureRawJson: string = zlib.gunzipSync(readFileSync(fixtureGzPath)).toString('utf8');
@@ -103,11 +109,10 @@ function makePage(
   (page as unknown as Record<string, unknown>).context = () => context as unknown as BrowserContext;
   const contextAsBrowserContext = context as unknown as BrowserContext;
   const policy = new PathPolicy({ cwd: options.allowedDir ?? tmpdir(), tmpdir: defaultArtifactStore.directory });
-  const mcpPage = new McpPage({
+  const mcpPage = makeMcpPage(page as unknown as Page, {
     id: 7,
-    page: page as unknown as Page,
     context: contextAsBrowserContext,
-    contextKey: '__default__',
+    contextKey: null,
     target: 'browser',
     electronMode: null,
     frontend: 'desktop',
@@ -303,7 +308,7 @@ describe('trace 离线解析与工具契约（真实 Trace Engine worker）', ()
         ]);
         throw navError;
       }
-      return { navigationType: 'reload', feedback: {} } as never;
+      return { navigationType: 'reload', feedback: {} };
     };
     const netSessions = () => sessions.filter((s) => s.calls.some((c) => c.method === 'Network.setCacheDisabled'));
     const traceSessions = () => sessions.filter((s) => s.calls.some((c) => c.method === 'Tracing.start'));
@@ -352,7 +357,13 @@ describe('trace 离线解析与工具契约（真实 Trace Engine worker）', ()
   it('分析基于受管独立副本（外部 filePath 被覆盖也不影响），replace/dispose 明确清理托管缓存副本', async () => {
     const raw = fixtureRawJson;
     const { mcpPage } = makePage(() => createFakeCdp({ streamText: raw }));
-    const getCachePath = () => (mcpPage as unknown as { lastTraceState: { cachePath: string | null; analysisPath: string } }).lastTraceState.cachePath;
+    const cachePaths: string[] = [];
+    const originalSave = defaultArtifactStore.saveBuffer.bind(defaultArtifactStore);
+    const saveSpy = vi.spyOn(defaultArtifactStore, 'saveBuffer').mockImplementation(async (buf, opts) => {
+      const saved = await originalSave(buf, opts);
+      if (opts.prefix === 'trace-cache') cachePaths.push(saved.filePath);
+      return saved;
+    });
     const autoSavedPaths: string[] = [];
     try {
       const dir = tempDir();
@@ -370,9 +381,10 @@ describe('trace 离线解析与工具契约（真实 Trace Engine worker）', ()
       expect(stopped1.summary).not.toBeNull();
       expect((stopped1.summary as { traceEventCount: number }).traceEventCount).toBeGreaterThan(100);
 
-      const cache1 = getCachePath();
+      expect(cachePaths).toHaveLength(1);
+      const cache1 = cachePaths[0]!;
       expect(cache1).toBeTruthy();
-      expect(existsSync(cache1!)).toBe(true);
+      expect(existsSync(cache1)).toBe(true);
 
       // 外部路径被同名覆盖（模拟另一页或用户写入别的 trace/垃圾）后，分析仍读受管副本而不受影响
       writeFileSync(sharedPath, zlib.gzipSync(Buffer.from('{"traceEvents":[]}')));
@@ -390,25 +402,68 @@ describe('trace 离线解析与工具契约（真实 Trace Engine worker）', ()
       expect(String(managed.filePath)).toMatch(/\.json\.gz$/);
       expect(managed.autoSaved).toBe(true);
       expect(existsSync(String(managed.filePath))).toBe(true);
-      expect(getCachePath()).toBeNull();
-      expect(existsSync(cache1!)).toBe(false);
+      expect(cachePaths, 'autoSaved 不应额外生成 trace-cache 副本').toHaveLength(1);
+      expect(existsSync(cache1)).toBe(false);
 
       // 第三轮：再次自选路径 -> 产生 cache 副本；dispose 时明确删除副本而保留用户导出文件
       await mcpPage.startPerformanceTrace({ filePath: sharedPath });
       await mcpPage.stopPerformanceTrace({});
-      const cache3 = getCachePath();
-      expect(cache3 && existsSync(cache3)).toBe(true);
+      expect(cachePaths).toHaveLength(2);
+      const cache3 = cachePaths[1]!;
+      expect(existsSync(cache3)).toBe(true);
       await mcpPage.dispose();
-      expect(existsSync(cache3!)).toBe(false);
+      expect(existsSync(cache3)).toBe(false);
       expect(existsSync(sharedPath)).toBe(true);
       expect(zlib.gunzipSync(readFileSync(sharedPath)).toString('utf8')).toBe(raw);
       await expect(mcpPage.analyzePerformanceCustomTrack({ trackName: 'shared-name' })).rejects.toMatchObject({ code: 'TRACE_NOT_FOUND' });
     } finally {
+      saveSpy.mockRestore();
       await mcpPage.dispose();
-      // autoSaved 文件不在 cachePath 上，dispose 不会删，测试自行清理避免向系统临时目录遗留
-      for (const p of autoSavedPaths) rmSync(p, { force: true });
+      // autoSaved 与 trace-cache 受管文件不在用户导出文件上，测试兜底清理避免向系统临时目录遗留
+      for (const p of [...autoSavedPaths, ...cachePaths]) rmSync(p, { force: true });
     }
   }, 120_000);
+});
+
+describe('traceWorker 直接 insight 严格校验（绕过 McpPage 摘要预检）', () => {
+  it('真实 source worker：合法 detail 成功，虚构名与继承键报 INSIGHT_NOT_FOUND，未知 set 报 INSIGHT_SET_NOT_FOUND', async () => {
+    const summary = await analyzeTraceSummary(fixtureGzPath);
+    const targetSet = summary.insightSets.find((item) => item.insights.length > 0)!;
+    expect(targetSet).toBeTruthy();
+    const insightName = targetSet.insights[0]!.name;
+
+    const detail = await analyzeTraceInsight(fixtureGzPath, targetSet.id, insightName);
+    expect(detail.insightSetId).toBe(targetSet.id);
+    expect(detail.insightName).toBe(insightName);
+    expect(detail.state).not.toBe('error');
+    expect(detail.state).not.toBe('unknown');
+
+    for (const badName of ['NotAnInsight', 'toString', 'constructor', '__proto__']) {
+      await expect(analyzeTraceInsight(fixtureGzPath, targetSet.id, badName)).rejects.toMatchObject({
+        code: 'INSIGHT_NOT_FOUND',
+      });
+    }
+    await expect(
+      analyzeTraceInsight(fixtureGzPath, 'NAV_MISSING_DIRECT_99', insightName)
+    ).rejects.toMatchObject({ code: 'INSIGHT_SET_NOT_FOUND' });
+  }, 120_000);
+
+  it('projectInsightDetail 只认 model/modelErrors 自有属性，不把继承模型或继承错误当详情', () => {
+    const detail = projectInsightDetail({
+      set: {
+        model: Object.create({ toString: { title: 'inherited', state: 'pass' } }),
+        modelErrors: Object.create({ toString: new Error('inherited error') }),
+        url: 'http://127.0.0.1/',
+        bounds: { min: 0, max: 10, range: 10 },
+      },
+      insightSetId: 'SET_1',
+      insightName: 'toString',
+      bounds: { min: 0, max: 10, range: 10 },
+      traceMin: 0,
+    });
+    expect(detail.state).toBe('error');
+    expect(detail.description).toBe('insight 模型不存在');
+  });
 });
 
 describe('queryCustomTrack 自定义轨查询投影（纯函数，分组消歧/过滤/分页/汇总）', () => {
@@ -566,7 +621,7 @@ describe('projectTraceSummary 主线程 scope 与 insightSets 内联上限（纯
   }
 
   it('只统计主框架 renderer 主线程的 RunTask/Layout，排除 Compositor/GPU，并给出 scope/pid/tid；insightSets 限内联 20 给 total/truncated', () => {
-    const s = projectTraceSummary(fakeParsed(true) as unknown as Record<string, unknown>, { lcpInpClsBySet: new Map() });
+    const s = projectTraceSummary(fakeParsed(true), { lcpInpClsBySet: new Map() });
     expect(s.rendererThreadScope.scope).toBe('main_frame_renderer_main');
     expect(s.rendererThreadScope.threads).toEqual([{ pid: 100, tid: 10, name: 'CrRendererMain', url: 'http://127.0.0.1/page0' }]);
     expect(s.longTasks.count).toBe(1);
@@ -580,7 +635,7 @@ describe('projectTraceSummary 主线程 scope 与 insightSets 内联上限（纯
   });
 
   it('线程元数据缺失时不伪称仅主线程：标 unresolved_unfiltered 且长任务带 pid/tid', () => {
-    const s = projectTraceSummary(fakeParsed(false) as unknown as Record<string, unknown>, { lcpInpClsBySet: new Map() });
+    const s = projectTraceSummary(fakeParsed(false), { lcpInpClsBySet: new Map() });
     expect(s.rendererThreadScope.scope).toBe('unresolved_unfiltered');
     expect(s.longTasks.scope).toBe('unresolved_unfiltered');
     expect(s.longTasks.scopeNote).toContain('未按主线程过滤');

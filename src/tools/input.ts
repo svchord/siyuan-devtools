@@ -1,84 +1,15 @@
-/** 页面交互：点击、悬停、填充、逐键输入、文件上传、按键、拖拽。 */
-import { z } from 'zod';
+/** 页面交互：点击、悬停、填充、逐键输入、文件上传、按键、拖拽（schema 在 ./schemas/input.ts）。 */
 import { MUTATING } from './categories.ts';
+import { definePageTool, type AnyToolDefinition } from './ToolDefinition.ts';
 import {
-  compactTargetFields,
-  definePageTool,
-  dialogFields,
-  pageIdField,
-  targetFields,
-  targetObject,
-  withCompactSchema,
-  type AnyToolDefinition,
-  type ResolvedArgs,
-} from './ToolDefinition.ts';
-
-export const clickSchema = {
-  pageId: pageIdField,
-  ...targetFields,
-  dblClick: z.boolean().optional().describe('是否双击，默认 false'),
-  button: z.enum(['left', 'right', 'middle']).optional().describe('鼠标按键，默认 left'),
-  timeout: z.number().int().positive().optional().describe('动作超时 ms'),
-  includeSnapshot: z.boolean().optional().describe('动作后是否附带 take_snapshot 文本'),
-  ...dialogFields,
-};
-export type ClickArgs = ResolvedArgs<typeof clickSchema>;
-
-export const hoverSchema = {
-  pageId: pageIdField,
-  ...targetFields,
-  timeout: z.number().int().positive().optional().describe('动作超时 ms'),
-  includeSnapshot: z.boolean().optional().describe('动作后是否附带 take_snapshot 文本'),
-  ...dialogFields,
-};
-export type HoverArgs = ResolvedArgs<typeof hoverSchema>;
-
-export const fillSchema = {
-  pageId: pageIdField,
-  ...targetFields,
-  value: z.string().describe('输入值；select 传选项 value 或 label'),
-  timeout: z.number().int().positive().optional().describe('动作超时 ms'),
-  includeSnapshot: z.boolean().optional().describe('动作后是否附带 take_snapshot 文本'),
-  ...dialogFields,
-};
-export type FillArgs = ResolvedArgs<typeof fillSchema>;
-
-export const typeTextSchema = {
-  pageId: pageIdField,
-  ...targetFields,
-  text: z.string().min(1).describe('要逐键输入的文本（触发真实键盘输入链路，适合 Protyle 富文本编辑器）'),
-  delay: z.number().int().nonnegative().optional().describe('相邻按键间隔 ms，默认 0'),
-  timeout: z.number().int().positive().optional().describe('聚焦目标元素时的动作超时 ms'),
-  includeSnapshot: z.boolean().optional().describe('动作后是否附带 take_snapshot 文本'),
-  ...dialogFields,
-};
-export type TypeTextArgs = ResolvedArgs<typeof typeTextSchema>;
-
-export const uploadFileSchema = {
-  pageId: pageIdField,
-  ...targetFields,
-  files: z.array(z.string().min(1)).min(1).describe('要上传的本地文件路径（绝对路径，或相对 server cwd；须在允许根目录内）'),
-  timeout: z.number().int().positive().optional().describe('上传或等待文件选择框的超时 ms'),
-  includeSnapshot: z.boolean().optional().describe('动作后是否附带 take_snapshot 文本'),
-  ...dialogFields,
-};
-export type UploadFileArgs = ResolvedArgs<typeof uploadFileSchema>;
-
-export const pressKeySchema = {
-  pageId: pageIdField,
-  key: z.string().min(1).describe('Playwright 按键名或组合键，如 Enter、Escape、Control+A、ArrowDown'),
-  ...dialogFields,
-};
-export type PressKeyArgs = ResolvedArgs<typeof pressKeySchema>;
-
-export const dragSchema = {
-  pageId: pageIdField,
-  from: withCompactSchema(targetObject.describe('起点元素'), z.object(compactTargetFields).describe('起点元素')),
-  to: withCompactSchema(targetObject.describe('终点元素'), z.object(compactTargetFields).describe('终点元素')),
-  timeout: z.number().int().positive().optional().describe('动作超时 ms'),
-  ...dialogFields,
-};
-export type DragArgs = ResolvedArgs<typeof dragSchema>;
+  clickSchema,
+  dragSchema,
+  fillSchema,
+  hoverSchema,
+  pressKeySchema,
+  typeTextSchema,
+  uploadFileSchema,
+} from './schemas/input.ts';
 
 const click = definePageTool(clickSchema);
 const hover = definePageTool(hoverSchema);
@@ -88,7 +19,7 @@ const uploadFile = definePageTool(uploadFileSchema);
 const pressKey = definePageTool(pressKeySchema);
 const drag = definePageTool(dragSchema);
 
-export const inputTools: AnyToolDefinition[] = [
+export const inputTools = [
   click({
     name: 'click',
     title: 'Click',
@@ -158,4 +89,4 @@ export const inputTools: AnyToolDefinition[] = [
     blockedByDialog: true,
     handler: async ({ page, params, signal }) => page.drag(params, signal ? { signal } : {}),
   }),
-];
+] satisfies AnyToolDefinition[];

@@ -1,32 +1,27 @@
 /** daemon 工具函数、原子启动锁、强 token 与动态 CLI 参数生成。 */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { ALL_TOOLS } from '../src/tools/tools.ts';
 import {
   buildToolCliSpec,
   extractToolArgs,
   shieldToolLiteralArgs,
-} from '../src/config/tool-cli.ts';
+} from '../src/cli/tool-cli.ts';
 import { mcpOptions } from '../src/config/mcp-options.ts';
+import { assertValidSessionId, getLockFilePath, getPidFilePath, getRuntimeHome, getSocketPath } from '../src/daemon/runtime.ts';
+import { acquireDaemonLock, type AcquireDaemonLockOptions } from '../src/daemon/lock.ts';
 import {
-  acquireDaemonLock,
-  assertValidSessionId,
   getDaemonPid,
   getDaemonProcessRecord,
-  getLockFilePath,
-  getPidFilePath,
-  getRuntimeHome,
-  getSocketPath,
   isDaemonStopAuthorized,
   isSameDaemonProcess,
-  parseDurationMs,
   removeDaemonPidFile,
-  serializeArgs,
+  writeAll,
   writeDaemonPidFile,
-  type AcquireDaemonLockOptions,
-} from '../src/daemon/utils.ts';
+} from '../src/daemon/pid.ts';
+import { parseDurationMs, serializeArgs } from '../src/cli/args.ts';
 
 describe('daemon utils', () => {
   it('sessionId 只接受十六进制字符与连字符', () => {
@@ -223,13 +218,19 @@ describe('daemon 启动锁', () => {
       isProcessAlive,
       getProcessIdentity: procs.getProcessIdentity,
     };
-    const contender = acquireDaemonLock(id, contenderOpts);
-    expect(contender).toBeNull();
+    const renameSpy = vi.spyOn(fs, 'renameSync');
+    try {
+      const contender = acquireDaemonLock(id, contenderOpts);
+      expect(contender).toBeNull();
+      // 慢存活检查返回 false 后发现快照已变，直接重试核验：新锁目录从未被 rename 搬走。
+      expect(renameSpy.mock.calls.some(([from]) => from === lockPath)).toBe(false);
+    } finally {
+      renameSpy.mockRestore();
+    }
     expect(fs.existsSync(lockPath)).toBe(true);
     expect(
       JSON.parse(fs.readFileSync(join(lockPath, 'owner.json'), 'utf8')).token
     ).toBe('new-live-owner');
-
   });
 
   it('持锁目录被外部替换后 release 不会删除替换者目录', () => {
@@ -246,6 +247,92 @@ describe('daemon 启动锁', () => {
     expect(
       acquireDaemonLock(id, { pid: 202, token: 'third', ...procs })
     ).toBeNull();
+  });
+
+  it('staging 写 owner 失败不留半初始化锁或 pending 目录，随后可重试成功', () => {
+    const id = newSession();
+    const procs = fakeProcesses({ 101: 'S1', 202: 'S2' });
+    let calls = 0;
+    const writeOwnerFile = (filePath: string, content: string): void => {
+      calls += 1;
+      if (calls === 1) {
+        fs.writeFileSync(filePath, '{"partial":', { mode: 0o600 });
+        throw new Error('simulated owner write failure');
+      }
+      fs.writeFileSync(filePath, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    };
+    expect(() => acquireDaemonLock(id, { pid: 101, token: 't-first', ...procs, writeOwnerFile })).toThrow('simulated owner write failure');
+    expect(fs.existsSync(getLockFilePath(id))).toBe(false);
+    expect(fs.readdirSync(getRuntimeHome(id))).toEqual([]);
+
+    const retry = acquireDaemonLock(id, { pid: 101, token: 't-retry', ...procs, writeOwnerFile });
+    expect(retry).not.toBeNull();
+    expect(retry!.isHeld()).toBe(true);
+    expect(retry!.token).toBe('t-retry');
+    expect(fs.readdirSync(getRuntimeHome(id))).toEqual(['daemon.lock']);
+    retry!.release();
+  });
+
+  it('staging 发布前竞争者已先领到锁时不覆盖对方，只清理自身 staging 并返回 null', () => {
+    const id = newSession();
+    const lockPath = getLockFilePath(id);
+    const procs = fakeProcesses({ 101: 'S101', 202: 'S202' });
+    let competed = false;
+    const writeOwnerFile = (filePath: string, content: string): void => {
+      fs.writeFileSync(filePath, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      if (!competed) {
+        competed = true;
+        // 竞争者在我们 rename 发布前已经把带存活 owner 的目录放到 lockPath。
+        fs.mkdirSync(lockPath, { mode: 0o700 });
+        fs.writeFileSync(
+          join(lockPath, 'owner.json'),
+          JSON.stringify({ pid: 202, token: 'competitor', startedAt: new Date(0).toISOString(), processStartedAt: 'S202' }),
+          { mode: 0o600 }
+        );
+      }
+    };
+    const got = acquireDaemonLock(id, { pid: 101, token: 'ours', ...procs, writeOwnerFile });
+    expect(competed).toBe(true);
+    expect(got).toBeNull();
+    expect(JSON.parse(fs.readFileSync(join(lockPath, 'owner.json'), 'utf8')).token).toBe('competitor');
+    expect(fs.readdirSync(getRuntimeHome(id))).toEqual(['daemon.lock']);
+  });
+
+  it('writeAll 对连续 zero-byte write 有界抛错；PID 临时文件已存在时不误删他人临时文件', () => {
+    const writeSpy = vi.spyOn(fs, 'writeSync').mockReturnValue(0);
+    try {
+      expect(() => writeAll(123, 'hello pid')).toThrow(/0 字节/);
+      expect(writeSpy.mock.calls.length).toBeLessThanOrEqual(4);
+    } finally {
+      writeSpy.mockRestore();
+    }
+
+    const id = newSession();
+    const record = { pid: 4321, token: 'own-token', startedAt: new Date(0).toISOString() };
+    const foreignTemp = `${getPidFilePath(id)}.${record.pid}.${record.token}.tmp`;
+    fs.writeFileSync(foreignTemp, 'foreign temp content', { mode: 0o600 });
+    expect(() => writeDaemonPidFile(id, record)).toThrow();
+    expect(fs.existsSync(foreignTemp)).toBe(true);
+    expect(fs.readFileSync(foreignTemp, 'utf8')).toBe('foreign temp content');
+    expect(fs.existsSync(getPidFilePath(id))).toBe(false);
+
+    // 已存在有效 PID 文件时，模拟 partial write（先返回部分字节）随后抛错：只删本次临时文件，原 PID 与他人 tmp 不变。
+    writeDaemonPidFile(id, { pid: 4000, token: 'stable-token', startedAt: new Date(0).toISOString() });
+    const partialSpy = vi.spyOn(fs, 'writeSync');
+    partialSpy.mockReturnValueOnce(4).mockImplementationOnce(() => {
+      throw new Error('simulated disk full mid-write');
+    });
+    try {
+      expect(() =>
+        writeDaemonPidFile(id, { pid: 4321, token: 'partial-token', startedAt: new Date(1).toISOString() })
+      ).toThrow('simulated disk full mid-write');
+    } finally {
+      partialSpy.mockRestore();
+    }
+    expect(getDaemonPid(id)).toBe(4000);
+    expect(getDaemonProcessRecord(id)).toMatchObject({ pid: 4000, token: 'stable-token' });
+    const foreignName = basename(foreignTemp);
+    expect(fs.readdirSync(getRuntimeHome(id)).sort()).toEqual([foreignName, 'daemon.pid'].sort());
   });
 
   it('PID 文件记录 owner token，旧 token 不能删除新 daemon 的记录', () => {

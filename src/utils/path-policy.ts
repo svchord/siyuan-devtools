@@ -2,7 +2,7 @@
  * 文件路径策略：写盘工具（take_screenshot 的 filePath）与上传读取路径限制在允许的根目录下。
  *
  * 默认根：server cwd 与系统临时目录；可用 --filesystem-root 追加；
- * --allow-unrestricted-paths 显式放开（对应 chrome-devtools-mcp 的 validatePath）。
+ * --allow-unrestricted-paths 显式放开路径根限制。
  * 校验前对最近的已存在祖先做 realpath，防止 symlink 把写入引到根目录之外。
  */
 import fs from 'node:fs';

@@ -16,27 +16,16 @@ import {
   extractToolArgs,
   shieldToolLiteralArgs,
   type ToolCliSpec,
-} from './config/tool-cli.ts';
-import {
-  handleResponse,
-  restartDaemon,
-  sendCommand,
-  startDaemon,
-  stopDaemon,
-  verifyDaemonStatus,
-} from './daemon/client.ts';
+} from './cli/tool-cli.ts';
+import { restartDaemon, sendCommand, startDaemon, stopDaemon, verifyDaemonStatus } from './daemon/client.ts';
+import { handleResponse } from './cli/response.ts';
+import { stripAnsi } from './utils/util.ts';
 import type { DaemonStatusResult } from './daemon/types.ts';
-import {
-  SESSION_ID_ENV_VAR,
-  assertValidSessionId,
-  getDefaultSessionId,
-  isDaemonRunning,
-  parseDurationMs,
-  serializeArgs,
-} from './daemon/utils.ts';
+import { parseDurationMs, serializeArgs } from './cli/args.ts';
+import { SESSION_ID_ENV_VAR, assertValidSessionId, getDefaultSessionId } from './daemon/runtime.ts';
+import { isDaemonRunning } from './daemon/pid.ts';
 import { install } from './skills/install.ts';
 import { errorMessage, renderError } from './utils/errors.ts';
-import { stripAnsi } from './utils/util.ts';
 import { VERSION } from './version.ts';
 
 const TOOL_SCHEMA_HASHES = toolSchemaHashes(ALL_TOOLS);

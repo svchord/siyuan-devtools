@@ -1,36 +1,12 @@
-/** Web Animations API 动画枚举与控制（暂停、恢复、定位、慢放）。 */
-import { z } from 'zod';
-import { READ_ONLY, MUTATING } from './categories.ts';
-import {
-  definePageTool,
-  pageIdField,
-  targetFields,
-  type AnyToolDefinition,
-  type ResolvedArgs,
-} from './ToolDefinition.ts';
-
-export const listAnimationsSchema = {
-  pageId: pageIdField,
-  ...targetFields,
-  subtree: z.boolean().optional().describe('指定目标时是否包含子树内动画（默认 false；不传目标枚举全文档）'),
-};
-export type ListAnimationsArgs = ResolvedArgs<typeof listAnimationsSchema>;
-
-export const controlAnimationsSchema = {
-  pageId: pageIdField,
-  ...targetFields,
-  subtree: z.boolean().optional().describe('指定目标时是否包含子树内动画（默认 false）'),
-  all: z.boolean().optional().describe('显式控制全页动画（与目标字段互斥；不传目标时必须 all:true）'),
-  action: z.enum(['pause', 'resume', 'seek', 'setPlaybackRate']).describe('pause 暂停 / resume 继续 / seek 定位并暂停 / setPlaybackRate 设置倍速'),
-  timeMs: z.number().min(0).optional().describe('action=seek 必填：本地时间毫秒（>=0），定位后保持暂停'),
-  playbackRate: z.number().gt(0).max(100).optional().describe('action=setPlaybackRate 必填：倍率（0 < rate <= 100）'),
-};
-export type ControlAnimationsArgs = ResolvedArgs<typeof controlAnimationsSchema>;
+/** Web Animations API 动画枚举与控制（schema 在 ./schemas/rendering.ts）。 */
+import { MUTATING, READ_ONLY } from './categories.ts';
+import { definePageTool, type AnyToolDefinition } from './ToolDefinition.ts';
+import { controlAnimationsSchema, listAnimationsSchema } from './schemas/rendering.ts';
 
 const listAnimations = definePageTool(listAnimationsSchema);
 const controlAnimations = definePageTool(controlAnimationsSchema);
 
-export const animationsTools: AnyToolDefinition[] = [
+export const animationsTools = [
   listAnimations({
     name: 'list_animations',
     title: 'List animations',
@@ -53,4 +29,4 @@ export const animationsTools: AnyToolDefinition[] = [
     handler: async ({ page, params, signal }) =>
       page.controlAnimations(params, signal ? { signal } : {}),
   }),
-];
+] satisfies AnyToolDefinition[];

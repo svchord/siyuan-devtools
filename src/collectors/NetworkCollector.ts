@@ -2,6 +2,7 @@
 import type { Page, Request, Response } from 'playwright-core';
 import { defaultArtifactStore, type ArtifactStore } from '../ArtifactStore.ts';
 import type { NetworkRequestDetail, NetworkRequestSummary, NetworkResponseBody } from '../types.ts';
+import type { NetworkRequestsArgs } from '../tools/schemas/diagnostics.ts';
 import { describeError } from '../utils/errors.ts';
 import { PageCollector } from './PageCollector.ts';
 
@@ -31,14 +32,10 @@ interface NetworkItem {
   bodyError: string | null;
 }
 
-export interface NetworkListOptions {
-  resourceTypes?: string[] | undefined;
-  methods?: string[] | undefined;
-  onlyFailed?: boolean | undefined;
-  urlContains?: string | undefined;
+export type NetworkListOptions = Omit<NetworkRequestsArgs, 'pageIdx' | 'pageSize'> & {
   pageIdx: number;
   pageSize: number;
-}
+};
 
 function headerValue(headers: Record<string, string>, name: string): string | undefined {
   const target = name.toLowerCase();

@@ -6,8 +6,8 @@ import {
   buildToolCliSpec,
   extractToolArgs,
   shieldToolLiteralArgs,
-} from '../src/config/tool-cli.ts';
-import { compactInputSchema } from '../src/tools/ToolDefinition.ts';
+} from '../src/cli/tool-cli.ts';
+import { compactInputSchema } from '../src/tools/schemas/shared.ts';
 import { ALL_TOOLS } from '../src/tools/tools.ts';
 
 const renderTool = ALL_TOOLS.find((t) => t.name === 'render_start_recording')!;

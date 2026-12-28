@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ElementHandle, Page } from 'playwright-core';
-import { AccessibilitySnapshotBuilder } from '../src/page/AccessibilitySnapshotBuilder.ts';
-import { SnapshotStore } from '../src/SnapshotStore.ts';
+import { AccessibilitySnapshotBuilder } from '../src/page/snapshot/AccessibilitySnapshotBuilder.ts';
+import { SnapshotStore } from '../src/page/snapshot/SnapshotStore.ts';
 import { elementsForBackendIds } from '../src/page/cdpNode.ts';
 
 vi.mock('../src/page/cdpNode.ts', () => ({ elementsForBackendIds: vi.fn() }));

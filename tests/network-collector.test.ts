@@ -1,14 +1,14 @@
 /** NetworkCollector 与网络详情工具：摘要列表、稳定 ID、过滤分页、失败/重定向与大响应体落盘。 */
-import { EventEmitter } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { BrowserContext, Page, Request, Response } from 'playwright-core';
+import type { BrowserContext, Request, Response } from 'playwright-core';
 import { ArtifactStore } from '../src/ArtifactStore.ts';
 import { NetworkCollector } from '../src/collectors/NetworkCollector.ts';
-import { McpPage } from '../src/McpPage.ts';
+import { fakeEventPage } from './helpers/playwright.ts';
 
+import { makeMcpPage } from './helpers/mcpPage.ts';
 const tempDirs: string[] = [];
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -20,15 +20,7 @@ function tempStore(): ArtifactStore {
   return new ArtifactStore({ directory: dir });
 }
 
-function fakePage() {
-  const emitter = new EventEmitter();
-  const page = Object.assign(emitter, {
-    mainFrame: () => ({}),
-    locator: () => ({ count: async () => 0 }),
-    context: () => ({ newCDPSession: vi.fn() }),
-  });
-  return { page: page as unknown as Page, emitter };
-}
+const fakePage = fakeEventPage;
 
 function makeRequest(options: {
   method?: string;
@@ -266,19 +258,18 @@ describe('NetworkCollector', () => {
 
   it('McpPage 暴露列表/详情工具方法，未知 id 返回 NETWORK_REQUEST_NOT_FOUND', async () => {
     const { page, emitter } = fakePage();
-    const mcpPage = new McpPage({
-      id: 1,
-      page,
-      context: {} as BrowserContext,
-      contextKey: '__default__',
-      target: 'browser',
-      electronMode: null,
-      frontend: 'desktop',
-      viewport: { width: 1280, height: 720 },
-      device: null,
-      deviceProfile: null,
-      allowInsecure: false,
-    });
+    const mcpPage = makeMcpPage(page, {
+    id: 1,
+    context: {} as BrowserContext,
+    contextKey: null,
+    target: 'browser',
+    electronMode: null,
+    frontend: 'desktop',
+    viewport: { width: 1280, height: 720 },
+    device: null,
+    deviceProfile: null,
+    allowInsecure: false,
+  });
     const request = makeRequest({ url: 'https://example.test/api/mcp' });
     emitter.emit('request', request);
     emitter.emit('response', makeResponse(request));

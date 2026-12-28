@@ -8,7 +8,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserContext, Page } from 'playwright-core';
-import { handleResponse } from '../src/daemon/client.ts';
+import { handleResponse } from '../src/cli/response.ts';
 import { McpContext, createSiyuanMcpServer } from '../src/index.ts';
 import { McpPage } from '../src/McpPage.ts';
 import { jsonResult, textWithStructuredResult, toolError } from '../src/McpResponse.ts';
@@ -16,6 +16,7 @@ import { readElementStyles } from '../src/page-scripts/index.ts';
 import { UserError } from '../src/utils/errors.ts';
 import type { StyleBox } from '../src/utils/geometry.ts';
 
+import { makeMcpPage } from './helpers/mcpPage.ts';
 afterEach(() => {
   vi.unstubAllGlobals();
 });
@@ -25,11 +26,10 @@ async function fileSnapshot(name: string, value: unknown): Promise<void> {
 }
 
 function newMcpPage(page: Record<string, unknown>): McpPage {
-  return new McpPage({
+  return makeMcpPage(page as unknown as Page, {
     id: 1,
-    page: page as unknown as Page,
     context: {} as BrowserContext,
-    contextKey: '__default__',
+    contextKey: null,
     target: 'browser',
     electronMode: null,
     frontend: 'desktop',

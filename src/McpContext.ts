@@ -1,31 +1,29 @@
 /**
- * MCP 上下文：参考 Chrome DevTools MCP 的 McpContext，负责页面注册表、选中页、
- * 页面创建/关闭、共享资源与任务队列；浏览器/桌面客户端连接生命周期委托给 BrowserManager。
- * 页面级操作不再经这里转发：页面工具由 ToolHandler 解析 pageId 后直接操作注入的 McpPage。
+ * MCP 上下文：负责页面注册表、选中页、ID 与任务队列、
+ * 桌面主窗口采纳、显式 newPage/closePage 与沙盒生命周期协调。
+ * 浏览器/桌面客户端连接生命周期委托给 BrowserManager，沙盒选路与页面归属委托给 SandboxRouter，
+ * 自动发现与 popup 注册委托给 PageDiscovery；页面级工具由 ToolHandler 解析 pageId 后直接操作 McpPage。
  */
-import type { BrowserContext, ElectronApplication, Page } from 'playwright-core';
+import type { BrowserContext, Page } from 'playwright-core';
 import { BrowserManager, type ElectronConnection } from './BrowserManager.ts';
 import { deviceNameFor, deviceProfile, type DeviceProfile } from './config/device.ts';
 import { ServerConfig } from './config/ServerConfig.ts';
-import { resolveTargetChoice, type TargetKind } from './config/target.ts';
-import { detectFrontendFromUrl, frontendUrl, validateUrl, type Frontend } from './config/url.ts';
+import { resolveTargetChoice } from './config/target.ts';
+import { frontendUrl, validateUrl, type Frontend } from './config/url.ts';
 import { parseViewport, viewportFor, type Viewport } from './config/viewport.ts';
 import { McpPage } from './McpPage.ts';
+import { PageDiscovery, type PageDiscoveryMeta } from './page/PageDiscovery.ts';
 import { PageRegistry } from './page/PageRegistry.ts';
-import type { ElectronMode, NewPageArgs, PageInfo } from './types.ts';
-import { SandboxManager, type SandboxInfo, type SandboxStartArgs, type SandboxStopResult } from './sandbox/SandboxManager.ts';
+import type { ElectronMode, PageInfo } from './types.ts';
+import type { LaunchClientArgs, NewPageArgs } from './tools/schemas/pages.ts';
+import type { SandboxStartArgs } from './tools/schemas/sandbox.ts';
+import { SandboxManager, type SandboxInfo, type SandboxStopResult } from './sandbox/SandboxManager.ts';
+import { SandboxRouter } from './sandbox/SandboxRouter.ts';
 import { EnvironmentError, UserError, describeError } from './utils/errors.ts';
 import { TaskRunner, type TaskGuard, type TaskQueue } from './utils/TaskRunner.ts';
 import { PathPolicy } from './utils/path-policy.ts';
 
 const READY_TIMEOUT_MS = 20_000;
-
-interface PageDiscoveryMeta {
-  target: TargetKind;
-  contextKey: string;
-  electronMode: ElectronMode | null;
-  electronApp: ElectronApplication | null;
-}
 
 export class McpContext {
   readonly config: ServerConfig;
@@ -41,18 +39,11 @@ export class McpContext {
   private closePromise: Promise<void> | null = null;
   private readonly shutdown = new AbortController();
   private readonly sandboxManager: SandboxManager;
-  private electronOrigin: string | null = null;
-  private usedSandbox = false;
-  private readonly sandboxOwners = new WeakMap<Page, string>();
+  private readonly sandboxRouter: SandboxRouter;
+  private readonly discovery: PageDiscovery;
   /** 上下文队列：与所有页面队列相关（互斥），生命周期/注册表操作走这里。 */
   readonly taskQueue: TaskQueue;
   private readonly pageTaskQueues = new Map<number, TaskQueue>();
-  private readonly watchedContexts = new WeakSet<BrowserContext>();
-  private readonly watchedElectronApps = new WeakSet<ElectronApplication>();
-  private readonly discoveryDisposers = new Set<() => void>();
-  private readonly pendingAdoptions = new WeakMap<Page, Promise<McpPage | null>>();
-  /** electron close_page 只解除 MCP 跟踪后，避免自动发现把同一窗口重新注册回来。 */
-  private readonly dismissedPages = new WeakSet<Page>();
 
   constructor(
     config: ServerConfig = ServerConfig.create({ env: process.env }),
@@ -78,12 +69,41 @@ export class McpContext {
       electronPath: config.electronExecutablePath,
     });
     this.sandboxManager.setClosePages((id) => this.closeSandboxPages(id));
+    this.sandboxRouter = new SandboxRouter({
+      config: { sandboxOnly: config.sandboxOnly, target: config.target, url: config.url },
+      listSandboxes: () => this.sandboxManager.list(),
+    });
+    this.discovery = new PageDiscovery({
+      registry: this.registry,
+      sandboxRouter: this.sandboxRouter,
+      readyTimeoutMs: READY_TIMEOUT_MS,
+      isClosed: () => this.closing || this.closed,
+      createEntry: (input) => this.createPageEntry(input),
+      beginInit: (id) => {
+        this.initializingPages.add(id);
+      },
+      endInit: (id) => {
+        this.initializingPages.delete(id);
+      },
+      cleanupFailedInit: async (entry, meta) => {
+        this.disposePageQueue(entry.id, new UserError(`页面 ${entry.id} 已关闭`, 'PAGE_CLOSED'));
+        this.registry.unregister(entry.id);
+        await entry.dispose().catch(() => undefined);
+        if (meta.target === 'browser') await this.releaseContextIfUnused(meta.contextKey);
+      },
+    });
   }
 
   private assertOpen(): void {
     if (this.closing || this.closed) {
       throw new UserError('MCP 上下文已关闭', 'CONTEXT_CLOSED');
     }
+  }
+
+  private allocatePageId(): number {
+    const id = this.nextPageId;
+    this.nextPageId += 1;
+    return id;
   }
 
   private allocateSnapshotId = (): number => this.nextSnapshotId++;
@@ -97,97 +117,7 @@ export class McpContext {
     }
   }
 
-  /** 动作反馈 / popup 注册共用的页面发现回调。 */
-  private pageDiscoveryHooks(meta: PageDiscoveryMeta): {
-    onPopup: (page: Page) => Promise<{ pageId: number; url: string } | null>;
-    listKnownPages: () => Array<{ pageId: number; url: string }>;
-  } {
-    return {
-      onPopup: async (popup) => {
-        const adopted = await this.adoptDiscoveredPage(popup, meta);
-        return adopted ? { pageId: adopted.id, url: adopted.url } : null;
-      },
-      listKnownPages: () => this.registry.list().map((entry) => ({ pageId: entry.id, url: entry.url })),
-    };
-  }
-
-  private watchContext(context: BrowserContext, meta: PageDiscoveryMeta): void {
-    if (typeof context.on !== 'function' || this.watchedContexts.has(context)) return;
-    this.watchedContexts.add(context);
-    const onPage = (page: Page): void => {
-      this.scheduleDiscovery(page, meta);
-    };
-    context.on('page', onPage);
-    const dispose = () => {
-      this.discoveryDisposers.delete(dispose);
-      this.watchedContexts.delete(context);
-      context.off('page', onPage);
-      context.off('close', dispose);
-    };
-    this.discoveryDisposers.add(dispose);
-    context.on('close', dispose);
-  }
-
-  private watchElectronConnection(conn: ElectronConnection): void {
-    if (conn.mode === 'launch') {
-      if (typeof conn.app.on !== 'function' || this.watchedElectronApps.has(conn.app)) return;
-      this.watchedElectronApps.add(conn.app);
-      const meta: PageDiscoveryMeta = {
-        target: 'electron',
-        contextKey: '__electron__',
-        electronMode: 'launch',
-        electronApp: conn.app,
-      };
-      const onWindow = (page: Page): void => {
-        this.scheduleDiscovery(page, meta);
-      };
-      conn.app.on('window', onWindow);
-      const dispose = () => {
-        this.discoveryDisposers.delete(dispose);
-        this.watchedElectronApps.delete(conn.app);
-        conn.app.off('window', onWindow);
-        conn.app.off('close', dispose);
-      };
-      this.discoveryDisposers.add(dispose);
-      conn.app.on('close', dispose);
-      return;
-    }
-    const meta: PageDiscoveryMeta = {
-      target: 'electron',
-      contextKey: '__electron__',
-      electronMode: 'attach',
-      electronApp: null,
-    };
-    const contexts = conn.browser && typeof conn.browser.contexts === 'function' ? conn.browser.contexts() : [];
-    for (const context of contexts) this.watchContext(context, meta);
-  }
-
-  private scheduleDiscovery(page: Page, meta: PageDiscoveryMeta): void {
-    // 延后一个任务：显式 new_page 正在注册的页面会在事件派发后的微任务里完成登记。
-    setTimeout(() => {
-      if (this.closing || this.closed) return;
-      void this.adoptDiscoveredPage(page, meta).catch(() => undefined);
-    }, 0);
-  }
-
-  private adoptDiscoveredPage(page: Page, meta: PageDiscoveryMeta): Promise<McpPage | null> {
-    if (this.closing || this.closed) return Promise.resolve(null);
-    if (this.dismissedPages.has(page) || page.isClosed()) return Promise.resolve(null);
-    const existing = this.registry.findByPlaywrightPage(page);
-    if (existing) return Promise.resolve(existing);
-    const pending = this.pendingAdoptions.get(page);
-    if (pending) return pending;
-    const promise = this.discoverPage(page, meta)
-      .catch(() => null)
-      .finally(() => {
-        this.pendingAdoptions.delete(page);
-      });
-    this.pendingAdoptions.set(page, promise);
-    return promise;
-  }
-
   private createPageEntry(input: {
-    id: number;
     page: Page;
     context: BrowserContext;
     meta: PageDiscoveryMeta;
@@ -197,8 +127,9 @@ export class McpContext {
     deviceProfile?: DeviceProfile | null;
   }): McpPage {
     const { meta } = input;
+    const id = this.allocatePageId();
     return new McpPage({
-      id: input.id,
+      id,
       page: input.page,
       context: input.context,
       contextKey: meta.contextKey,
@@ -212,82 +143,13 @@ export class McpContext {
       pathPolicy: this.pathPolicy,
       sandboxOnly: this.config.sandboxOnly,
       ...(this.config.sandboxOnly ? {
-        checkNavigation: (url: string) => this.checkSandboxUrl(url, input.page),
+        checkNavigation: (url: string) => this.sandboxRouter.checkSandboxUrl(url, input.page),
       } : {}),
       electronApp: meta.electronApp,
       allocateSnapshotId: this.allocateSnapshotId,
-      onClose: () => this.handlePageClosed(input.id),
-      ...this.pageDiscoveryHooks(meta),
+      onClose: () => this.handlePageClosed(id),
+      ...this.discovery.hooksFor(meta),
     });
-  }
-
-  private async discoverPage(page: Page, meta: PageDiscoveryMeta): Promise<McpPage | null> {
-    if (this.closing || this.closed || this.dismissedPages.has(page) || page.isClosed()) return null;
-    const existing = this.registry.findByPlaywrightPage(page);
-    if (existing) return existing;
-    if (!/^https?:\/\//i.test(page.url())) {
-      if (meta.target === 'electron' && typeof page.waitForURL === 'function') {
-        await page.waitForURL(/^https?:\/\//i, { timeout: 3000 }).catch(() => undefined);
-      }
-      if (!/^https?:\/\//i.test(page.url())) return null;
-    }
-    if (this.closing || this.closed || this.dismissedPages.has(page) || page.isClosed()) return null;
-    if (meta.target === 'browser') {
-      const opener = await page.opener?.().catch(() => null);
-      if (this.closing || this.closed || page.isClosed()) return null;
-      const owner = opener && this.sandboxOwners.get(opener);
-      if (owner) this.sandboxOwners.set(page, owner);
-      else this.rememberSandbox(page, page.url());
-      if (this.config.sandboxOnly && !this.isSandboxUrl(page.url(), page)) {
-        // 受限会话不登记其他内核的弹出页，也不让它脱离管理留在 Chrome 中。
-        await page.close().catch(() => undefined);
-        return null;
-      }
-    }
-    const existingLater = this.registry.findByPlaywrightPage(page);
-    if (existingLater) return existingLater;
-
-    let context: BrowserContext;
-    try {
-      context = page.context();
-    } catch {
-      return null;
-    }
-    const frontend = detectFrontendFromUrl(page.url()) ?? (meta.target === 'electron' ? 'app' : 'desktop');
-    const id = this.nextPageId;
-    this.nextPageId += 1;
-    const entry = this.createPageEntry({
-      id,
-      page,
-      context,
-      meta,
-      frontend,
-      viewport: viewportFor(frontend),
-    });
-    this.registry.register(entry);
-    // 自动发现不抢占当前选中页；只有此前没有任何页面时才设为选中。
-    if (this.registry.selectedId === null) this.registry.select(id);
-    this.initializingPages.add(id);
-    const setup = (async () => {
-      try {
-        await entry.initialize();
-        await entry.maybeWaitForReady(READY_TIMEOUT_MS);
-        if (page.isClosed() || !this.registry.has(id)) {
-          throw new UserError(`页面 ${id} 已关闭`, 'PAGE_CLOSED');
-        }
-        entry.viewport = await entry.readActualViewport();
-      } catch (cause) {
-        this.disposePageQueue(id, new UserError(`页面 ${id} 已关闭`, 'PAGE_CLOSED'));
-        this.registry.unregister(id);
-        await entry.dispose().catch(() => undefined);
-        if (meta.target === 'browser') await this.releaseContextIfUnused(meta.contextKey);
-        throw cause;
-      } finally {
-        this.initializingPages.delete(id);
-      }
-    })();
-    entry.setSetupPromise(setup);
-    return entry;
   }
 
   private handleBrowserDisconnected(): void {
@@ -295,13 +157,15 @@ export class McpContext {
   }
 
   private handleElectronDisconnected(): void {
-    this.electronOrigin = null;
+    this.sandboxRouter.clearElectronOrigin();
     this.handleTargetDisconnected('electron');
   }
 
-  private async releaseContextIfUnused(contextKey: string): Promise<void> {
-    if (contextKey === '__default__') return;
-    const stillUsed = this.registry.list().some((entry) => entry.contextKey === contextKey);
+  private async releaseContextIfUnused(contextKey: string | null): Promise<void> {
+    if (contextKey === null) return;
+    const stillUsed = this.registry
+      .list()
+      .some((entry) => entry.target === 'browser' && entry.contextKey === contextKey);
     if (!stillUsed) await this.browserManager.releaseContext(contextKey);
   }
 
@@ -361,34 +225,41 @@ export class McpContext {
     conn: ElectronConnection,
     timeout: number
   ): Promise<McpPage> {
-    const id = this.nextPageId;
-    this.nextPageId += 1;
     const meta: PageDiscoveryMeta = {
       target: 'electron',
-      contextKey: '__electron__',
+      contextKey: null,
       electronMode: conn.mode,
       electronApp: conn.mode === 'launch' ? conn.app : null,
     };
+    this.assertOpen();
     const entry = this.createPageEntry({
-      id,
       page,
       context: page.context(),
       meta,
       frontend: 'app',
       viewport: viewportFor('desktop'),
     });
+    const id = entry.id;
+    this.assertOpen();
     this.registry.register(entry);
     this.initializingPages.add(id);
     try {
       await entry.initialize();
+      this.assertOpen();
       await entry.maybeWaitForReady(timeout);
-      entry.viewport = await entry.readActualViewport();
+      this.assertOpen();
+      const viewport = await entry.readActualViewport();
+      this.assertOpen();
+      entry.viewport = viewport;
       if (page.isClosed() || !this.registry.has(id)) {
         throw new UserError(`页面 ${id} 已关闭`, 'PAGE_CLOSED');
       }
     } catch (cause) {
+      this.disposePageQueue(id, new UserError(`页面 ${id} 已关闭`, 'PAGE_CLOSED'));
       this.registry.unregister(id);
+      // electron 只清理 MCP 跟踪与资源，绝不关闭真实桌面窗口。
       await entry.dispose().catch(() => undefined);
+      this.assertOpen();
       throw cause;
     } finally {
       this.initializingPages.delete(id);
@@ -401,6 +272,7 @@ export class McpContext {
     timeout: number
   ): Promise<McpPage> {
     const appPages = await this.browserManager.waitForAppPages(conn, timeout);
+    this.assertOpen();
     if (appPages.length === 0) {
       if (conn.mode === 'attach') {
         throw new EnvironmentError(
@@ -420,6 +292,7 @@ export class McpContext {
     const newlyAdopted: McpPage[] = [];
     try {
       for (const page of mainWindows) {
+        this.assertOpen();
         const existing = this.registry.findByPlaywrightPage(page);
         if (existing) continue;
         const entry = await this.adoptElectronPage(page, conn, timeout);
@@ -443,7 +316,8 @@ export class McpContext {
         this.registry.unregister(entry.id);
         await entry.dispose().catch(() => undefined);
       }
-      this.registry.restoreSelection(previousSelected);
+      if (!this.closing && !this.closed) this.registry.restoreSelection(previousSelected);
+      this.assertOpen();
       throw cause;
     }
   }
@@ -452,8 +326,7 @@ export class McpContext {
     try {
       const origin = new URL(pageUrl).origin;
       if (!origin || origin === 'null') return null;
-      this.electronOrigin = origin;
-      if (!this.sandboxManager.list().length) this.usedSandbox = false;
+      this.sandboxRouter.setElectronOrigin(origin);
       conn.kernelOrigin = origin;
       return origin;
     } catch {
@@ -468,12 +341,14 @@ export class McpContext {
   ): Promise<PageInfo> {
     // new_page 不自动拉起桌面客户端：只 attach 已运行客户端或复用本会话已有连接。
     const conn = await this.browserManager.ensureElectron(args.workspace, timeout, { allowLaunch: false });
-    this.watchElectronConnection(conn);
+    this.discovery.watchElectronConnection(conn);
     const chosen = await this.adoptElectronWindows(conn, timeout);
+    this.assertOpen();
     if (args.theme || args.density) {
       await chosen.applyInitialAppearance(args.theme ?? null, args.density ?? null);
     }
     if (viewport) await chosen.applyViewport(viewport);
+    this.assertOpen();
     this.registry.select(chosen.id);
     this.rememberKernelOrigin(chosen.url, conn);
     return await chosen.info(true);
@@ -481,7 +356,7 @@ export class McpContext {
 
   /** 显式启动/连接真实桌面客户端（幂等 attach 优先，不可达时 launch），返回主窗口与真实内核地址。 */
   async launchClient(
-    args: { workspace?: string | undefined; timeout?: number | undefined } = {}
+    args: LaunchClientArgs = {}
   ): Promise<{
     mode: ElectronMode;
     page: PageInfo;
@@ -493,8 +368,9 @@ export class McpContext {
     const timeout = args.timeout ?? READY_TIMEOUT_MS;
     if (this.config.sandboxOnly) throw new UserError('沙盒模式禁用桌面连接', 'SANDBOX_ONLY');
     const conn = await this.browserManager.ensureElectron(args.workspace, timeout, { allowLaunch: true });
-    this.watchElectronConnection(conn);
+    this.discovery.watchElectronConnection(conn);
     const chosen = await this.adoptElectronWindows(conn, timeout);
+    this.assertOpen();
     this.registry.select(chosen.id);
     const kernelUrl = this.rememberKernelOrigin(chosen.url, conn);
     if (!kernelUrl) {
@@ -522,7 +398,7 @@ export class McpContext {
       await this.sandboxManager.stop(info.sandboxId);
       cancellation.throwIfAborted();
     }
-    this.usedSandbox = true;
+    this.sandboxRouter.noteSandboxStarted();
     return info;
   }
 
@@ -541,7 +417,7 @@ export class McpContext {
     const choice = resolveTargetChoice({
       target: args.target,
       frontend: args.frontend,
-      defaultTarget: this.usedSandbox || this.config.sandboxOnly ? 'browser' : this.config.target,
+      defaultTarget: this.sandboxRouter.defaultTarget(),
     });
     const { target, frontend } = choice;
     if (frontend === 'mobile' && args.density === 'compact') {
@@ -575,58 +451,96 @@ export class McpContext {
       );
     }
     const viewport = parsedViewport ?? this.config.viewport ?? viewportFor(frontend);
-    const url = explicitUrl ?? frontendUrl(frontend, this.defaultBrowserUrl(frontend), {
+    const url = explicitUrl ?? frontendUrl(frontend, this.sandboxRouter.defaultBrowserUrl(frontend), {
       allowInsecure: this.config.allowInsecure, port: this.config.port,
     });
-    if (this.config.sandboxOnly) this.checkSandboxUrl(url);
-    const { context, key } = await this.browserManager.getContext(args.isolatedContext ?? null);
+    if (this.config.sandboxOnly) this.sandboxRouter.checkSandboxUrl(url);
+    const entry = await this.openBrowserEntry({
+      url,
+      frontend,
+      viewport,
+      deviceName,
+      profile,
+      timeout,
+      isolatedContext: args.isolatedContext ?? null,
+      theme: args.theme ?? null,
+      density: args.density ?? null,
+    });
+    return entry.info(true);
+  }
+
+  private async openBrowserEntry(input: {
+    url: string;
+    frontend: Frontend;
+    viewport: Viewport;
+    deviceName: string | null;
+    profile: DeviceProfile | null;
+    timeout: number;
+    isolatedContext: string | null;
+    theme: 'light' | 'dark' | null;
+    density: 'default' | 'compact' | null;
+  }): Promise<McpPage> {
+    const { url, frontend, viewport, deviceName, profile, timeout } = input;
+    const { context, key } = await this.browserManager.getContext(input.isolatedContext);
+    this.assertOpen();
     const browserMeta: PageDiscoveryMeta = {
       target: 'browser',
       contextKey: key,
       electronMode: null,
       electronApp: null,
     };
-    this.watchContext(context, browserMeta);
-    const page = await context.newPage().catch(async (cause: unknown) => {
-      await this.releaseContextIfUnused(key);
-      throw cause;
-    });
-    this.rememberSandbox(page, url);
-    const id = this.nextPageId;
-    this.nextPageId += 1;
-    const entry = this.createPageEntry({
-      id,
-      page,
-      context,
-      meta: browserMeta,
-      frontend,
-      viewport,
-      device: deviceName,
-      deviceProfile: profile,
-    });
+    this.discovery.watchContext(context, browserMeta);
+    let page: Page | null = null;
+    let entry: McpPage | null = null;
+    let pageCreated = false;
     const previousSelected = this.registry.selectedId;
-    this.registry.register(entry);
-    this.registry.select(id);
-    this.initializingPages.add(id);
     try {
+      page = await context.newPage();
+      pageCreated = true;
+      this.assertOpen();
+      this.sandboxRouter.rememberPageOwner(page, url);
+      entry = this.createPageEntry({
+        page,
+        context,
+        meta: browserMeta,
+        frontend,
+        viewport,
+        device: deviceName,
+        deviceProfile: profile,
+      });
+      const id = entry.id;
+      this.registry.register(entry);
+      this.registry.select(id);
+      this.initializingPages.add(id);
       await entry.initialize();
+      this.assertOpen();
       // 直接使用导航响应，避免预探测消耗一次性 URL 或额外占用超时。
       const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
-      if (this.config.sandboxOnly) this.checkSandboxUrl(page.url(), page);
+      this.assertOpen();
+      if (this.config.sandboxOnly) this.sandboxRouter.checkSandboxUrl(page.url(), page);
       if (response && response.status() >= 500) {
         throw new EnvironmentError('思源服务返回 HTTP ' + response.status(), 'SIYUAN_SERVER_UNAVAILABLE');
       }
       await entry.maybeWaitForReady(timeout);
-      await entry.applyInitialAppearance(args.theme ?? null, args.density ?? null);
+      await entry.applyInitialAppearance(input.theme, input.density);
+      this.assertOpen();
       if (page.isClosed() || !this.registry.has(id)) {
         throw new UserError(`页面 ${id} 已关闭`, 'PAGE_CLOSED');
       }
+      return entry;
     } catch (cause) {
-      this.registry.unregister(id);
-      this.registry.restoreSelection(previousSelected);
-      await entry.dispose().catch(() => undefined);
-      await page.close().catch(() => undefined);
+      if (entry) {
+        this.disposePageQueue(entry.id, new UserError(`页面 ${entry.id} 已关闭`, 'PAGE_CLOSED'));
+        this.registry.unregister(entry.id);
+        if (!this.closing && !this.closed) this.registry.restoreSelection(previousSelected);
+        await entry.dispose().catch(() => undefined);
+      }
+      // 只销毁本次显式新建的 browser 页面（electron 分支不进入这里，绝不关真实桌面窗口）。
+      if (page) await page.close().catch(() => undefined);
       await this.releaseContextIfUnused(key);
+      // 关闭中优先报 CONTEXT_CLOSED；context.newPage 本身失败原样保留原异常；导航失败才映射 NAVIGATION_ERROR。
+      this.assertOpen();
+      if (!pageCreated) throw cause;
       if (cause instanceof UserError || cause instanceof EnvironmentError) throw cause;
       if (/net::ERR_(?:CONNECTION_|ADDRESS_|NAME_NOT_RESOLVED|UNSAFE_PORT|EMPTY_RESPONSE|TIMED_OUT|PROXY_CONNECTION_)/.test(describeError(cause))) {
         throw new EnvironmentError('无法连接思源服务，请检查 url 或先调用 launch_client / sandbox_start。' +
@@ -634,9 +548,8 @@ export class McpContext {
       }
       throw new UserError(`打开页面失败：${describeError(cause)}`, 'NAVIGATION_ERROR');
     } finally {
-      this.initializingPages.delete(id);
+      if (entry) this.initializingPages.delete(entry.id);
     }
-    return entry.info(true);
   }
 
   async selectPage(pageId: number, bringToFront = false): Promise<PageInfo> {
@@ -656,41 +569,8 @@ export class McpContext {
     await this.releaseContextIfUnused(entry.contextKey);
   }
 
-  private defaultBrowserUrl(frontend: Frontend): string | null {
-    const active = this.sandboxManager.list();
-    if (active.length > 1 || (active.length === 1 && this.electronOrigin)) {
-      throw new UserError('有多个内核，请显式指定 url', 'AMBIGUOUS_KERNEL');
-    }
-    if (active.length) return active[0]!.kernelUrl + '/stage/build/' + frontend + '/';
-    if (this.usedSandbox || this.config.sandboxOnly) {
-      throw new UserError('当前没有运行中的沙盒，请先调用 sandbox_start', 'SANDBOX_NOT_RUNNING');
-    }
-    return this.config.url ?? (this.electronOrigin ? this.electronOrigin + '/stage/build/' + frontend + '/' : null);
-  }
-
-  private sandboxForUrl(url: string): SandboxInfo | undefined {
-    const origin = URL.parse(url)?.origin;
-    return this.sandboxManager.list().find((item) => item.kernelUrl === origin);
-  }
-
-  private isSandboxUrl(url: string, page?: Page): boolean {
-    const sandbox = this.sandboxForUrl(url);
-    return !!sandbox && (!page || this.sandboxOwners.get(page) === sandbox.sandboxId);
-  }
-
-  private checkSandboxUrl(url: string, page?: Page): void {
-    if (!this.isSandboxUrl(url, page)) {
-      throw new UserError('请使用当前沙盒返回的 frontendUrl', 'SANDBOX_ONLY');
-    }
-  }
-
-  private rememberSandbox(page: Page, url: string): void {
-    const sandbox = this.sandboxForUrl(url);
-    if (sandbox) this.sandboxOwners.set(page, sandbox.sandboxId);
-  }
-
   private async closeSandboxPages(sandboxId: string): Promise<void> {
-    const pages = this.registry.list().filter((entry) => this.sandboxOwners.get(entry.page) === sandboxId);
+    const pages = this.registry.list().filter((entry) => this.sandboxRouter.belongsToSandbox(entry.page, sandboxId));
     await Promise.all(pages.map((entry) => this.destroyBrowserPage(entry)));
   }
 
@@ -699,7 +579,7 @@ export class McpContext {
     if (!entry.closesUnderlyingPage) {
       // electron：只解除 MCP 跟踪，不关闭桌面窗口；解除前清掉 pending 弹窗避免残留模态框。
       await entry.dialogCollector.dismissAllPending().catch(() => undefined);
-      this.dismissedPages.add(entry.page);
+      this.discovery.dismissPage(entry.page);
       this.disposePageQueue(pageId, new UserError(`页面 ${pageId} 已关闭`, 'PAGE_CLOSED'));
       try {
         await entry.dispose().catch(() => undefined);
@@ -723,13 +603,8 @@ export class McpContext {
   }
 
   async #close(): Promise<void> {
-    for (const dispose of this.discoveryDisposers) {
-      try {
-        dispose();
-      } catch {
-        // 连接已断开时 off 可能失败，忽略。
-      }
-    }
+    // 先移除发现监听并取消待派发定时器，再取消/清空队列。
+    this.discovery.dispose();
     const reason = new UserError('MCP 上下文已关闭', 'CONTEXT_CLOSED');
     this.shutdown.abort(reason);
     this.taskQueue.dispose(reason);
@@ -759,7 +634,7 @@ export class McpContext {
         if (entry.closesUnderlyingPage) await entry.page.close().catch(() => undefined);
       }
       this.initializingPages.clear();
-      this.electronOrigin = null;
+      this.sandboxRouter.clearElectronOrigin();
     } finally {
       try {
         await this.browserManager.close();

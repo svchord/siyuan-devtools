@@ -4,7 +4,7 @@
  */
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { McpContext, createSiyuanMcpServer } from '../src/index.ts';
 import { TOOL_NAMES } from '../src/tools/toolNames.ts';
 
@@ -178,7 +178,8 @@ describe('MCP server', () => {
       }),
     };
     const handler = new ToolHandler(snapshotTool);
-    const result = await handler.handle({}, stub as never);
+    const queueContext = stub as unknown as McpContext;
+    const result = await handler.handle({}, queueContext);
     expect(result.isError).not.toBe(true);
     // 省略 pageId 不猜页面队列：先拿到上下文队列执行权，再读取选中页并调用它。
     expect(contextScheduled).toBe(1);
@@ -192,7 +193,7 @@ describe('MCP server', () => {
 
     events.length = 0;
     selected = 8;
-    const explicit = await handler.handle({ pageId: 9 }, stub as never);
+    const explicit = await handler.handle({ pageId: 9 }, queueContext);
     expect(explicit.isError).not.toBe(true);
     expect(queues).toEqual([9]);
     expect(events).toEqual(['page-acquired:9', 'snapshot:9:9', 'page-released:9']);
@@ -234,6 +235,117 @@ describe('MCP server', () => {
     const result = await server.callTool('list_pages', {}, { signal: controller.signal });
     expect(result.isError).toBe(true);
     expect(JSON.parse(textOf(result))).toMatchObject({ code: 'CANCELLED' });
+  });
+
+  it('list_pages 调用后同 tick 同步 abort：返回 CANCELLED、无 unhandledRejection 且后续调用可执行', async () => {
+    const unhandledReasons: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandledReasons.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const pendingCalls: Array<Promise<unknown>> = [];
+      for (let i = 0; i < 5; i++) {
+        const controller = new AbortController();
+        const pending = server.callTool('list_pages', {}, { signal: controller.signal });
+        controller.abort(new Error(`immediate-cancel-${i}`));
+        pendingCalls.push(pending);
+      }
+      const results = await Promise.all(pendingCalls);
+
+      // 已进入在飞执行后取消，底层随后以非取消错误失败也不能泄漏 unhandledRejection。
+      let notifyStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        notifyStarted = resolve;
+      });
+      let rejectFailure!: (reason?: unknown) => void;
+      const failureGate = new Promise<never>((_resolve, reject) => {
+        rejectFailure = reject;
+      });
+      const listSpy = vi.spyOn(context, 'listPages').mockImplementationOnce(async () => {
+        notifyStarted();
+        return await failureGate;
+      });
+      try {
+        const inFlightController = new AbortController();
+        const inFlight = server.callTool('list_pages', {}, { signal: inFlightController.signal });
+        await started;
+        inFlightController.abort(new Error('cancel while in flight'));
+        const inFlightResult = await inFlight;
+
+        // 取消后先发起后续调用；在飞任务尚未结束，必须继续占住队列（不再调用 listPages）。
+        const followUpPending = server.callTool('list_pages', {});
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(listSpy).toHaveBeenCalledTimes(1);
+
+        rejectFailure(new Error('underlying failure after cancel'));
+        const followUp = await followUpPending;
+        // 让宏任务回合排空，确保潜在的未处理拒绝已派发再断言。
+        await new Promise((resolve) => setImmediate(resolve));
+
+        for (const result of [...results, inFlightResult]) {
+          expect(result).toMatchObject({ isError: true });
+          expect(JSON.parse(textOf(result))).toMatchObject({ code: 'CANCELLED' });
+        }
+        expect(unhandledReasons).toEqual([]);
+        expect(followUp.isError).not.toBe(true);
+        expect(JSON.parse(textOf(followUp))).toEqual({ pages: [] });
+        expect(listSpy).toHaveBeenCalledTimes(2);
+      } finally {
+        rejectFailure(new Error('cleanup release'));
+        listSpy.mockRestore();
+      }
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('drag 嵌套目标严格拒绝未知字段：SDK 与直接 ToolHandler 均报校验错误而非 PAGE_NOT_FOUND，合法参数进入页面路由', async () => {
+    const badArgsList = [
+      { from: { selector: '#a', extra: true }, to: { selector: '#b' } },
+      { from: { selector: '#a' }, to: { selector: '#b', bogus: 1 } },
+    ];
+    for (const args of badArgsList) {
+      const viaSdk = await client.callTool({ name: 'drag', arguments: args });
+      expect(viaSdk.isError).toBe(true);
+      expect(textOf(viaSdk)).toContain('Input validation error');
+      expect(textOf(viaSdk)).not.toContain('PAGE_NOT_FOUND');
+
+      const viaDirect = await server.callTool('drag', args);
+      expect(viaDirect.isError).toBe(true);
+      expect(JSON.parse(textOf(viaDirect))).toMatchObject({ code: 'INVALID_ARGUMENT' });
+      expect(textOf(viaDirect)).not.toContain('PAGE_NOT_FOUND');
+    }
+
+    // 合法参数通过 strict 校验并进入页面路由（目标页不存在时报 PAGE_NOT_FOUND 而非 schema 校验错误）。
+    const validArgs = { pageId: 999, from: { selector: '#a' }, to: { blockId: '20240101-abcdefg' } };
+    const validSdk = await client.callTool({ name: 'drag', arguments: validArgs });
+    expect(JSON.parse(textOf(validSdk))).toMatchObject({ code: 'PAGE_NOT_FOUND' });
+    const validDirect = await server.callTool('drag', validArgs);
+    expect(JSON.parse(textOf(validDirect))).toMatchObject({ code: 'PAGE_NOT_FOUND' });
+
+    // 省略 pageId 的合法 drag：进入队列后解析选中页并到达 page.drag，params.pageId 补为 number。
+    const { ToolHandler } = await import('../src/ToolHandler.ts');
+    const { ALL_TOOLS } = await import('../src/tools/tools.ts');
+    const dragTool = ALL_TOOLS.find((t) => t.name === 'drag')!;
+    const dragSpy = vi.fn(async (_call: unknown) => ({ ok: true, dragged: true }));
+    const stub = {
+      taskQueue: { scheduleTask: async () => ({ release() {} }) },
+      pageTaskQueue: () => ({ scheduleTask: async () => ({ release() {} }) }),
+      getSelectedPageId: () => 7,
+      getPage: () => ({ id: 7, hasOpenDialog: () => false, drag: dragSpy }),
+    };
+    const viaHandler = await new ToolHandler(dragTool).handle(
+      { from: { selector: '#a' }, to: { uid: '1_2' } },
+      stub as unknown as McpContext
+    );
+    expect(viaHandler.isError).not.toBe(true);
+    expect(dragSpy).toHaveBeenCalledTimes(1);
+    expect(dragSpy.mock.calls[0]?.[0]).toMatchObject({
+      pageId: 7,
+      from: { selector: '#a' },
+      to: { uid: '1_2' },
+    });
   });
 
   it('McpServer close 后拒绝直接调用与上下文访问', async () => {

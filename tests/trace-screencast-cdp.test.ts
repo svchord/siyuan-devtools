@@ -6,8 +6,8 @@ import path from 'node:path';
 import type { BrowserContext, CDPSession, Page } from 'playwright-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { closeCdpStream, readCdpStreamBuffer } from '../src/page/cdpIo.ts';
-import { MAX_TRACE_DURATION_MS, PerformanceTraceRecorder } from '../src/page/PerformanceTraceRecorder.ts';
-import { ScreencastRecorder } from '../src/page/ScreencastRecorder.ts';
+import { MAX_TRACE_DURATION_MS, PerformanceTraceRecorder } from '../src/page/performance/PerformanceTraceRecorder.ts';
+import { ScreencastRecorder } from '../src/page/recording/ScreencastRecorder.ts';
 import { PathPolicy } from '../src/utils/path-policy.ts';
 
 const tempDirs: string[] = [];

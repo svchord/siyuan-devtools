@@ -1,4 +1,4 @@
-/** 按领域拆分的浏览器端脚本集合；项目内统一从本文件导入。 */
+/** 按领域拆分的浏览器端脚本集合的统一导出入口。 */
 export type { Density, Pseudo, ThemeMode } from './types.ts';
 export { applyDensity, applyTheme, readAppearance } from './appearance.ts';
 export { createAnimationEngine } from './animations.ts';

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ArtifactStore, DEFAULT_INLINE_IMAGE_BYTES, defaultArtifactStore } from '../src/ArtifactStore.ts';
 import { screenshotTools } from '../src/tools/screenshot.ts';
+import type { McpPage } from '../src/McpPage.ts';
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -75,13 +76,14 @@ describe('ArtifactStore', () => {
 describe('take_screenshot 重资产策略', () => {
   it('小图返回内联 image content 与 structuredContent', async () => {
     const tool = screenshotTools[0]!;
+    if (tool.kind !== 'page') throw new Error('take_screenshot 必须是 page 工具');
     const buffer = Buffer.from([9, 8, 7]);
     const result = (await tool.handler({
       page: {
         takeScreenshot: async () => ({ buffer, mimeType: 'image/png', filePath: null, bytes: buffer.length }),
-      },
+      } as unknown as McpPage,
       params: { pageId: 1 },
-    } as never)) as {
+    })) as {
       content: Array<{ type: string; data?: string }>;
       structuredContent?: Record<string, unknown>;
     };
@@ -91,13 +93,14 @@ describe('take_screenshot 重资产策略', () => {
 
   it('超过内联阈值的截图自动保存为临时文件，不返回 base64', async () => {
     const tool = screenshotTools[0]!;
+    if (tool.kind !== 'page') throw new Error('take_screenshot 必须是 page 工具');
     const buffer = Buffer.alloc(DEFAULT_INLINE_IMAGE_BYTES + 1, 1);
     const result = (await tool.handler({
       page: {
         takeScreenshot: async () => ({ buffer, mimeType: 'image/png', filePath: null, bytes: buffer.length }),
-      },
+      } as unknown as McpPage,
       params: { pageId: 7 },
-    } as never)) as {
+    })) as {
       content: Array<{ type: string; text?: string }>;
       structuredContent?: Record<string, unknown>;
     };

@@ -10,15 +10,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-type CdpHandler = (params: any) => unknown;
+type CdpHandler = (params: unknown) => unknown;
 
 function fakeCdpSession(handlers: Record<string, CdpHandler> = {}) {
-  const send = vi.fn(async (method: string, params?: any): Promise<any> => {
+  const send = vi.fn(async (method: string, params?: unknown): Promise<unknown> => {
     const handler = handlers[method];
     if (!handler) return {};
     return await handler(params);
   });
-  const detach = vi.fn(async (): Promise<any> => undefined);
+  const detach = vi.fn(async (): Promise<void> => undefined);
   const session = { send, detach } as unknown as CDPSession;
   return { session, send, detach };
 }
@@ -33,20 +33,20 @@ interface FakePageOptions {
 
 function fakePage(options: FakePageOptions = {}) {
   const queuedSessions = [...(options.sessions ?? [])];
-  const newCDPSession = vi.fn(async (_page: Page): Promise<any> => {
+  const newCDPSession = vi.fn(async (_page: Page): Promise<CDPSession> => {
     const cdp = queuedSessions.shift() ?? fakeCdpSession();
     return cdp.session;
   });
   const context = { newCDPSession };
   const url = vi.fn((): string => options.url ?? 'http://127.0.0.1:6806/');
   const title = vi.fn(async (): Promise<string> => options.title ?? 'SiYuan');
-  const evaluate = vi.fn(async (fn: (...args: any[]) => unknown, ...args: any[]): Promise<any> => {
+  const evaluate = vi.fn(async (fn: (...args: unknown[]) => unknown, ...args: unknown[]): Promise<unknown> => {
     return await fn(...args);
   });
-  const setViewportSize = vi.fn(async (_viewport: { width: number; height: number }): Promise<any> => undefined);
+  const setViewportSize = vi.fn(async (_viewport: { width: number; height: number }): Promise<void> => undefined);
   const shot = Buffer.from('page-shot');
-  const screenshot = vi.fn(async (_options?: Record<string, unknown>): Promise<any> => shot);
-  const bringToFront = vi.fn(async (): Promise<any> => undefined);
+  const screenshot = vi.fn(async (_options?: Record<string, unknown>): Promise<Buffer> => shot);
+  const bringToFront = vi.fn(async (): Promise<void> => undefined);
   const page = {
     context: () => context,
     url,
@@ -98,9 +98,9 @@ function fakeDomElement(rect: FakeRect) {
 function fakeElementHandle(rect: FakeRect) {
   const shot = Buffer.from('handle-shot');
   const element = fakeDomElement(rect);
-  const scrollIntoViewIfNeeded = vi.fn(async (): Promise<any> => undefined);
-  const evaluate = vi.fn(async (fn: (el: any) => unknown): Promise<any> => await fn(element));
-  const screenshot = vi.fn(async (_options?: Record<string, unknown>): Promise<any> => shot);
+  const scrollIntoViewIfNeeded = vi.fn(async (): Promise<void> => undefined);
+  const evaluate = vi.fn(async (fn: (el: ReturnType<typeof fakeDomElement>) => unknown): Promise<unknown> => await fn(element));
+  const screenshot = vi.fn(async (_options?: Record<string, unknown>): Promise<Buffer> => shot);
   const handle = { scrollIntoViewIfNeeded, evaluate, screenshot } as unknown as ElementHandle;
   return { handle, scrollIntoViewIfNeeded, evaluate, screenshot, shot };
 }
@@ -108,9 +108,9 @@ function fakeElementHandle(rect: FakeRect) {
 function fakeLocator(rect: FakeRect) {
   const shot = Buffer.from('locator-shot');
   const element = fakeDomElement(rect);
-  const scrollIntoViewIfNeeded = vi.fn(async (): Promise<any> => undefined);
-  const evaluate = vi.fn(async (fn: (el: any) => unknown): Promise<any> => await fn(element));
-  const screenshot = vi.fn(async (_options?: Record<string, unknown>): Promise<any> => shot);
+  const scrollIntoViewIfNeeded = vi.fn(async (): Promise<void> => undefined);
+  const evaluate = vi.fn(async (fn: (el: ReturnType<typeof fakeDomElement>) => unknown): Promise<unknown> => await fn(element));
+  const screenshot = vi.fn(async (_options?: Record<string, unknown>): Promise<Buffer> => shot);
   const locator = { scrollIntoViewIfNeeded, evaluate, screenshot } as unknown as Locator;
   return { locator, scrollIntoViewIfNeeded, evaluate, screenshot, shot };
 }
@@ -132,14 +132,14 @@ function fakeElectronApp(windows: Map<Page, FakeBrowserWindow>) {
     Page,
     { evaluate: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn> }
   >();
-  const browserWindow = vi.fn(async (page: Page): Promise<any> => {
+  const browserWindow = vi.fn(async (page: Page) => {
     const target = windows.get(page);
     if (!target) throw new Error('window not found for page');
     const evaluate = vi.fn(
-      async (fn: (window: FakeBrowserWindow, arg?: unknown) => unknown, arg?: unknown): Promise<any> =>
+      async (fn: (window: FakeBrowserWindow, arg?: unknown) => unknown, arg?: unknown): Promise<unknown> =>
         await fn(target, arg)
     );
-    const dispose = vi.fn(async (): Promise<any> => undefined);
+    const dispose = vi.fn(async (): Promise<void> => undefined);
     handles.set(page, { evaluate, dispose });
     return { evaluate, dispose };
   });

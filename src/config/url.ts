@@ -14,9 +14,16 @@ export function parsePort(raw: string | undefined): string {
   return String(port);
 }
 
-function isLoopbackHost(hostname: string): boolean {
+/** 标准 loopback 主机名：仅 localhost / 127.0.0.1 / ::1（供 CDP 等安全边界使用）。 */
+export function isLoopbackHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host.endsWith('.localhost');
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+}
+
+/** 前端 URL 额外允许 *.localhost 子域。 */
+function isFrontendLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  return isLoopbackHost(host) || host.endsWith('.localhost');
 }
 
 export interface UrlOptions {
@@ -45,7 +52,7 @@ export function validateUrl(raw: string, options: UrlOptions = {}): string {
     throw new UserError('URL 不能包含用户名或密码', 'INVALID_URL');
   }
   const allowInsecure = options.allowInsecure === true;
-  if (parsed.protocol === 'http:' && !isLoopbackHost(parsed.hostname) && !allowInsecure) {
+  if (parsed.protocol === 'http:' && !isFrontendLoopbackHost(parsed.hostname) && !allowInsecure) {
     throw new UserError(
       `非 loopback 地址必须用 https：${raw}（确需明文 HTTP 时设 --allow-insecure 或 SIYUAN_DEVTOOLS_ALLOW_INSECURE=1）`,
       'INVALID_URL'

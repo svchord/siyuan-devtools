@@ -187,6 +187,39 @@ describe('TaskRunner', () => {
     expect(new Set(order.slice(2))).toEqual(new Set(['second', 'third']));
   });
 
+  it('pause 只等待在飞任务，排在已等待的普通任务之前，guard 释放后恢复', async () => {
+    const { runner, page1, page2 } = tree();
+    const order: string[] = [];
+    const gate = deferred();
+    const first = runOn(page1, async () => {
+      order.push('start1');
+      await gate.promise;
+      order.push('end1');
+    });
+    // 在 pause 之前已排在 page1 队列中等待的普通任务：
+    const waiting = runOn(page1, async () => {
+      order.push('waiting');
+    });
+    await tick();
+    expect(order).toEqual(['start1']);
+
+    const paused = runner.pause();
+    const later = runOn(page2, async () => {
+      order.push('later');
+    });
+    gate.resolve();
+    const guard = await paused;
+    order.push('pause');
+    await tick();
+    expect(order).toEqual(['start1', 'end1', 'pause']);
+
+    guard.release();
+    await Promise.all([first, waiting, later]);
+    expect(order.slice(0, 3)).toEqual(['start1', 'end1', 'pause']);
+    expect(order).toHaveLength(5);
+    expect(new Set(order.slice(3))).toEqual(new Set(['waiting', 'later']));
+  });
+
   it('dispose 拒绝等待中的任务和之后的新任务，但当前持有者继续占住队列直到结束', async () => {
     const { page1, page2 } = tree();
     const order: string[] = [];

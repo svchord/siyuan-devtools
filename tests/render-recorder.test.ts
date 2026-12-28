@@ -7,8 +7,8 @@ import path from 'node:path';
 import type { BrowserContext, CDPSession, ElementHandle, JSHandle, Page } from 'playwright-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defaultArtifactStore } from '../src/ArtifactStore.ts';
-import { RenderRecorder } from '../src/page/RenderRecorder.ts';
-import { RenderVisualFrames, MAX_VISUAL_BYTES } from '../src/page/RenderScreenshots.ts';
+import { RenderRecorder } from '../src/page/rendering/RenderRecorder.ts';
+import { RenderVisualFrames, MAX_VISUAL_BYTES } from '../src/page/rendering/RenderScreenshots.ts';
 import type { ElementResolver } from '../src/page/ElementResolver.ts';
 import type { RenderFrameRecord } from '../src/page-scripts/rendering.ts';
 import { PathPolicy } from '../src/utils/path-policy.ts';
@@ -158,12 +158,12 @@ function setupWorld(
   };
 
   const sessionHandle = {
-    evaluate: async (fn: (s: typeof sessionObj, ...rest: never[]) => Promise<unknown> | unknown, ...args: unknown[]) => {
+    evaluate: async <Args extends unknown[]>(fn: (s: typeof sessionObj, ...rest: Args) => unknown, ...args: Args): Promise<unknown> => {
       world.evaluateCalls += 1;
       world.activeEvals += 1;
       world.maxActiveEvals = Math.max(world.maxActiveEvals, world.activeEvals);
       try {
-        return await fn(sessionObj, ...(args as never[]));
+        return await fn(sessionObj, ...args);
       } finally {
         world.activeEvals -= 1;
       }
@@ -731,6 +731,103 @@ describe('RenderRecorder 状态与错误码', () => {
     expect(w2.world.engineDisposed).toBe(1);
     expect(w2.cdpSessions[0]!.detach).toHaveBeenCalled();
     expect(w2.page.listenerCount('framenavigated')).toBe(0);
+  });
+
+  it('并发 stop 共享同一次归档；临时落盘失败原样抛出且保留已冻结 active，重试与查历史不重复 freeze/evaluate/落盘', async () => {
+    const w = setupWorld({ initialFrames: [sampleFrame(0, 0), sampleFrame(20, 5)] });
+    const saveSpy = vi.spyOn(defaultArtifactStore, 'saveBuffer');
+    const archiveCalls = () =>
+      saveSpy.mock.calls.filter(([, opts]) => (opts as { extension?: string } | undefined)?.extension === '.json.gz');
+    try {
+      const s = await w.recorder.start({ targets: [{ selector: '.a' }] });
+      const recId = String(s.recordingId);
+      const transient = new Error('temporary disk full');
+      saveSpy.mockRejectedValueOnce(transient);
+
+      const results = await Promise.all([
+        w.recorder.stop({}).catch((err: unknown) => err),
+        w.recorder.stop({ recordingId: recId }).catch((err: unknown) => err),
+        w.recorder.stop({}).catch((err: unknown) => err),
+      ]);
+      for (const err of results) expect(err).toBe(transient);
+      expect(archiveCalls()).toHaveLength(1);
+
+      expect(w.recorder.activeRecordingId).toBe(recId);
+      expect(w.recorder.isRecording).toBe(false);
+      const evalsAtFreeze = w.world.evaluateCalls;
+      const frameWhileUnarchived = await w.recorder.getFrame({ recordingId: recId, timeMs: 20 });
+      expect(frameWhileUnarchived.ok).toBe(true);
+      expect(w.world.evaluateCalls).toBe(evalsAtFreeze);
+
+      // 重试 stop 并发去重：两个并发 stop 共享同一次新归档。
+      const [stopped, stoppedPeer] = await Promise.all([w.recorder.stop({}), w.recorder.stop({})]);
+      trackFile(String(stopped.samplesFilePath));
+      expect(stopped.ok).toBe(true);
+      expect(stoppedPeer.samplesFilePath).toBe(stopped.samplesFilePath);
+      expect(stopped.stopReason).toBe('stopped');
+      expect(archiveCalls()).toHaveLength(2);
+      expect(w.world.freezes).toEqual(['stopped']);
+      expect(w.world.sessionDisposed).toBe(1);
+      expect(w.world.engineDisposed).toBe(1);
+      expect(w.world.evaluateCalls).toBe(evalsAtFreeze);
+
+      const again = await w.recorder.stop({ recordingId: recId });
+      expect(again.alreadyStopped).toBe(true);
+      expect(again.samplesFilePath).toBe(stopped.samplesFilePath);
+      expect(archiveCalls()).toHaveLength(2);
+      expect(w.recorder.activeRecordingId).toBeNull();
+    } finally {
+      saveSpy.mockRestore();
+      await w.recorder.dispose();
+    }
+  });
+
+  it('归档失败后直接 start 会重试归档旧录制并开启新录制，保留原 stopReason 且不再 evaluate 旧冻结会话', async () => {
+    const w = setupWorld({ initialFrames: [sampleFrame(0, 0), sampleFrame(20, 5)] });
+    const fresh = setupWorld({ initialFrames: [sampleFrame(3, 0)] });
+    const saveSpy = vi.spyOn(defaultArtifactStore, 'saveBuffer');
+    const archiveCalls = () =>
+      saveSpy.mock.calls.filter(([, opts]) => (opts as { extension?: string } | undefined)?.extension === '.json.gz');
+    try {
+      const s1 = await w.recorder.start({ targets: [{ selector: '.old' }] });
+      const recId1 = String(s1.recordingId);
+      const transient = new Error('temporary write failure');
+      saveSpy.mockRejectedValueOnce(transient);
+      await expect(w.recorder.stop({})).rejects.toBe(transient);
+
+      expect(w.recorder.activeRecordingId).toBe(recId1);
+      expect(w.recorder.isRecording).toBe(false);
+      const evalsAfterOldFreeze = w.world.evaluateCalls;
+
+      // 复用第二份夹具的句柄给新录制，fresh 的 world 计数与旧录制完全隔离。
+      w.page.evaluateHandle.mockResolvedValueOnce(fresh.engineHandle);
+
+      const s2 = await w.recorder.start({ targets: [{ selector: '.new' }] });
+      const recId2 = String(s2.recordingId);
+      expect(s2.recording).toBe(true);
+      expect(recId2).not.toBe(recId1);
+      expect(w.recorder.activeRecordingId).toBe(recId2);
+      expect(w.recorder.isRecording).toBe(true);
+
+      expect(w.world.freezes).toEqual(['stopped']);
+      expect(w.world.sessionDisposed).toBe(1);
+      expect(w.world.evaluateCalls).toBe(evalsAfterOldFreeze);
+
+      const oldAgain = await w.recorder.stop({ recordingId: recId1 });
+      trackFile(String(oldAgain.samplesFilePath));
+      expect(oldAgain.alreadyStopped).toBe(true);
+      expect(oldAgain.stopReason).toBe('stopped');
+      expect(archiveCalls()).toHaveLength(2);
+
+      const stopped2 = await w.recorder.stop({ recordingId: recId2 });
+      trackFile(String(stopped2.samplesFilePath));
+      expect(stopped2.recording).toBe(false);
+      expect(archiveCalls()).toHaveLength(3);
+    } finally {
+      saveSpy.mockRestore();
+      await w.recorder.dispose();
+      await fresh.recorder.dispose();
+    }
   });
 });
 

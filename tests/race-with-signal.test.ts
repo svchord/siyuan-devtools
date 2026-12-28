@@ -129,6 +129,52 @@ describe('raceWithSignal', () => {
     source.resolve('late');
   });
 
+  it('传入已中止的 signal：底层 promise 之后 reject 也不会产生 unhandledRejection', async () => {
+    const unhandled = trackUnhandledRejections();
+    try {
+      const controller = new AbortController();
+      const reason = new Error('already cancelled');
+      controller.abort(reason);
+      const source = deferred<string>();
+      const raced = raceWithSignal(source.promise, controller.signal);
+
+      await expect(raced).rejects.toBe(reason);
+      expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+
+      source.reject(new Error('late underlying failure'));
+      await flushMicrotasks();
+      await nextMacrotask();
+
+      expect(unhandled.reasons).toEqual([]);
+      await expect(raced).rejects.toBe(reason);
+    } finally {
+      unhandled.stop();
+    }
+  });
+
+  it('传入已中止的 signal 且 reason 非 Error：底层随后 reject 同样被接管', async () => {
+    const unhandled = trackUnhandledRejections();
+    try {
+      const controller = new AbortController();
+      controller.abort('cancel before start');
+      const source = deferred<string>();
+      const raced = raceWithSignal(source.promise, controller.signal);
+
+      const error: unknown = await raced.catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).name).toBe('AbortError');
+      expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+
+      source.reject(new Error('late underlying failure'));
+      await flushMicrotasks();
+      await nextMacrotask();
+
+      expect(unhandled.reasons).toEqual([]);
+    } finally {
+      unhandled.stop();
+    }
+  });
+
   it('等待期间 abort：以 signal.reason 拒绝，底层随后 resolve 不会二次 settle 或产生未处理拒绝', async () => {
     const unhandled = trackUnhandledRejections();
     try {

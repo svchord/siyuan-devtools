@@ -14,31 +14,16 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
+import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
+import { getRuntimeHome as runtimeHome, getSocketPath as socketPathFor } from '../../dist/daemon/runtime.js';
+import { getDaemonPid } from '../../dist/daemon/pid.js';
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
 const CLI_BIN = process.env.SIYUAN_DEVTOOLS_CLI_BIN ?? path.join(ROOT, 'dist', 'bin', 'siyuan-devtools-cli.js');
-const APP_NAME = 'siyuan-devtools-mcp';
-const IS_WINDOWS = os.platform() === 'win32';
 const MiB = 1024 * 1024;
-
-function runtimeHome(sessionId) {
-  const name = `${APP_NAME}-${sessionId}`;
-  if (IS_WINDOWS) return path.join(os.tmpdir(), name);
-  if (process.env.XDG_RUNTIME_DIR) return path.join(process.env.XDG_RUNTIME_DIR, name);
-  return path.join('/tmp', `${name}-${os.userInfo().uid}`);
-}
-
-function socketPathFor(sessionId) {
-  if (IS_WINDOWS) {
-    const username = os.userInfo().username.replace(/[^a-zA-Z0-9._-]/g, '_');
-    return `\\\\.\\pipe\\${APP_NAME}-${username}-${sessionId}`;
-  }
-  return path.join(runtimeHome(sessionId), 'server.sock');
-}
 
 function runCli(args, timeout = 30_000) {
   return spawnSync(process.execPath, [CLI_BIN, ...args], {
@@ -48,18 +33,13 @@ function runCli(args, timeout = 30_000) {
   });
 }
 
-function readDaemonPid(sessionId) {
-  const pidFile = path.join(runtimeHome(sessionId), 'daemon.pid');
+async function readDaemonPid(sessionId) {
   for (let attempt = 0; attempt < 50; attempt += 1) {
-    try {
-      const record = JSON.parse(fs.readFileSync(pidFile, 'utf8'));
-      if (Number.isInteger(record.pid) && record.pid > 0) return record.pid;
-    } catch {
-      // daemon 可能还没写完 pid 文件
-    }
-    spawnSync(process.execPath, ['-e', 'setTimeout(() => {}, 100)']);
+    const pid = getDaemonPid(sessionId);
+    if (typeof pid === 'number' && Number.isInteger(pid) && pid > 0) return pid;
+    await delay(100);
   }
-  throw new Error(`无法读取 daemon pid 文件: ${pidFile}`);
+  throw new Error(`无法读取 daemon pid 文件: ${path.join(runtimeHome(sessionId), 'daemon.pid')}`);
 }
 
 function sendToDaemon(socketPath, command) {
@@ -194,7 +174,7 @@ async function main() {
       throw new Error(`daemon 启动失败 (exit ${start.status}): ${start.stderr || start.stdout}`);
     }
     started = true;
-    pid = readDaemonPid(sessionId);
+    pid = await readDaemonPid(sessionId);
     console.log(`[daemon-memory] session=${sessionId} pid=${pid}`);
 
     const runIteration = async (label, index) => {
@@ -209,14 +189,14 @@ async function main() {
     for (let index = 1; index <= warmupIterations; index += 1) {
       await runIteration('warmup', index);
     }
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await delay(200);
     baseline = measureRss(pid);
     measurements.push({ label: 'baseline', rssBytes: baseline, timestamp: new Date().toISOString() });
 
     for (let index = 1; index <= iterations; index += 1) {
       await runIteration('measured', index);
       if (index === iterations) {
-        await new Promise((resolve) => setTimeout(resolve, 200));
+        await delay(200);
         final = measureRss(pid);
         measurements.push({ label: `iteration-${index}`, rssBytes: final, timestamp: new Date().toISOString() });
       }
