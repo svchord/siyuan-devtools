@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const WORKSPACE_ROOT = path.resolve(import.meta.dirname, '..');
+const WORKSPACE_ROOT = fs.realpathSync(path.resolve(import.meta.dirname, '..'));
 const TIMEOUT_MS = 60_000;
 
 async function main() {
@@ -19,7 +19,7 @@ async function main() {
     throw new Error('必须传入安装包绝对根路径，例如 <consumer>/node_modules/siyuan-devtools');
   }
   const packageRoot = path.resolve(arg);
-  if (packageRoot === WORKSPACE_ROOT) {
+  if (fs.realpathSync(packageRoot) === WORKSPACE_ROOT) {
     throw new Error(`拒绝使用仓库工作树根目录（非安装包路径）：${packageRoot}`);
   }
 
@@ -37,10 +37,7 @@ async function main() {
   const mod = await import(pathToFileURL(analyzerPath).href);
   assert.equal(typeof mod.analyzeTraceSummary, 'function', '安装包 TraceAnalyzer.js 未导出 analyzeTraceSummary');
 
-  const summary = await mod.analyzeTraceSummary(fixturePath, {
-    timeoutMs: TIMEOUT_MS,
-    signal: AbortSignal.timeout(TIMEOUT_MS),
-  });
+  const summary = await mod.analyzeTraceSummary(fixturePath, { timeoutMs: TIMEOUT_MS });
   assert.ok(summary.traceEventCount > 100, `traceEventCount 应 >100，实际 ${summary.traceEventCount}`);
   assert.ok(summary.bounds?.range > 0, `bounds.range 应 >0，实际 ${summary.bounds?.range}`);
   assert.ok(summary.insightSetsTotal > 0, `insightSetsTotal 应 >0，实际 ${summary.insightSetsTotal}`);

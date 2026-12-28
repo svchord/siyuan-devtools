@@ -2,55 +2,52 @@
 import assert from 'node:assert/strict';
 
 const SIYUAN_ONLY_TOOLS = new Set(['launch_client', 'sandbox_start', 'sandbox_stop']);
-const LEGACY_MP4_TOOL_NAMES = ['screencast_start', 'screencast_stop'];
+const LEGACY_MP4_TOOLS = new Set(['screencast_start', 'screencast_stop']);
 
 /**
- * 严格判定“旧版 Chrome 不支持原生 MP4”的合法例外：必须 0 < chromeMajor < 135 且错误码恰为
- * SCREENCAST_UNSUPPORTED；任何现代/未知版本或其它错误码一律抛 AssertionError。
- * 返回的 { chromeMajor, code } 仅用于把 screencast_start/stop 单列为 unsupported，绝不计入成功调用。
+ * 仅当错误码为 SCREENCAST_UNSUPPORTED 且 Chrome 满足 0 < major < 135 时才返回 legacy 标记；
+ * 先校验错误码（消息带实际错误码），再校验版本，其它错误不会被误报为浏览器版本不支持。
  */
 export function validateUnsupportedScreencast(chromeMajor, code) {
+  assert.equal(code, 'SCREENCAST_UNSUPPORTED', `screencast_start 返回错误码 ${String(code)}，非 SCREENCAST_UNSUPPORTED`);
   assert.ok(
     Number.isInteger(chromeMajor) && chromeMajor > 0 && chromeMajor < 135,
     `本机 Chrome ${chromeMajor} 应支持原生 MP4，却报不支持`
   );
-  assert.equal(code, 'SCREENCAST_UNSUPPORTED', `unexpected screencast unsupported code: ${String(code)}`);
   return { chromeMajor, code };
 }
 
 /**
- * 汇总完整运行的工具覆盖（默认严格模式，不做任何豁免）：
- * - fixtureOnly=true 时排除 3 个仅思源工具（launch_client / sandbox_*）；
- * - 只有 unsupportedScreencast 再次通过 validateUnsupportedScreencast 严格校验时，才把未被成功调用
- *   的 screencast_start / screencast_stop 从 applicable 移入 unsupported（单列名称与原因，不伪报成功）；
- *   其余任何工具未被调用仍进入 missing，不会被旧版标记吞掉。
+ * 汇总工具覆盖：calledTools 为成功调用的 Set；fixtureOnly 排除思源专属工具；默认无豁免，
+ * 只有 legacy 标记通过二次严格校验时才把未成功调用的两个录屏工具单列为 unsupported。
  */
 export function summarizeToolCoverage(
   registeredToolNames,
   calledTools,
   { fixtureOnly = false, unsupportedScreencast = null } = {}
 ) {
-  const called = calledTools instanceof Set ? calledTools : new Set(calledTools);
-  const baseApplicable = fixtureOnly
-    ? registeredToolNames.filter((name) => !SIYUAN_ONLY_TOOLS.has(name))
-    : [...registeredToolNames];
-
   const legacy =
     unsupportedScreencast == null
       ? null
       : validateUnsupportedScreencast(unsupportedScreencast.chromeMajor, unsupportedScreencast.code);
 
-  const unsupported = legacy
-    ? LEGACY_MP4_TOOL_NAMES.filter((name) => baseApplicable.includes(name) && !called.has(name)).map((name) => ({
+  const applicable = [];
+  const missing = [];
+  const unsupported = [];
+  for (const name of registeredToolNames) {
+    if (fixtureOnly && SIYUAN_ONLY_TOOLS.has(name)) continue;
+    if (legacy && LEGACY_MP4_TOOLS.has(name) && !calledTools.has(name)) {
+      unsupported.push({
         name,
         chromeMajor: legacy.chromeMajor,
         code: legacy.code,
         reason: `Chrome ${legacy.chromeMajor} 不支持原生 MP4（已验证 ${legacy.code} 且未写出文件）`,
-      }))
-    : [];
-  const unsupportedNames = new Set(unsupported.map((item) => item.name));
-  const applicable = baseApplicable.filter((name) => !unsupportedNames.has(name));
-  const missing = applicable.filter((name) => !called.has(name));
+      });
+      continue;
+    }
+    applicable.push(name);
+    if (!calledTools.has(name)) missing.push(name);
+  }
 
   return { applicable, missing, unsupported };
 }
