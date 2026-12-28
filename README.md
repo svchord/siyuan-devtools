@@ -6,7 +6,7 @@
 
 ## 选一个调试环境
 
-需要 Node.js ≥ 22.18。桌面端需要本机安装思源，浏览器模式默认使用本机 Chrome。独立沙盒还需要思源的内核程序。
+需要 Node.js ≥ 24.0.0，推荐使用 Node.js 26 LTS。桌面端需要本机安装思源，浏览器模式默认使用本机 Chrome。独立沙盒还需要思源的内核程序。
 
 | 目标 | 第一次调用 | 下一步 |
 | --- | --- | --- |
@@ -280,6 +280,8 @@ sdc install --skills --check
 | `PATH_NOT_ALLOWED` | 改用允许目录中的文件，或在服务启动时指定 `--filesystem-root` |
 
 ## 参与开发
+
+CI 在 Ubuntu 和 Windows 上验证 Node.js 24 和 26，发布使用 Node.js 26。
 
 ```bash
 pnpm install

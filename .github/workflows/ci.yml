@@ -23,7 +23,7 @@ jobs:
         # Windows 必须进矩阵：config/electron.ts 的可执行文件查找、端口/进程检测
         # 以及 bin 的路径和退出码行为在两端不同。
         os: [ubuntu-latest, windows-latest]
-        node: [22, 24]
+        node: [24, 26]
     steps:
       - uses: actions/checkout@v6
       - uses: pnpm/action-setup@v6
@@ -45,15 +45,17 @@ jobs:
       # 真实 Chrome 工具回归：显式指定本地夹具 URL，不依赖思源客户端/内核；
       # 在真实浏览器里按注册清单回归适用的页面工具（launch_client / sandbox_* 需要思源内核或配置目录，
       # 不进 fixture 覆盖；其中 sandbox_* 的真实子进程生命周期由 tests/smoke/sandbox-lifecycle.test.ts 覆盖）。
+      # 直接复用上面 test:smoke 构建的 dist，不重复 build（本地 test:e2e 脚本仍会先 build）。
       - name: Real browser tool regression
-        if: runner.os == 'Linux' && matrix.node == 24
-        run: pnpm run test:e2e
+        if: runner.os == 'Linux' && matrix.node == 26
+        run: node scripts/mcp-smoke.mjs --fixture-only
 
       # daemon 内存基准：常驻 daemon 跨命令复用，预热后跑多轮 invoke_tool/status，
       # 比较 baseline/final RSS；增长超过 10% 视为泄漏。
+      # 同样复用上面 test:smoke 的构建产物（本地 test:memory 脚本仍会先 build）。
       - name: Daemon memory profile
-        if: runner.os == 'Linux' && matrix.node == 24
-        run: pnpm run test:memory
+        if: runner.os == 'Linux' && matrix.node == 26
+        run: node scripts/profile/daemon-memory.mjs
 
       # 安装态冒烟：上面那步在仓库里跑，仓库的 node_modules 布局和用户装下来
       # 的不一样。这里打 tarball 装进空目录再跑，覆盖真实 npm 安装布局。

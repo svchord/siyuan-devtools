@@ -14,7 +14,7 @@
   "type": "module",
   "license": "MIT",
   "engines": {
-    "node": ">=22.18.0"
+    "node": ">=24.0.0"
   },
   "bin": {
     "siyuan-devtools": "./dist/bin/siyuan-devtools-mcp.js",
@@ -49,7 +49,7 @@
   "devDependencies": {
     "@commitlint/cli": "^21.2.4",
     "@commitlint/config-conventional": "^21.2.4",
-    "@types/node": "^22.20.5",
+    "@types/node": "^24.19.5",
     "@types/yargs": "^17.0.35",
     "husky": "^9.1.7",
     "typescript": "^7.0.2",
