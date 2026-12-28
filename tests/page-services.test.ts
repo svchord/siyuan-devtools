@@ -19,6 +19,8 @@ import type { TraceSummaryProjection } from '../src/page/performance/traceProjec
 import { PathPolicy } from '../src/utils/path-policy.ts';
 
 import { makeMcpPage } from './helpers/mcpPage.ts';
+import { deferred } from './helpers/deferred.ts';
+
 vi.mock('../src/page/performance/TraceAnalyzer.ts', () => ({
   analyzeTraceSummary: vi.fn(async () => ({ insightSets: [], insightSetsTruncated: false }) as unknown as TraceSummaryProjection),
   analyzeTraceInsight: vi.fn(async () => ({})),
@@ -37,7 +39,6 @@ afterEach(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-import { deferred } from './helpers/deferred.ts';
 function fakeHandle(overrides: Record<string, unknown> = {}) {
   const dispose = vi.fn(async () => undefined);
   const handle = {
@@ -158,10 +159,16 @@ describe('PageInteractions 句柄与事件所有权', () => {
     writeFileSync(filePath, 'hello');
     const chooserFailure = new Error('filechooser timeout');
     const clickGate = deferred<void>();
+    const clickStarted = deferred<void>();
+    let clickEntered = false;
     const clickError = new Error('click failed later');
     const locator = {
       evaluate: vi.fn(async () => false), // 非 input[type=file] -> filechooser 分支
-      click: vi.fn(() => clickGate.promise),
+      click: vi.fn(() => {
+        clickEntered = true;
+        clickStarted.resolve();
+        return clickGate.promise;
+      }),
     };
     const unhandled: unknown[] = [];
     const onUnhandled = (r: unknown) => unhandled.push(r);
@@ -171,15 +178,22 @@ describe('PageInteractions 句柄与事件所有权', () => {
         resolveTarget: async () => ({ kind: 'selector', selector: '.up', label: '.up', locator }),
         pageExtras: { waitForEvent: vi.fn(() => Promise.reject(chooserFailure)) },
       });
-      // page.waitForEvent 若是 async 返回 Promise.reject 包装也可以，这里直接同步返回已拒绝 Promise：
+      // chooser 立即 reject，uploadFile 的成功/失败 Promise 立即接管。
       const pending = interactions.uploadFile({ selector: '.up', files: [filePath], timeout: 5000 });
       const observed = pending.then(
         () => null,
         (err: unknown) => err
       );
-      // click 尚未返回时让出多个事件循环回合，让 chooser 的提前 reject 有机会触发 unhandledRejection。
+      // 明确等进入 click；若 uploadFile 提前结束则由已接管的 observed 分支立刻报错，不盲等固定轮数。
+      await Promise.race([
+        clickStarted.promise,
+        observed.then((earlyErr) => {
+          throw earlyErr ?? new Error('uploadFile 在进入 click 前意外提前成功结束');
+        }),
+      ]);
+      // 跨一次 macrotask 让 Node 报告可能的未处理 chooser 拒绝；此时 click 仍挂在 gate 上。
       await new Promise((r) => setImmediate(r));
-      await new Promise((r) => setImmediate(r));
+      expect(clickEntered).toBe(true);
       expect(unhandled).toEqual([]);
 
       clickGate.reject(clickError);
