@@ -457,6 +457,7 @@ export class McpContext {
     if (this.config.sandboxOnly) this.sandboxRouter.checkSandboxUrl(url);
     const entry = await this.openBrowserEntry({
       url,
+      previewUrl: explicitUrl ? null : this.sandboxRouter.localPreviewUrl(url),
       frontend,
       viewport,
       deviceName,
@@ -471,6 +472,7 @@ export class McpContext {
 
   private async openBrowserEntry(input: {
     url: string;
+    previewUrl: string | null;
     frontend: Frontend;
     viewport: Viewport;
     deviceName: string | null;
@@ -492,6 +494,7 @@ export class McpContext {
     this.discovery.watchContext(context, browserMeta);
     let page: Page | null = null;
     let entry: McpPage | null = null;
+    let navigationStarted: number | undefined;
     let pageCreated = false;
     const previousSelected = this.registry.selectedId;
     try {
@@ -515,7 +518,9 @@ export class McpContext {
       await entry.initialize();
       this.assertOpen();
       // 直接使用导航响应，避免预探测消耗一次性 URL 或额外占用超时。
+      navigationStarted = Date.now();
       const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+      navigationStarted = undefined;
       this.assertOpen();
       if (this.config.sandboxOnly) this.sandboxRouter.checkSandboxUrl(page.url(), page);
       if (response && response.status() >= 500) {
@@ -541,6 +546,11 @@ export class McpContext {
       // 关闭中优先报 CONTEXT_CLOSED；context.newPage 本身失败原样保留原异常；导航失败才映射 NAVIGATION_ERROR。
       this.assertOpen();
       if (!pageCreated) throw cause;
+      // Chrome 会异步导航到证书错误页，复用该页可能中断预览。仅在初次导航失败后换页一次。
+      if (input.previewUrl && navigationStarted !== undefined && describeError(cause).includes('net::ERR_CERT_AUTHORITY_INVALID')) {
+        const remaining = timeout - (Date.now() - navigationStarted);
+        if (remaining > 0) return this.openBrowserEntry({ ...input, url: input.previewUrl, previewUrl: null, timeout: remaining });
+      }
       if (cause instanceof UserError || cause instanceof EnvironmentError) throw cause;
       if (/net::ERR_(?:CONNECTION_|ADDRESS_|NAME_NOT_RESOLVED|UNSAFE_PORT|EMPTY_RESPONSE|TIMED_OUT|PROXY_CONNECTION_)/.test(describeError(cause))) {
         throw new EnvironmentError('无法连接思源服务，请检查 url 或先调用 launch_client / sandbox_start。' +

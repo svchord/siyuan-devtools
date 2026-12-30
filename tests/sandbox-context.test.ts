@@ -253,6 +253,62 @@ describe('McpContext 沙盒与 launch_client 联动', () => {
     await context.close();
   });
 
+  it.each(['desktop', 'mobile'] as const)('自动发现的 HTTPS 证书不受信时，仅重试本机同端口的 %s 入口', async (frontend) => {
+    const origin = 'https://127.0.0.1:16806';
+    const browser = makeFakeBrowserManagerForContext([makeFakeBrowserPage(origin + '/stage/build/app/').page]);
+    const context = new McpContext(ServerConfig.create({ env: {} }), () => undefined, browser.manager);
+    const { page } = makeFakeBrowserPage('about:blank');
+    const goto = vi.mocked(page.goto).mockRejectedValueOnce(new Error('net::ERR_CERT_AUTHORITY_INVALID'));
+    browser.browserContext.newPage.mockResolvedValueOnce(page);
+    const desktop = await context.launchClient();
+    const opened = await context.newPage({ target: 'browser', frontend });
+    const path = '/stage/build/' + frontend + '/';
+    expect(goto.mock.calls.map(([url]) => url)).toEqual([origin + path]);
+    expect(page.isClosed()).toBe(true);
+    expect(browser.createdPages).toHaveLength(1);
+    expect(browser.createdPages[0]!.page.goto).toHaveBeenCalledTimes(1);
+    expect(opened.url).toBe('http://127.0.0.1:16806' + path);
+    expect((await context.launchClient()).kernelUrl).toBe(desktop.kernelUrl);
+    expect(await context.listPages()).toHaveLength(2);
+    await context.close();
+  });
+
+  it('本机预览重试失败后关闭两张浏览器页并保留选中的桌面窗口', async () => {
+    const app = makeFakeBrowserPage('https://127.0.0.1:16806/stage/build/app/');
+    const browser = makeFakeBrowserManagerForContext([app.page]);
+    const context = new McpContext(ServerConfig.create({ env: {} }), () => undefined, browser.manager);
+    const failed = [makeFakeBrowserPage('about:blank'), makeFakeBrowserPage('about:blank')];
+    for (const { page } of failed) {
+      vi.mocked(page.goto).mockRejectedValue(new Error('net::ERR_CERT_AUTHORITY_INVALID'));
+      browser.browserContext.newPage.mockResolvedValueOnce(page);
+    }
+    const desktop = await context.launchClient();
+    await expect(context.newPage({ frontend: 'mobile' })).rejects.toMatchObject({ code: 'NAVIGATION_ERROR' });
+    expect(browser.browserContext.newPage).toHaveBeenCalledTimes(2);
+    expect(failed.every(({ page }) => page.isClosed())).toBe(true);
+    expect(await context.listPages()).toMatchObject([{ pageId: desktop.page.pageId, selected: true }]);
+    expect(app.page.isClosed()).toBe(false);
+    await context.close();
+  });
+
+  it.each(['explicit', 'configured', 'remote', 'other-error', 'default-port'])('保留导航错误且不改写地址 · %s', async (kind) => {
+    const origin = kind === 'remote' ? 'https://example.org:6806' : kind === 'default-port' ? 'https://localhost' : 'https://127.0.0.1:6806';
+    const url = origin + '/stage/build/desktop/';
+    const browser = makeFakeBrowserManagerForContext([makeFakeBrowserPage(origin + '/stage/build/app/').page]);
+    const config = ServerConfig.create({ env: {}, cliArgs: kind === 'configured' ? { url } : {} });
+    const context = new McpContext(config, () => undefined, browser.manager);
+    const { page } = makeFakeBrowserPage('about:blank');
+    const error = kind === 'other-error' ? 'net::ERR_CERT_DATE_INVALID' : 'net::ERR_CERT_AUTHORITY_INVALID';
+    const goto = vi.mocked(page.goto).mockRejectedValue(new Error(error));
+    browser.browserContext.newPage.mockResolvedValueOnce(page);
+    await context.launchClient();
+    await expect(context.newPage({ target: 'browser', ...(kind === 'explicit' ? { url } : {}) }))
+      .rejects.toMatchObject({ code: 'NAVIGATION_ERROR' });
+    expect(goto.mock.calls.map(([target]) => target)).toEqual([url]);
+    expect(await context.listPages()).toHaveLength(1);
+    await context.close();
+  });
+
   it('new_page({target:"electron"}) 调 ensureElectron 时传 allowLaunch:false 不自动拉起', async () => {
     const appPage = makeFakeBrowserPage(APP_URL);
     const browserFake = makeFakeBrowserManagerForContext([appPage.page]);

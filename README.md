@@ -14,6 +14,8 @@
 | 用 Chrome 看正在运行的思源 | `new_page({ target: "browser", url: "http://127.0.0.1:6806/stage/build/desktop/" })` | 换成实际地址，使用返回的 `page.pageId` |
 | 在独立工作空间改主题或插件 | `sandbox_start({ worktree: "/path/to/project", minimal: true })` | 用返回的 `env` 启动构建，再用 `new_page` 打开 `frontendUrl` |
 
+单环境开发先调用 `launch_client({})`，确认工作空间后直接使用 `page.pageId`。需要 Chrome 预览时，使用 `new_page({target:"browser",frontend:"desktop"})` 或 `mobile`。工具先沿用桌面端的协议。仅自动发现的回环地址带非默认 HTTPS 端口且 Chrome 报 `ERR_CERT_AUTHORITY_INVALID` 时，才会在剩余时间内尝试一次同主机、同端口的 HTTP 预览。显式 `url`、`--url`、远程地址和沙盒均不切换协议。
+
 **`new_page` 不会启动思源内核。** 普通会话中默认连接已运行的 Electron，桌面端尚未运行时请用 `launch_client`。只列页面用 `list_pages`，不会拉起浏览器或桌面端。
 
 > [!IMPORTANT]
@@ -95,6 +97,8 @@ Linux / macOS 使用 `$XDG_RUNTIME_DIR/siyuan-devtools-mcp` 或 `/tmp/siyuan-dev
 ```bash
 sdc install --skills
 sdc install --skills --check
+# 更新后核对全局安装，过期时运行 sdc install --skills --global
+sdc install --skills --global --check
 ```
 
 默认安装到当前项目的 `.agents/skills/siyuan-devtools`。安装和检查命令都可加 `--global` 指向 `~/.agents/skills/siyuan-devtools`。随包复制[入口](skills/siyuan-devtools/SKILL.md)和参考文件，`.installed.json` 记录版本和文件摘要。

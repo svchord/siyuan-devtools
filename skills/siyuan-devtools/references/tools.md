@@ -25,7 +25,7 @@
 
 | 工具 | 参数 | 说明 |
 |---|---|---|
-| `launch_client` | `workspace?`, `timeout?` | 显式启动或连接真实桌面客户端（`SiYuan.exe`）：幂等，先 attach（`DevToolsActivePort` 或显式 CDP 端点），未运行且无占用进程时才 launch（`--remote-debugging-port=0`）。通过主窗口同源请求读取工作空间，传 `workspace` 时校验一致（不符报 `WORKSPACE_MISMATCH`，无法核实报 `WORKSPACE_UNVERIFIED`）。采纳主窗口并设为选中页，返回 `{mode:"launch"\|"attach", page:PageInfo, workspaceDir, kernelUrl, kernelPort}`；缓存 `kernelUrl` 供后续 browser `new_page` 缺省使用。MCP 退出时 attach 的客户端不关闭，本次 launch 的客户端关闭 |
+| `launch_client` | `workspace?`, `timeout?` | 显式启动或连接真实桌面客户端（`SiYuan.exe`）：幂等，先 attach（`DevToolsActivePort` 或显式 CDP 端点），未运行且无占用进程时才 launch（`--remote-debugging-port=0`）。通过主窗口同源请求读取工作空间，传 `workspace` 时校验一致（不符报 `WORKSPACE_MISMATCH`，无法核实报 `WORKSPACE_UNVERIFIED`）。采纳主窗口并设为选中页，返回 `{mode:"launch"\|"attach", page:PageInfo, workspaceDir, kernelUrl, kernelPort}`；缓存 `kernelUrl` 供后续 browser `new_page` 缺省使用。仅自动发现的本机 HTTPS 自定义端口遇到 `ERR_CERT_AUTHORITY_INVALID` 时，在剩余时间内重试一次同端口 HTTP 预览，保持 Electron 原地址。MCP 退出时 attach 的客户端不关闭，本次 launch 的客户端关闭 |
 | `sandbox_start` | `worktree?`, `sourceWorkspace?`, `kind?` (theme / plugin), `packageName?`, `notebookIds?`, `linkAssets?`, `linkDirs?`, `minimal?`, `timeout?` | 派生独立工作空间，启动 `SiYuan-Kernel serve` 并校验工作空间归属。默认复制外观资源、清理后的配置、插件设置、背景包和最小非加密笔记本，`notebookIds:[]` 不复制笔记。开发目录与附件目录初始为空。复制上限 512 MiB。`linkAssets:true` 和 `linkDirs` 共享可写源目录，写入会修改源文件。`linkDirs` 禁止笔记本和保留目录。`minimal:true` 只保留语言和外观，不能指定笔记本或链接。返回 `{sandboxId,port,workspaceDir,homeDir,kernelUrl,frontendUrl,kind,packageName,installDir,env,watchCommand,logs}`。调用方自行启动 watch 和页面 |
 | `sandbox_stop` | `sandboxId`（必填） | 先自行停止 watch。按登记 ID 关闭页面，复核工作空间后请求内核退出，确认进程结束后删除目录。`cleanupPending:true` 时查看 `warning` 与 `path` 并用原 ID 重试。`stopped:false` 且待清理表示进程退出未确认。已清理返回 `alreadyStopped:true` |
 

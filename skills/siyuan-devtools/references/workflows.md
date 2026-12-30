@@ -2,7 +2,7 @@
 
 ## 1. 检查某个元素的真实样式
 
-1. `list_pages` 查看已有页面；桌面端调试先调 `launch_client`（幂等启动/attach，直接返回主窗口 `pageId`），browser 页面用 `new_page`（需内核已运行）。
+1. 单环境先 `launch_client({})`，核对工作空间，使用返回的 `page.pageId`。若报 `ELECTRON_ATTACH_REQUIRED`，说明已有客户端缺少有效调试端口。保留客户端并说明后续实际使用的环境。
 2. `take_snapshot`（可选 `selector` 只抓子树），或直接知道唯一选择器 / 思源语义定位。
 3. `get_css_styles` 传 `selector`、uid 或思源语义字段（`blockId`/`dataType`/`dataSubtype`），按需加：
    - `computedProperties:["border-top-width","gap"]`
@@ -92,9 +92,11 @@
 
 ## 7. 与 vite-plugin-siyuan 联调
 
+单个桌面内核预览用 `new_page({target:"browser",frontend:"desktop"})` 或 `mobile`。仅当自动发现的本机 HTTPS 地址返回 `ERR_CERT_AUTHORITY_INVALID` 时，工具才尝试同端口的 HTTP 预览。显式 url、--url、远程地址和沙盒不重试。
+
 `vite-plugin-siyuan` 的 `vite build --watch`（项目里的 `pnpm dev`）需要思源内核已运行，它不负责启动客户端。
 
-1. 先调用 `launch_client`（幂等 attach 或启动桌面端）确保内核在运行，再用你自己终端/shell 的后台任务启动项目的 `vite build --watch`；不要用 `new_page` 期待它拉起内核。
+1. 先调用 `launch_client({})`，核对 `mode`、`workspaceDir` 和 `page.pageId`，再后台运行项目的 `pnpm dev`。首轮等“会话就绪”，后续等 build ready，由 watcher 自动刷新。桌面端直接在原主窗口验收。
 2. watch 期间保持客户端和 MCP/daemon 存活：`launch_client` launch 的桌面端会随 MCP 退出（或 `sdc stop`）关闭，attach 的用户客户端不会被关闭。
 3. 用 `take_snapshot` / `get_css_styles` / `take_screenshot` 验收构建结果；产物变化由插件向当前内核所有页面广播 `reloadUI` 触发整页刷新（本页 `theme`/`density` override 会自动回放，但 `uid` 失效需重新 `take_snapshot`）。
 4. 验收结束后停止你自己的 watch 即可，**不要手动退出用户已有的可调试思源客户端**（不要点「退出应用」或杀进程）：保持其运行方便用户检查，也方便后续轮次用 `list_pages` 复用页面。`close_page` 只解除 electron 跟踪；需要释放 `launch_client` launch 的客户端时结束 MCP 会话或执行 `sdc stop`。

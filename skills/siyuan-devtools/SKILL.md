@@ -1,15 +1,14 @@
 ---
 name: siyuan-devtools
-description: 通过 MCP 在真实思源前端（桌面客户端 Electron、Chrome 浏览器或隔离沙盒内核）里读取渲染事实、驱动交互并截图，支持多 agent 沙盒并发验收。当需要确认思源主题/插件改动实际长什么样、某个元素的颜色/尺寸/间距/主题令牌是多少、明暗与移动端下的表现、或排查前端页面报错时使用。
+description: 通过 MCP 在思源 Electron、Chrome 或隔离沙盒里验收主题和插件，读取实际样式、明暗与移动端状态，调试交互、报错、动效和性能，支持多 agent 沙盒。
 ---
 
 # siyuan-devtools
 
-思源前端 MCP 工具：`launch_client` 连桌面端（Electron）或 `target:"browser"` 用 Chrome 打开前端/沙盒内核；按 `uid`/selector/语义交互、读样式、脚本、截图与动效/性能诊断（差异见 `references/tools.md`）。
-
 ## 基本流程
 
-1. 桌面端用 `launch_client` 的 `page.pageId`（`kernelUrl` 为内核地址）；沙盒先 `sandbox_start` 再 `new_page({target:"browser",url:frontendUrl})`。`new_page` 不启动内核，默认连已有 Electron。Chrome desktop 1600×1000、mobile 390×844（iPhone 13）。`isolatedContext` 只隔离 Cookie/storage；多内核显式给 URL。
+1. 单环境先调 `launch_client({})`，核对 `workspaceDir`、`mode`，直接用 `page.pageId`。遇 `ELECTRON_ATTACH_REQUIRED` 保留原客户端，说明缺少调试端口和实际验收环境。
+   - 单内核预览调 `new_page({frontend:"mobile"})` 或 `desktop`，省略 url 才能自动处理本机预览证书问题。多内核显式给 URL。沙盒先 `sandbox_start` 再 `new_page({target:"browser",url:frontendUrl})`。`isolatedContext` 只隔离 Cookie/storage。
    页面工具 `pageId` 可省略（默认选中页）；`select_page`/`close_page` 必填 `pageId`；多 agent 必须显式传 `pageId`。
 2. 先 `take_snapshot` 拿 `uid`（`[uid=1_12]`）与 `blockId`/`dataType`/`dataSubtype`；多时传 `selector` 抓子树；无障碍角色/名称用 `mode:"accessibility"`。
 3. 交互支持 `uid`/唯一 `selector`/语义。`fill` 设值；Protyle 逐键输入先 `click` 再调无目标 `type_text`；`upload_file` 支持 input/filechooser。动作后短等落定，`includeSnapshot:true` 附新快照。

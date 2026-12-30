@@ -5,7 +5,7 @@
  */
 import type { Page } from 'playwright-core';
 import type { TargetKind } from '../config/target.ts';
-import type { Frontend } from '../config/url.ts';
+import { isLoopbackHost, type Frontend } from '../config/url.ts';
 import { UserError } from '../utils/errors.ts';
 import type { SandboxInfo } from './SandboxManager.ts';
 
@@ -63,6 +63,17 @@ export class SandboxRouter {
       throw new UserError('当前没有运行中的沙盒，请先调用 sandbox_start', 'SANDBOX_NOT_RUNNING');
     }
     return this.#config.url ?? (this.#electronOrigin ? this.#electronOrigin + '/stage/build/' + frontend + '/' : null);
+  }
+
+  /** 只有桌面端自动发现的本机双协议端口可以使用同端口的浏览器预览。 */
+  localPreviewUrl(url: string): string | null {
+    if (this.#config.url || this.#config.sandboxOnly || !this.#electronOrigin || this.#listSandboxes().length) return null;
+    const target = new URL(url);
+    if (target.origin !== this.#electronOrigin || target.protocol !== 'https:' || !target.port || !isLoopbackHost(target.hostname)) {
+      return null;
+    }
+    target.protocol = 'http:';
+    return target.href;
   }
 
   rememberPageOwner(page: Page, url: string): void {
