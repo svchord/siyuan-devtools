@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.1](https://github.com/svchord/siyuan-devtools/compare/v0.10.0...v0.10.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **devtools:** retry local SiYuan previews after a certificate error ([ac77548](https://github.com/svchord/siyuan-devtools/commit/ac7754895589f7f7169395c9bb5fd85dbf09ace5))
+
 ## [0.10.0](https://github.com/svchord/siyuan-devtools/compare/v0.9.0...v0.10.0) (2026-12-28)
 
 
